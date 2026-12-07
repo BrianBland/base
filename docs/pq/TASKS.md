@@ -157,36 +157,39 @@ Decisions taken by the orchestrator (say so to change any):
 ## Aggregation scaling on the devbox (X1b round 1)
 
 leanVM at `b813e679`, experimental prover, rate 1/2, AMD Ryzen AI Max+ 395 (16 cores, 32 threads, AVX-512),
-median of 5, load average 2.3 to 7.3 from the live mainnet node. Analysed by the orchestrator from the raw
-results; the builder's full report follows round 2.
+median of 5, load average 2.3 to 12 from the live mainnet node. Full tables, fits and method:
+[report](reports/leanvm-aggregation-devbox.md). Recursion and verification detail are not yet measured.
 
 | leanSPHINCS signatures | Prove, 32 threads | Prove, 16 threads | Peak memory | Proof bytes | Verify |
 |---|---|---|---|---|---|
 | 1 | 37 ms | 33 ms | 0.3 GB | 236,304 | 7.4 ms |
 | 32 | 89 ms | 90 ms | 0.6 GB | 259,008 | 7.8 ms |
-| 64 | 121 ms | 139 ms | 0.9 GB | 278,336 | 7.9 ms |
-| 128 | 200 ms | 297 ms | 1.6 GB | 289,888 | 8.2 ms |
-| 256 | 354 ms | 432 ms | 3.1 GB | 299,328 | 8.0 ms |
-| 512 | 669 ms | 954 ms | 5.7 GB | 312,496 | 8.2 ms |
-| 1,024 | 1.32 s | 1.45 s | 10.9 GB | 334,736 | 8.4 ms |
-| 2,048 | 2.57 s | 2.85 s | 21.4 GB | 346,624 | 8.7 ms |
-| 4,096 | 4.92 s | 5.21 s | 43.2 GB | 361,520 | 9.0 ms |
+| 64 | 121 ms | 139 ms | 1.0 GB | 278,336 | 7.9 ms |
+| 128 | 200 ms | 297 ms | 1.7 GB | 289,888 | 8.2 ms |
+| 256 | 354 ms | 432 ms | 3.3 GB | 299,328 | 8.0 ms |
+| 512 | 669 ms | 954 ms | 6.1 GB | 312,496 | 8.2 ms |
+| 1,024 | 1.32 s | 1.45 s | 11.7 GB | 334,736 | 8.4 ms |
+| 2,048 | 2.57 s | 2.85 s | 22.9 GB | 346,624 | 8.7 ms |
+| 4,096 | 4.92 s | 5.21 s | 46.4 GB | 361,520 | 9.0 ms |
 
 - **Proving time is linear in the number of signatures** above about 128: fitted exponent 0.93 to 0.96 on
   32 threads over 128 to 4,096, about 1.2 to 1.3 ms per signature. Below 128 a fixed cost of about 35 ms
   dominates.
-- **Memory is linear:** fitted exponent 0.94, about 10.5 MB per signature. 4,096 signatures need 43 GB.
-- **Proof size grows logarithmically:** about 12 KB per doubling above 128 signatures.
-- **Verification is nearly flat:** 7.4 ms for one signature, 9.0 ms for 4,096.
+- **Memory is close to linear:** fitted exponent 0.94, about 11.2 MB per signature, but it moves in steps:
+  4,000 signatures need 35 GB and 4,096 need 46 GB.
+- **Proof size grows logarithmically:** about 14.6 KiB per doubling from 128 to 4,096 signatures. The
+  public claims the verifier also needs grow linearly: 17 + 64 bytes per signature.
+- **Verification grows slowly:** 7.4 ms for one signature, 9.0 ms for 4,096 (about 0.2 ms per doubling).
+  The data do not show whether the law is logarithmic.
 - **Threads inside one proof scale poorly past 8.** At 512 signatures: 5.27 s on 1 thread, 1.03 s on 8,
   0.67 s on 32, so 32 threads give 7.9 times one thread. One thread alone proves about 86 to 111
   signatures per second.
 - **Splitting the machine across processes does not help (round 2).** 16 single-thread provers running at
   once each take about twice as long as one alone, for 775 signatures per second in total. Every layout of
   the 32 threads over 1 to 16 processes landed between about 580 and 970 signatures per second; the best
-  measured was 4 processes of 8 threads at 512 signatures each (973 per second, 22 GB). The limit is the
-  machine (most likely memory bandwidth), not the core count: 16 cores versus 32 threads changes little,
-  and more throughput needs more machines.
+  measured was 4 processes of 8 threads at 512 signatures each (973 per second, 22 GB). On this
+  machine more threads or more processes stopped helping; the measurements do not isolate the cause
+  (memory bandwidth is a guess) and do not show how throughput scales across machines.
 - **One prover on this machine sustains about 800 signatures per second**, and a block's worth of up to 128
   leanSPHINCS signatures is proven in 200 ms, one block time after the block exists.
 
