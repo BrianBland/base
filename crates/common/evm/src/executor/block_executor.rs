@@ -398,9 +398,11 @@ mod tests {
         BaseTxEnvelope, Call, Predeploys, TxBase, TxBaseConstants, TxBaseSigned, TxDeposit,
     };
     use base_common_genesis::BaseUpgrade;
+    use base_common_pq::{PqScheme, PqSigner};
+    use base_execution_base_tx::TxBaseGasSchedule;
     use k256::ecdsa::SigningKey;
     use revm::{
-        Context,
+        Context, Database,
         bytecode::Bytecode,
         context::BlockEnv,
         database::{CacheDB, EmptyDB, InMemoryDB},
@@ -878,6 +880,98 @@ mod tests {
         .expect("Base transaction is included");
 
         assert_eq!(result.base_tx_committed_phases, 1);
+    }
+
+    /// A block with a Falcon-512-authenticated and a leanSPHINCS-authenticated
+    /// transfer executes both once `PqTransactionAuth` is active: each moves its
+    /// value and is charged its declared `gas_limit`, set to the sender floor
+    /// whose authentication term is the spec's
+    /// `AUTH_EXEC[scheme] + 2,100 + 16 * len(sender_auth)`.
+    #[test]
+    fn block_with_pq_authenticated_transfers_executes() {
+        const CHAIN_ID: u64 = 8453;
+        const BASE_FEE: u64 = 1_000_000_000;
+        const MAX_FEE: u128 = 5_000_000_000;
+        const PRIORITY_FEE: u128 = 1_000_000_000;
+        let recipient = address!("0x00000000000000000000000000000000000000e7");
+        let value = U256::from(1_000_000u64);
+        let funding = U256::from(10u64).pow(U256::from(18u64));
+
+        let transfers = [(PqScheme::Falcon512, 3_000), (PqScheme::LeanSphincs, 6_000)].map(
+            |(scheme, auth_exec)| {
+                let signer = PqSigner::from_seed(scheme, [0x4b; 32]);
+                let sender = signer.address();
+                let mut tx = TxBase {
+                    chain_id: CHAIN_ID,
+                    sender: Some(sender),
+                    max_priority_fee_per_gas: PRIORITY_FEE,
+                    max_fee_per_gas: MAX_FEE,
+                    calls: vec![vec![Call { to: recipient, value, data: Bytes::new() }]],
+                    ..Default::default()
+                };
+                let auth_len = 20 + scheme.public_key_len() + scheme.signature_len();
+                let unsigned =
+                    TxBaseSigned::new(tx.clone(), Bytes::from(vec![0; auth_len]), Bytes::new());
+                let mut intrinsic = IntrinsicGas::compute(&unsigned, sender);
+                assert_eq!(intrinsic.sender_auth, TxBaseGasSchedule::K1_AUTH_COST);
+                intrinsic.sender_auth = auth_exec + 2_100 + 16 * auth_len as u64;
+                tx.gas_limit = intrinsic.sender_floor().max(intrinsic.sender_intrinsic());
+
+                let hash = tx.sender_signature_hash();
+                let auth =
+                    [scheme.authenticator().as_slice(), signer.public_key(), &signer.sign(&hash)]
+                        .concat();
+                assert_eq!(auth.len(), auth_len);
+                let signed = TxBaseSigned::new(tx, Bytes::from(auth), Bytes::new());
+                assert_eq!(IntrinsicGas::compute(&signed, sender), intrinsic);
+                (sender, Recovered::new_unchecked(BaseTxEnvelope::Base(signed), sender))
+            },
+        );
+
+        let mut db = revm::database::State::builder().with_database(InMemoryDB::default()).build();
+        for (sender, _) in &transfers {
+            db.insert_account(*sender, AccountInfo { balance: funding, ..Default::default() });
+        }
+        // An existing recipient, so the transfers pay no account creation.
+        db.insert_account(recipient, AccountInfo { balance: U256::ONE, ..Default::default() });
+        let evm = Context::base()
+            .with_db(&mut db)
+            .with_block(BlockEnv {
+                number: U256::from(1u64),
+                timestamp: U256::from(1_000u64),
+                gas_limit: 30_000_000,
+                basefee: BASE_FEE,
+                ..Default::default()
+            })
+            .modify_cfg_chained(|cfg| {
+                cfg.spec = BaseSpecId::new(BaseUpgrade::Zenith);
+                cfg.chain_id = CHAIN_ID;
+            })
+            .build_with_inspector(NoOpInspector {});
+        let receipt_builder = AlloyReceiptBuilder::default();
+        let chain_upgrades = ChainUpgrades::mainnet();
+        let mut executor = BaseBlockExecutor::new(
+            evm,
+            BaseBlockExecutionCtx::default(),
+            &chain_upgrades,
+            &receipt_builder,
+        );
+        for (_, tx) in &transfers {
+            let gas = executor.execute_transaction(tx).expect("PQ transfer is included");
+            assert_eq!(gas.tx_gas_used(), tx.as_base_tx().unwrap().tx().gas_limit);
+        }
+        drop(executor);
+
+        let price = U256::from(MAX_FEE.min(u128::from(BASE_FEE) + PRIORITY_FEE));
+        for (sender, tx) in &transfers {
+            let gas_limit = U256::from(tx.as_base_tx().unwrap().tx().gas_limit);
+            let balance = db.basic(*sender).unwrap().unwrap().balance;
+            assert_eq!(balance, funding - value - gas_limit * price);
+        }
+        assert_eq!(
+            db.basic(recipient).unwrap().unwrap().balance,
+            U256::ONE + value * U256::from(2u64)
+        );
     }
 
     // ---- Gas-limit billing (BaseFeature::GasLimitBilling) ----

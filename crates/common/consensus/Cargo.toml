@@ -30,6 +30,7 @@ thiserror.workspace = true
 ambassador.workspace = true
 
 # Base
+base-common-pq.workspace = true
 base-common-genesis.workspace = true
 
 # arbitrary
@@ -75,6 +76,7 @@ std = [
 	"alloy-rpc-types-eth?/std",
 	"alloy-serde?/std",
 	"base-common-genesis/std",
+	"base-common-pq/std",
 	"reth-codecs?/std",
 	"reth-primitives-traits?/std",
 	"reth-zstd-compressors?/std",

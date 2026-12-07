@@ -27,18 +27,24 @@ pub enum TxAuthError {
     UnexpectedPayerAuth,
 
     /// A named sender or payer selects an authenticator other than
-    /// [`K1_AUTHENTICATOR`](base_common_consensus::TxBaseConstants::K1_AUTHENTICATOR).
+    /// [`K1_AUTHENTICATOR`](base_common_consensus::TxBaseConstants::K1_AUTHENTICATOR),
+    /// or a post-quantum one before `PqTransactionAuth` is active.
     #[error("unsupported authenticator")]
     UnsupportedAuthenticator,
 
+    /// A named sender or payer's post-quantum auth blob is not exactly
+    /// `authenticator || public_key || signature` for its scheme.
+    #[error("malformed post-quantum authorization")]
+    MalformedPqAuth,
+
     /// A named sender or payer's native secp256k1 signature was malformed or
-    /// did not recover.
-    #[error("secp256k1 signature could not be recovered")]
+    /// did not recover, or its post-quantum signature did not verify.
+    #[error("signature could not be recovered or verified")]
     SignatureRecovery,
 
-    /// A named sender or payer's native secp256k1 signature recovered to a
-    /// different address than the one named.
-    #[error("secp256k1 signature does not recover to the named account")]
+    /// A named sender or payer's signature recovered to, or its post-quantum
+    /// public key controls, a different address than the one named.
+    #[error("signature does not recover to the named account")]
     SignerMismatch,
 
     /// More than [`base_common_consensus::TxBaseConstants::MAX_ACCOUNT_CHANGES_PER_TX`]

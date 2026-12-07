@@ -674,10 +674,13 @@ where
         let state = self.client().latest().map_err(|error| Self::provider_unavailable(error))?;
 
         // Authorization is stateless, as in block execution: the sender and payer
-        // are recovered from their secp256k1 signatures.
+        // are recovered from their secp256k1 signatures or verified against their
+        // post-quantum keys, the latter only once `PqTransactionAuth` is active.
+        let pq_auth =
+            self.chain_spec().is_feature_active_at_timestamp(BaseFeature::PqTransactionAuth, now);
         let auth_start = Instant::now();
         let auth_result = ResolvedSender::resolve(signed)
-            .and_then(|sender| TransactionAuthorizer::authorize(signed, sender));
+            .and_then(|sender| TransactionAuthorizer::authorize(signed, sender, pq_auth));
         ValidatorMetrics::auth_seconds().record(auth_start.elapsed().as_secs_f64());
         let authorized = auth_result.map_err(Self::map_tx_auth_error)?;
         let (sender, payer) = (authorized.sender, authorized.payer);
@@ -903,17 +906,15 @@ where
     fn map_tx_auth_error(error: TxAuthError) -> InvalidPoolTransactionError {
         tracing::debug!(error = ?error, "Base transaction authorization failed");
         let reason = match error {
-            TxAuthError::UnsupportedAuthenticator => {
+            TxAuthError::UnsupportedAuthenticator | TxAuthError::MalformedPqAuth => {
                 return InvalidTransactionError::TxTypeNotSupported.into();
             }
             TxAuthError::SenderRecovery => "EOA sender recovery failed",
             TxAuthError::PayerRecovery => "open payer recovery failed",
             TxAuthError::ResolvedSenderMismatch => "sender resolved from a different transaction",
             TxAuthError::UnexpectedPayerAuth => "self-paid transaction carries a payer_auth",
-            TxAuthError::SignatureRecovery => "secp256k1 signature recovery failed",
-            TxAuthError::SignerMismatch => {
-                "secp256k1 signature does not recover to the named account"
-            }
+            TxAuthError::SignatureRecovery => "signature recovery or verification failed",
+            TxAuthError::SignerMismatch => "signature does not recover to the named account",
             TxAuthError::MultipleDelegations => "at most one delegation is allowed",
         };
         Self::base_tx_error(reason)
@@ -1315,6 +1316,7 @@ mod tests {
         AccountChange, BasePrimitives, BaseTransactionSigned, BaseTxEnvelope, Call, Delegation,
         TxBase, TxBaseConstants, TxBaseSigned, TxDeposit,
     };
+    use base_common_pq::{PqScheme, PqSigner};
     use base_execution_chainspec::{BaseChainSpec, BaseChainSpecBuilder};
     use base_execution_evm::BaseEvmConfig;
     use base_test_utils::{Account, build_test_genesis_everest};
@@ -1375,12 +1377,30 @@ mod tests {
         BaseTransactionValidator::with_block_info(inner, BaseL1BlockInfo::default())
     }
 
+    /// Everest plus the genesis-only Zenith upgrade, which activates
+    /// `PqTransactionAuth`.
+    fn zenith_chain_spec() -> Arc<BaseChainSpec> {
+        let mut genesis = build_test_genesis_everest();
+        genesis.config.chain_id = test_chain_id();
+        genesis.config.extra_fields.get_mut("base").expect("Everest genesis has base upgrades")["zenith"] =
+            0.into();
+        Arc::new(BaseChainSpec::from_genesis(genesis))
+    }
+
     /// Builds an Everest-activated validator with one canonical account seeded.
     fn build_test_validator_with_account(
         address: Address,
         account: ExtendedAccount,
     ) -> TestValidator {
-        let chain_spec = everest_chain_spec();
+        build_test_validator_with_spec_and_account(everest_chain_spec(), address, account)
+    }
+
+    /// Builds a validator against `chain_spec` with one canonical account seeded.
+    fn build_test_validator_with_spec_and_account(
+        chain_spec: Arc<BaseChainSpec>,
+        address: Address,
+        account: ExtendedAccount,
+    ) -> TestValidator {
         let client = MockEthProvider::<BasePrimitives>::new()
             .with_chain_spec(Arc::clone(&chain_spec))
             .with_genesis_block();
@@ -2258,6 +2278,90 @@ mod tests {
             assert_eq!(state.manifest.effective_expiry(), deadline);
             assert!(state.watch_set.contains(&InvalidationKey::Expiry(deadline)));
         }
+    }
+
+    /// A self-paid transaction from the named account of `signer`, with
+    /// `gas_limit` and a valid post-quantum `sender_auth`.
+    fn pq_named_sender_tx(signer: &PqSigner, gas_limit: u64) -> TxBaseSigned {
+        let tx = TxBase {
+            sender: Some(signer.address()),
+            nonce_sequence: 0,
+            gas_limit,
+            ..minimal_valid_eoa_tx()
+        };
+        let hash = tx.sender_signature_hash();
+        let auth =
+            [signer.scheme().authenticator().as_slice(), signer.public_key(), &signer.sign(&hash)]
+                .concat();
+        TxBaseSigned::new(tx, Bytes::from(auth), Bytes::new())
+    }
+
+    /// A funded account with no code and nonce zero.
+    fn funded_account() -> ExtendedAccount {
+        ExtendedAccount::new(0, U256::from(1_000_000_000_000_000_000u64))
+    }
+
+    /// A post-quantum named sender passes the fork-blind shape check either
+    /// way, but is admitted only once `PqTransactionAuth` is active; a named
+    /// k1 sender is admitted before it.
+    #[test]
+    fn pq_named_sender_is_admitted_only_from_pq_transaction_auth() {
+        for scheme in PqScheme::ALL {
+            let signer = PqSigner::from_seed(scheme, [0x3c; 32]);
+            let signed = pq_named_sender_tx(&signer, 1_000_000);
+            let everest = build_test_validator_with_account(signer.address(), funded_account());
+            let zenith = build_test_validator_with_spec_and_account(
+                zenith_chain_spec(),
+                signer.address(),
+                funded_account(),
+            );
+
+            everest.validate_base_tx_structural(&signed).expect("shape is fork-blind");
+            assert_unsupported(everest.validate_base_tx_full(&signed).map(|_| ()));
+            let state = zenith.validate_base_tx_full(&signed).expect("admitted from Zenith");
+            assert_eq!((state.sender, state.payer), (signer.address(), signer.address()));
+        }
+
+        let k1 = PrivateKeySigner::random();
+        let tx = TxBase { sender: Some(k1.address()), nonce_sequence: 0, ..minimal_valid_eoa_tx() };
+        let auth = k1_auth_blob(&k1, tx.sender_signature_hash());
+        let signed = TxBaseSigned::new(tx, auth, Bytes::new());
+        let everest = build_test_validator_with_account(k1.address(), funded_account());
+        assert_eq!(
+            everest.validate_base_tx_full(&signed).expect("k1 admitted").sender,
+            k1.address()
+        );
+    }
+
+    /// The post-quantum authentication cost is part of the sender floor, so a
+    /// `gas_limit` that covers a k1 transaction's floor but not this one's is
+    /// rejected.
+    #[test]
+    fn pq_gas_limit_below_the_sender_floor_is_rejected() {
+        let signer = PqSigner::from_seed(PqScheme::Falcon512, [0x3d; 32]);
+        let validator = build_test_validator_with_spec_and_account(
+            zenith_chain_spec(),
+            signer.address(),
+            funded_account(),
+        );
+        let pq = pq_named_sender_tx(&signer, 0);
+        let floor = IntrinsicGas::compute(&pq, signer.address()).sender_floor();
+        let mut k1_auth = TxBaseConstants::K1_AUTHENTICATOR.to_vec();
+        k1_auth.extend_from_slice(&[0xab; 65]);
+        let k1 = TxBaseSigned::new(pq.tx().clone(), Bytes::from(k1_auth), Bytes::new());
+        assert!(IntrinsicGas::compute(&k1, signer.address()).sender_floor() < floor - 1);
+
+        let err = validator
+            .validate_base_tx_full(&pq_named_sender_tx(&signer, floor - 1))
+            .expect_err("below the floor");
+        assert!(
+            matches!(
+                err,
+                InvalidPoolTransactionError::Consensus(InvalidTransactionError::GasTooLow)
+            ),
+            "expected GasTooLow, got {err:?}"
+        );
+        validator.validate_base_tx_full(&pq_named_sender_tx(&signer, floor)).expect("at the floor");
     }
 
     /// Builds a K1 authenticator-prefixed auth blob (`K1(20) || r || s || v`,

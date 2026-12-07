@@ -1,6 +1,7 @@
 //! Gas schedule for Base transaction intrinsic-gas accounting.
 
 use base_common_consensus::TxBaseConstants;
+use base_common_pq::PqScheme;
 
 /// Per-component gas costs for Base transaction intrinsic gas.
 ///
@@ -106,4 +107,21 @@ impl TxBaseGasSchedule {
     /// `sender_auth_cost`, and `payer_auth_cost` for a sponsored transaction:
     /// one secp256k1 recovery plus one cold SLOAD.
     pub const K1_AUTH_COST: u64 = Self::AUTH_EXEC_K1 + Self::COLD_SLOAD;
+    /// FN-DSA-512 (Falcon-512) verification gas. Provisional: equal to
+    /// `ECRECOVER` until measured.
+    pub const AUTH_EXEC_FALCON512: u64 = 3_000;
+    /// leanSPHINCS verification gas. Provisional until measured.
+    pub const AUTH_EXEC_LEAN_SPHINCS: u64 = 6_000;
+    /// Gas per byte of a post-quantum auth blob, authenticator included: the
+    /// EIP-2028 non-zero calldata byte, as the key and signature bytes are high
+    /// entropy. A secp256k1 blob is not metered per byte.
+    pub const AUTH_BYTE_COST: u64 = 16;
+
+    /// Verification gas of `scheme`, `AUTH_EXEC[scheme]`.
+    pub const fn auth_exec(scheme: PqScheme) -> u64 {
+        match scheme {
+            PqScheme::Falcon512 => Self::AUTH_EXEC_FALCON512,
+            PqScheme::LeanSphincs => Self::AUTH_EXEC_LEAN_SPHINCS,
+        }
+    }
 }

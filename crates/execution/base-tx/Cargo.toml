@@ -31,6 +31,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 k256 = { workspace = true, features = ["ecdsa"] }
+base-common-pq = { workspace = true, features = ["std"] }
 base-precompile-storage = { workspace = true, features = ["test-utils"] }
 
 [features]

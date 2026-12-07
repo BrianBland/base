@@ -18,8 +18,9 @@ workspace = true
 alloy-primitives.workspace = true
 
 # base
+base-common-pq.workspace = true
 base-common-consensus = { workspace = true, default-features = false }
 
 [features]
 default = [ "std" ]
-std = [ "alloy-primitives/std", "base-common-consensus/std" ]
+std = [ "alloy-primitives/std", "base-common-consensus/std", "base-common-pq/std" ]

@@ -1,7 +1,7 @@
 //! Base transaction intrinsic gas: the total cost to include an AA transaction.
 
 use alloy_primitives::Address;
-use base_common_consensus::{AccountChange, TxBaseConstants, TxBaseSigned};
+use base_common_consensus::{AccountChange, TxBaseConstants, TxBasePqAuth, TxBaseSigned};
 
 use crate::TxBaseGasSchedule;
 
@@ -19,7 +19,8 @@ pub struct IntrinsicGas {
     /// per-token rate) over the RLP of `account_changes`, `calls` and
     /// `metadata`. The k1 signatures in `sender_auth` and `payer_auth` are not
     /// metered: the k1 authentication cost covers them, as EIP-2780's base
-    /// covers an ECDSA signature. Subject to the EIP-7623 calldata floor; see
+    /// covers an ECDSA signature. Post-quantum auth blobs are metered in
+    /// [`Self::sender_auth`] and [`Self::payer_auth_cost`] instead. Subject to the EIP-7623 calldata floor; see
     /// [`Self::payload_floor`] and [`Self::sender_floor`].
     pub payload: u64,
     /// The EIP-7623 calldata *floor* over the same bytes [`Self::payload`]
@@ -47,10 +48,11 @@ pub struct IntrinsicGas {
     pub value_transfer: u64,
     /// `account_changes_cost` — the delegation entry's indicator deposit.
     pub account_changes: u64,
-    /// `sender_auth_cost` — [`TxBaseGasSchedule::K1_AUTH_COST`].
+    /// `sender_auth_cost` — [`TxBaseGasSchedule::K1_AUTH_COST`] for a bare
+    /// sender, [`Self::named_auth_cost`] of `sender_auth` for a named one.
     pub sender_auth: u64,
-    /// `payer_auth_cost` — [`TxBaseGasSchedule::K1_AUTH_COST`], or `0` for
-    /// self-pay. Billed to the payer on top of `gas_limit`.
+    /// `payer_auth_cost` — see [`Self::payer_auth_cost_of`]. Billed to the
+    /// payer on top of `gas_limit`.
     pub payer_auth_cost: u64,
 }
 
@@ -110,10 +112,9 @@ impl IntrinsicGas {
     /// Computes the intrinsic gas for a signed Base transaction.
     ///
     /// `sender` is the resolved sender: calls to it carry no recipient or value
-    /// charge. Every sender and payer authenticates with a native secp256k1
-    /// signature, so authentication is priced at
-    /// [`TxBaseGasSchedule::K1_AUTH_COST`]; a transaction naming any other
-    /// authenticator is rejected by authorization.
+    /// charge. Authentication is priced from the auth blobs alone, see
+    /// [`Self::named_auth_cost`], so a correctly sized unsigned blob prices the
+    /// same as the signed one.
     #[must_use]
     pub fn compute(signed: &TxBaseSigned, sender: Address) -> Self {
         let tx = signed.tx();
@@ -168,24 +169,54 @@ impl IntrinsicGas {
             nonce_key,
             value_transfer,
             account_changes,
-            sender_auth: TxBaseGasSchedule::K1_AUTH_COST,
+            sender_auth: if signed.explicit_sender().is_some() {
+                Self::named_auth_cost(signed.sender_auth())
+            } else {
+                TxBaseGasSchedule::K1_AUTH_COST
+            },
             payer_auth_cost: Self::payer_auth_cost_of(signed),
         }
     }
 
     /// The payer-authentication gas ([`Self::payer_auth_cost`]) billed to the
-    /// payer on top of `gas_limit` for a signed Base transaction (`0` for
-    /// self-pay).
+    /// payer on top of `gas_limit` for a signed Base transaction: `0` for
+    /// self-pay, [`TxBaseGasSchedule::K1_AUTH_COST`] for an open payer, and
+    /// [`Self::named_auth_cost`] of `payer_auth` for a named payer.
     ///
     /// Block gas reservation uses this to budget the payer's authentication in
     /// addition to the sender-signed `gas_limit`: the payer reimburses its own
     /// authentication beyond that limit, so a block admitting a transaction on
     /// `gas_limit` alone could let true consumption push cumulative gas over the
-    /// block limit. It depends only on the payer field, so building,
-    /// validation and settlement share this exact value.
+    /// block limit. It depends only on the payer field and `payer_auth`, so
+    /// building, validation and settlement share this exact value.
     #[must_use]
-    pub const fn payer_auth_cost_of(signed: &TxBaseSigned) -> u64 {
-        if signed.tx().payer.is_some() { TxBaseGasSchedule::K1_AUTH_COST } else { 0 }
+    pub fn payer_auth_cost_of(signed: &TxBaseSigned) -> u64 {
+        match signed.tx().payer {
+            None => 0,
+            Some(_) if signed.tx().is_open_payer() => TxBaseGasSchedule::K1_AUTH_COST,
+            Some(_) => Self::named_auth_cost(signed.payer_auth()),
+        }
+    }
+
+    /// The authentication gas of a named sender's or payer's auth blob:
+    ///
+    /// ```text
+    /// auth_cost(k1) = AUTH_EXEC_K1 + COLD_SLOAD
+    /// auth_cost(pq) = AUTH_EXEC[scheme] + COLD_SLOAD + AUTH_BYTE_COST * len(auth)
+    /// ```
+    ///
+    /// The scheme is read from the authenticator and the length is the whole
+    /// blob's. A blob selecting no post-quantum scheme is priced as k1;
+    /// authorization rejects every blob that is not well formed.
+    #[must_use]
+    pub fn named_auth_cost(auth: &[u8]) -> u64 {
+        let Some(scheme) = TxBasePqAuth::scheme_of(auth) else {
+            return TxBaseGasSchedule::K1_AUTH_COST;
+        };
+        let auth_len = u64::try_from(auth.len()).unwrap_or(u64::MAX);
+        TxBaseGasSchedule::auth_exec(scheme)
+            .saturating_add(TxBaseGasSchedule::COLD_SLOAD)
+            .saturating_add(TxBaseGasSchedule::AUTH_BYTE_COST.saturating_mul(auth_len))
     }
 
     /// Standard EIP-2028 and EIP-7623 floor data costs of a payload with the
@@ -205,6 +236,7 @@ impl IntrinsicGas {
 mod tests {
     use alloy_primitives::{Address, Bytes, U256, address};
     use base_common_consensus::{Call, Delegation, TxBase};
+    use base_common_pq::PqScheme;
 
     use super::*;
 
@@ -442,7 +474,50 @@ mod tests {
         assert_eq!(IntrinsicGas::payer_auth_cost_of(&open), K1_AUTH);
     }
 
-    /// Auth bytes are covered by the k1 authentication cost: they change
+    /// `authenticator || public_key || signature` of exact length, filled with
+    /// dummy bytes: pricing never looks past the authenticator and the length.
+    fn pq_auth(scheme: PqScheme) -> Vec<u8> {
+        let mut blob = scheme.authenticator().to_vec();
+        blob.resize(20 + scheme.public_key_len() + scheme.signature_len(), 0xab);
+        blob
+    }
+
+    /// The spec's post-quantum `auth_cost`, for a named sender and a named
+    /// payer: `AUTH_EXEC[scheme] + 2,100 + 16 * len(auth blob)`. Falcon-512's
+    /// 1583-byte blob costs 30,428 and leanSPHINCS's 7792-byte blob 132,772;
+    /// every other component is the same as for k1.
+    #[test]
+    fn pq_authentication_follows_the_spec_formula() {
+        for (scheme, auth_exec, expected) in
+            [(PqScheme::Falcon512, 3_000, 30_428), (PqScheme::LeanSphincs, 6_000, 132_772)]
+        {
+            let auth = pq_auth(scheme);
+            assert_eq!(expected, auth_exec + 2_100 + 16 * auth.len() as u64);
+
+            let payer = Address::repeat_byte(0x22);
+            let tx = TxBase { sender: Some(ACCOUNT), payer: Some(payer), ..Default::default() };
+            let k1 = intrinsic(&signed(tx.clone(), k1_auth(), k1_auth()));
+            let pq = intrinsic(&signed(tx, auth.clone(), auth));
+            assert_eq!(pq.sender_auth, expected, "{scheme:?} sender");
+            assert_eq!(pq.payer_auth_cost, expected, "{scheme:?} payer");
+            assert_eq!(pq.sender_floor() - k1.sender_floor(), expected - K1_AUTH);
+            assert_eq!(pq.sender_intrinsic() - k1.sender_intrinsic(), expected - K1_AUTH);
+            assert_eq!(IntrinsicGas { sender_auth: K1_AUTH, payer_auth_cost: K1_AUTH, ..pq }, k1);
+        }
+    }
+
+    /// Only the named paths read a post-quantum authenticator: a bare sender
+    /// or an open payer is always priced as k1.
+    #[test]
+    fn bare_paths_are_priced_as_k1() {
+        let auth = pq_auth(PqScheme::LeanSphincs);
+        let tx = TxBase { payer: Some(TxBaseConstants::OPEN_PAYER), ..Default::default() };
+        let gas = intrinsic(&signed(tx, auth.clone(), auth));
+        assert_eq!(gas.sender_auth, K1_AUTH);
+        assert_eq!(gas.payer_auth_cost, K1_AUTH);
+    }
+
+    /// k1 auth bytes are covered by the k1 authentication cost: they change
     /// neither the payload nor the payer's charge.
     #[test]
     fn auth_bytes_are_not_metered() {

@@ -891,7 +891,8 @@ impl TxBaseExecutor {
         // to; before a payer has signed (a stub that does not recover) the payer
         // is unknown and published as `UNSIGNED_OPEN_PAYER`, never the sender.
         let payer = signed.resolved_payer(sender).unwrap_or(Self::UNSIGNED_OPEN_PAYER);
-        TransactionAuthorizer::check(signed).map_err(BaseTransactionError::base_tx)?;
+        let pq_auth = ctx.cfg().spec().is_feature_enabled(BaseFeature::PqTransactionAuth);
+        TransactionAuthorizer::check(signed, pq_auth).map_err(BaseTransactionError::base_tx)?;
 
         let internals = EvmInternals::from_context(ctx);
         let mut provider = JournalStorageProvider::new(internals, Address::ZERO);
@@ -975,6 +976,9 @@ impl TxBaseExecutor {
         // `eth_estimateGas`, unvalidated `eth_simulateV1`), so the payer's ability
         // to afford the worst-case fee is not checked either.
         let fee_charge_disabled = ctx.cfg().is_fee_charge_disabled();
+        // Consensus-critical: post-quantum authenticators are accepted only from
+        // `PqTransactionAuth`, on every path that executes the transaction.
+        let pq_auth = ctx.cfg().spec().is_feature_enabled(BaseFeature::PqTransactionAuth);
         // Validity bounds are normalized to Unix milliseconds (seconds bounds are
         // scaled by 1000 per EIP-8430 Timestamp Normalization); `0` stays `0`
         // (disabled). The nonce-free replay ring records this normalized upper
@@ -1030,9 +1034,9 @@ impl TxBaseExecutor {
             )
             .map_err(BaseTransactionError::base_tx)?;
 
-            // 2. Authenticate the sender and payer by secp256k1 recovery. This
-            //    reads no state.
-            let authorized = TransactionAuthorizer::authorize(signed, resolved_sender)
+            // 2. Authenticate the sender and payer by secp256k1 recovery or
+            //    post-quantum verification. This reads no state.
+            let authorized = TransactionAuthorizer::authorize(signed, resolved_sender, pq_auth)
                 .map_err(BaseTransactionError::base_tx)?;
             let payer = authorized.payer;
 
@@ -1877,6 +1881,7 @@ mod tests {
     use base_common_consensus::{
         AccountChange, BaseTxEnvelope, Call, Delegation, Predeploys, TxBase, TxBaseSigned,
     };
+    use base_common_pq::{PqScheme, PqSigner};
     use base_common_precompiles::ITransactionContext;
     use k256::ecdsa::SigningKey;
     use revm::{
@@ -4136,6 +4141,121 @@ mod tests {
         evm.ctx_mut().tx = sim;
         let err = TxBaseExecutor::simulate(&mut evm).unwrap_err();
         assert!(err.to_string().contains(reason), "got {err}, expected {reason:?}");
+    }
+
+    /// `authenticator || public_key || signature` of exact length for
+    /// `scheme`, with dummy key and signature bytes.
+    fn dummy_pq_auth(scheme: PqScheme) -> Bytes {
+        let mut auth = scheme.authenticator().to_vec();
+        auth.resize(20 + scheme.public_key_len() + scheme.signature_len(), 0xab);
+        Bytes::from(auth)
+    }
+
+    /// Runs `signed` from `sender` on the simulation path under `spec`.
+    fn simulate_at(
+        spec: BaseUpgrade,
+        signed: &TxBaseSigned,
+        sender: Address,
+    ) -> Result<
+        ExecutionResult<BaseHaltReason>,
+        EVMError<core::convert::Infallible, BaseTransactionError>,
+    > {
+        let mut evm = evm_with(U256::from(10u64).pow(U256::from(18u64)), sender);
+        evm.ctx_mut().cfg.spec = BaseSpecId::new(spec);
+        let mut sim = into_base_tx(signed);
+        sim.base.caller = sender;
+        if let Some(parts) = sim.base_tx.as_mut() {
+            parts.mode = TxBaseExecutionMode::Simulate;
+        }
+        evm.ctx_mut().tx = sim;
+        TxBaseExecutor::simulate(&mut evm)
+    }
+
+    /// Before `PqTransactionAuth`, block execution and simulation reject a
+    /// post-quantum named sender or payer as an unsupported authenticator.
+    #[test]
+    fn pq_authenticators_are_rejected_before_pq_transaction_auth() {
+        let key = signing_key(0x9e);
+        let sender = eoa_address(&key);
+        let account = address!("0x00000000000000000000000000000000000000cf");
+        let reason = "unsupported authenticator";
+        for scheme in PqScheme::ALL {
+            let named_sender = TxBaseSigned::new(
+                TxBase { sender: Some(account), ..base_tx() },
+                dummy_pq_auth(scheme),
+                Bytes::new(),
+            );
+            let tx = TxBase { payer: Some(account), ..base_tx() };
+            let sender_auth = eoa_sig(&key, tx.sender_signature_hash());
+            let named_payer = TxBaseSigned::new(tx, sender_auth, dummy_pq_auth(scheme));
+
+            for (signed, from) in [(named_sender, account), (named_payer, sender)] {
+                let mut evm = evm_with(U256::from(10u64).pow(U256::from(18u64)), account);
+                let err = evm.transact_raw(into_base_tx(&signed)).unwrap_err();
+                assert!(err.to_string().contains(reason), "{scheme:?}: got {err}");
+                let err = simulate_at(BaseUpgrade::Everest, &signed, from).unwrap_err();
+                assert!(err.to_string().contains(reason), "{scheme:?}: got {err}");
+            }
+        }
+    }
+
+    /// Estimation prices a post-quantum sender from its authenticator and blob
+    /// length, without verifying it: a correctly sized dummy blob estimates
+    /// exactly the spec's authentication cost above a k1 one.
+    #[test]
+    fn simulate_prices_a_dummy_pq_sender_auth() {
+        let account = address!("0x00000000000000000000000000000000000000d0");
+        let tx = TxBase { sender: Some(account), ..base_tx() };
+        let estimate = |auth: Bytes| {
+            let signed = TxBaseSigned::new(tx.clone(), auth, Bytes::new());
+            let result = simulate_at(BaseUpgrade::Zenith, &signed, account).expect("simulates");
+            assert!(result.is_success(), "got {result:?}");
+            result.tx_gas_used()
+        };
+        let mut k1_auth = TxBaseConstants::K1_AUTHENTICATOR.to_vec();
+        k1_auth.extend_from_slice(&[0xab; 65]);
+        let k1 = estimate(Bytes::from(k1_auth));
+        for (scheme, auth_cost) in [(PqScheme::Falcon512, 30_428), (PqScheme::LeanSphincs, 132_772)]
+        {
+            assert_eq!(
+                estimate(dummy_pq_auth(scheme)) - k1,
+                auth_cost - TxBaseGasSchedule::K1_AUTH_COST,
+                "{scheme:?}"
+            );
+        }
+    }
+
+    /// A post-quantum sender's authentication cost is part of its sender floor:
+    /// execution rejects a `gas_limit` one below it, and includes the transaction
+    /// at it.
+    #[test]
+    fn pq_gas_limit_below_the_sender_floor_is_rejected_at_inclusion() {
+        let signer = PqSigner::from_seed(PqScheme::Falcon512, [0x9f; 32]);
+        let sender = signer.address();
+        let signed_with_gas = |gas_limit| {
+            let tx = TxBase { sender: Some(sender), gas_limit, ..base_tx() };
+            let hash = tx.sender_signature_hash();
+            let auth = [
+                signer.scheme().authenticator().as_slice(),
+                signer.public_key(),
+                &signer.sign(&hash),
+            ]
+            .concat();
+            TxBaseSigned::new(tx, Bytes::from(auth), Bytes::new())
+        };
+        let floor = IntrinsicGas::compute(&signed_with_gas(0), sender).sender_floor();
+        let zenith = || {
+            let mut evm = evm_with(U256::from(10u64).pow(U256::from(18u64)), sender);
+            evm.ctx_mut().cfg.spec = BaseSpecId::new(BaseUpgrade::Zenith);
+            evm
+        };
+
+        let err = zenith().transact_raw(into_base_tx(&signed_with_gas(floor - 1))).unwrap_err();
+        assert!(err.to_string().contains("calldata floor"), "got {err}");
+        let outcome =
+            zenith().transact_raw(into_base_tx(&signed_with_gas(floor))).expect("included");
+        assert!(outcome.result.is_success(), "got {:?}", outcome.result);
+        assert_eq!(outcome.result.tx_gas_used(), floor);
     }
 
     /// Base transactions exist only from Everest: a block before it cannot include or

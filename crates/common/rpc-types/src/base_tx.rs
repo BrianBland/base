@@ -6,8 +6,8 @@ use alloy_evm::FromRecoveredTx;
 use alloy_primitives::{Address, B256, Bytes, TxKind, U256};
 use alloy_rpc_types_eth::state::StateOverride;
 use base_common_consensus::{
-    BaseTxEnvelope, Call, TxBase, TxBaseConstants, TxBaseSigned, TxBaseStructuralError,
-    TxBaseStructure,
+    BaseTxEnvelope, Call, TxBase, TxBaseConstants, TxBasePqAuth, TxBaseSigned,
+    TxBaseStructuralError, TxBaseStructure,
 };
 use base_common_evm::{BaseTransaction as BaseRevm, TxBaseExecutionMode};
 use revm::context::TxEnv;
@@ -35,9 +35,9 @@ pub enum TxBaseSimulationRequestError {
     /// `sender` and `from` are both set and differ.
     #[error("`sender` and `from` differ")]
     SenderFromMismatch,
-    /// A named payer's `payerAuth` does not start with the k1 authenticator
-    /// selector.
-    #[error("`payerAuth` for a named payer must start with the k1 authenticator")]
+    /// A named payer's `payerAuth` does not start with the k1 or a
+    /// post-quantum authenticator selector.
+    #[error("`payerAuth` for a named payer must start with a supported authenticator")]
     UnrecognizedPayerAuthenticator,
     /// The request sets both `calls` and a top-level `to` / `value` / `data`.
     #[error("set either `calls` or a top-level `to`/`value`/`data`, not both")]
@@ -211,10 +211,11 @@ impl BaseTransactionRequest {
     }
 
     /// Whether the blob is a named-account authorization: its leading 20 bytes
-    /// name the k1 authenticator. Any other blob is treated as a bare EOA
-    /// signature.
+    /// name the k1 or a post-quantum authenticator. Any other blob is treated
+    /// as a bare EOA signature.
     fn is_prefixed_auth(blob: &Bytes) -> bool {
         blob.starts_with(TxBaseConstants::K1_AUTHENTICATOR.as_slice())
+            || TxBasePqAuth::scheme_of(blob).is_some()
     }
 
     /// A supplied blob is used for its shape and length only: the
@@ -245,6 +246,7 @@ mod tests {
     use alloy_rpc_types_eth::state::AccountOverride;
     use base_common_consensus::{TxBaseConstants, TxBaseSigned};
     use base_common_evm::{BaseSpecId, BaseUpgrade, Builder, DefaultBase};
+    use base_common_pq::PqScheme;
     use k256::ecdsa::SigningKey;
     use revm::{
         context::{BlockEnv, CfgEnv, Context},
@@ -324,6 +326,29 @@ mod tests {
         let tx = simulation(json!({ "sender": SENDER, "calls": [] }));
         assert_eq!(signed(&tx).tx().sender, Some(SENDER));
         assert_eq!(&signed(&tx).sender_auth()[..20], TxBaseConstants::K1_AUTHENTICATOR.as_slice());
+    }
+
+    /// A supplied post-quantum `senderAuth` or `payerAuth` keeps its
+    /// authenticator and length, so simulation prices it as that scheme.
+    #[test]
+    fn supplied_pq_auth_keeps_its_authenticator() {
+        let payer = address!("00000000000000000000000000000000000000b2");
+        for scheme in PqScheme::ALL {
+            let mut blob = scheme.authenticator().to_vec();
+            blob.resize(20 + scheme.public_key_len() + scheme.signature_len(), 0x11);
+            let blob = hex::encode_prefixed(blob);
+            let tx = simulation(json!({
+                "sender": SENDER,
+                "calls": [],
+                "senderAuth": blob,
+                "payer": payer,
+                "payerAuth": blob,
+            }));
+            assert_eq!(signed(&tx).tx().sender, Some(SENDER));
+            for auth in [signed(&tx).sender_auth(), signed(&tx).payer_auth()] {
+                assert_eq!(TxBasePqAuth::parse(auth).map(|auth| auth.scheme), Some(scheme));
+            }
+        }
     }
 
     #[test]

@@ -10,8 +10,8 @@ mod base_tx;
 #[cfg(feature = "serde")]
 pub use base_tx::TxBasePayerSerde;
 pub use base_tx::{
-    AccountChange, Call, CoinbaseTip, Delegation, TxBase, TxBaseConstants, TxBaseSigned,
-    TxBaseStaticError, TxBaseStructuralError, TxBaseStructure, TxBaseTimestampError,
+    AccountChange, Call, CoinbaseTip, Delegation, TxBase, TxBaseConstants, TxBasePqAuth,
+    TxBaseSigned, TxBaseStaticError, TxBaseStructuralError, TxBaseStructure, TxBaseTimestampError,
 };
 
 mod tx_type;

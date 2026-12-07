@@ -52,6 +52,7 @@ derive_more = { workspace = true, features = ["as_ref", "deref_mut", "try_from"]
 
 [dev-dependencies]
 rand.workspace = true
+base-common-pq.workspace = true
 similar-asserts.workspace = true
 k256 = { workspace = true, features = ["ecdsa"] }
 arbitrary = { workspace = true, features = ["derive"] }

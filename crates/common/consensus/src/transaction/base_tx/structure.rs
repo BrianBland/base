@@ -3,7 +3,7 @@
 //! Shared by pool admission and RPC simulation, so a request the pool would
 //! reject as malformed is not priced or simulated either.
 
-use super::{TxBaseConstants, TxBaseSigned};
+use super::{TxBaseConstants, TxBasePqAuth, TxBaseSigned};
 
 /// Why a Base transaction fails the stateless structural rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -11,8 +11,8 @@ pub enum TxBaseStructuralError {
     /// More call phases than [`TxBaseConstants::MAX_CALL_PHASES_PER_TX`].
     #[error("call phase count exceeds maximum")]
     TooManyCallPhases,
-    /// `sender_auth` has the wrong shape for its path or names an authenticator
-    /// other than [`TxBaseConstants::K1_AUTHENTICATOR`].
+    /// `sender_auth` has the wrong shape for its path, names an unknown
+    /// authenticator, or has the wrong length for its authenticator.
     #[error("malformed sender authorization")]
     MalformedSenderAuth,
     /// `payer_auth` is missing, unexpected, or has the wrong shape for its mode.
@@ -44,26 +44,26 @@ impl TxBaseStructure {
     }
 
     /// Checks `sender_auth` is a raw 65-byte signature when the sender is
-    /// recovered, and `K1_AUTHENTICATOR || r || s || v` when it is named.
+    /// recovered, and a well-formed named auth blob when it is named.
     pub fn validate_sender_auth(signed: &TxBaseSigned) -> Result<(), TxBaseStructuralError> {
         let auth = signed.sender_auth();
         let well_formed = if signed.explicit_sender().is_none() {
             auth.len() == Self::K1_SIGNATURE_LEN
         } else {
-            Self::is_named_k1(auth)
+            Self::is_named_auth(auth)
         };
         if well_formed { Ok(()) } else { Err(TxBaseStructuralError::MalformedSenderAuth) }
     }
 
     /// Ensures `payer_auth` is present iff a `payer` is set. Open payer mode
-    /// carries a raw 65-byte signature; a named payer carries
-    /// `K1_AUTHENTICATOR || r || s || v`.
+    /// carries a raw 65-byte signature; a named payer carries a well-formed
+    /// named auth blob.
     pub fn validate_payer_auth(signed: &TxBaseSigned) -> Result<(), TxBaseStructuralError> {
         let auth = signed.payer_auth();
         let well_formed = match signed.tx().payer {
             None => auth.is_empty(),
             Some(_) if signed.tx().is_open_payer() => auth.len() == Self::K1_SIGNATURE_LEN,
-            Some(_) => Self::is_named_k1(auth),
+            Some(_) => Self::is_named_auth(auth),
         };
         if well_formed { Ok(()) } else { Err(TxBaseStructuralError::MalformedPayerAuth) }
     }
@@ -79,9 +79,127 @@ impl TxBaseStructure {
         Ok(())
     }
 
-    /// Whether `auth` is `K1_AUTHENTICATOR || r || s || v`.
-    fn is_named_k1(auth: &[u8]) -> bool {
+    /// Whether `auth` is `K1_AUTHENTICATOR || r || s || v` or a
+    /// [`TxBasePqAuth`] of exact length.
+    ///
+    /// A post-quantum blob passes this shape check before `PqTransactionAuth`
+    /// is active; authorization rejects it there.
+    fn is_named_auth(auth: &[u8]) -> bool {
         auth.strip_prefix(TxBaseConstants::K1_AUTHENTICATOR.as_slice())
             .is_some_and(|signature| signature.len() == Self::K1_SIGNATURE_LEN)
+            || TxBasePqAuth::parse(auth).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec::Vec;
+
+    use alloy_primitives::{Address, Bytes};
+    use base_common_pq::PqScheme;
+
+    use super::*;
+    use crate::TxBase;
+
+    const ACCOUNT: Address = Address::repeat_byte(0xaa);
+
+    /// `authenticator || payload_len filler bytes`.
+    fn auth(authenticator: Address, payload_len: usize) -> Bytes {
+        let mut blob = authenticator.to_vec();
+        blob.resize(blob.len() + payload_len, 0xab);
+        Bytes::from(blob)
+    }
+
+    fn exact_pq_auth(scheme: PqScheme) -> Bytes {
+        auth(scheme.authenticator(), scheme.public_key_len() + scheme.signature_len())
+    }
+
+    fn named_sender(sender_auth: Bytes) -> TxBaseSigned {
+        TxBaseSigned::new(
+            TxBase { sender: Some(ACCOUNT), ..Default::default() },
+            sender_auth,
+            Bytes::new(),
+        )
+    }
+
+    fn payer(payer: Address, payer_auth: Bytes) -> TxBaseSigned {
+        TxBaseSigned::new(
+            TxBase { payer: Some(payer), ..Default::default() },
+            Bytes::from(Vec::from([0u8; 65])),
+            payer_auth,
+        )
+    }
+
+    /// The spec's blob lengths: 1583 bytes for Falcon-512 and 7792 for
+    /// leanSPHINCS, both accepted for a named sender and a named payer.
+    #[test]
+    fn named_pq_auth_of_exact_length_is_well_formed() {
+        for (scheme, len) in [(PqScheme::Falcon512, 1583), (PqScheme::LeanSphincs, 7792)] {
+            let blob = exact_pq_auth(scheme);
+            assert_eq!(blob.len(), len);
+            assert_eq!(TxBaseStructure::validate(&named_sender(blob.clone())), Ok(()));
+            assert_eq!(TxBaseStructure::validate(&payer(ACCOUNT, blob)), Ok(()));
+        }
+    }
+
+    /// Any other length for a post-quantum authenticator is a structural error,
+    /// e.g. a Falcon-512 blob carrying a 665-byte signature (1582 bytes).
+    #[test]
+    fn named_pq_auth_of_any_other_length_is_malformed() {
+        for scheme in PqScheme::ALL {
+            let exact = scheme.public_key_len() + scheme.signature_len();
+            for len in [0, scheme.public_key_len(), exact - 1, exact + 1] {
+                assert_eq!(
+                    TxBaseStructure::validate(&named_sender(auth(scheme.authenticator(), len))),
+                    Err(TxBaseStructuralError::MalformedSenderAuth),
+                    "{scheme:?} sender payload of {len}"
+                );
+                assert_eq!(
+                    TxBaseStructure::validate(&payer(ACCOUNT, auth(scheme.authenticator(), len))),
+                    Err(TxBaseStructuralError::MalformedPayerAuth),
+                    "{scheme:?} payer payload of {len}"
+                );
+            }
+        }
+        assert_eq!(
+            auth(PqScheme::Falcon512.authenticator(), 897 + 665).len(),
+            1582,
+            "the spec's truncated Falcon-512 example"
+        );
+    }
+
+    /// The bare paths recover a secp256k1 key, so they never accept a
+    /// post-quantum blob: an empty `sender` or the open payer is k1 only.
+    #[test]
+    fn bare_paths_reject_pq_auth() {
+        for scheme in PqScheme::ALL {
+            let bare_sender =
+                TxBaseSigned::new(TxBase::default(), exact_pq_auth(scheme), Bytes::new());
+            assert_eq!(
+                TxBaseStructure::validate(&bare_sender),
+                Err(TxBaseStructuralError::MalformedSenderAuth)
+            );
+            assert_eq!(
+                TxBaseStructure::validate(&payer(
+                    TxBaseConstants::OPEN_PAYER,
+                    exact_pq_auth(scheme)
+                )),
+                Err(TxBaseStructuralError::MalformedPayerAuth)
+            );
+        }
+    }
+
+    #[test]
+    fn named_k1_auth_keeps_its_exact_shape() {
+        let k1 = TxBaseConstants::K1_AUTHENTICATOR;
+        assert_eq!(TxBaseStructure::validate(&named_sender(auth(k1, 65))), Ok(()));
+        assert_eq!(
+            TxBaseStructure::validate(&named_sender(auth(k1, 64))),
+            Err(TxBaseStructuralError::MalformedSenderAuth)
+        );
+        assert_eq!(
+            TxBaseStructure::validate(&named_sender(auth(Address::repeat_byte(0x05), 65))),
+            Err(TxBaseStructuralError::MalformedSenderAuth)
+        );
     }
 }

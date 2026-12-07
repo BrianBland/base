@@ -49,6 +49,7 @@ reth-evm = { workspace = true, optional = true }
 [dev-dependencies]
 rstest.workspace = true
 k256 = { workspace = true, features = ["ecdsa"] }
+base-common-pq = { workspace = true, features = ["std"] }
 sha2 = { workspace = true, default-features = false }
 alloy-hardforks.workspace = true
 alloy-sol-types = { workspace = true, default-features = false }

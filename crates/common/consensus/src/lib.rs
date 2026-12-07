@@ -32,8 +32,8 @@ pub use transaction::{
     AccountChange, BASE_TX_REJECTION_MSG, BASE_TX_TYPE_ID, BasePooledTransaction, BaseTransaction,
     BaseTransactionInfo, BaseTxEnvelope, BaseTypedTransaction, Call, CoinbaseTip,
     DEPOSIT_TX_TYPE_ID, Delegation, DepositInfo, DepositTransaction, OpTxType, TxBase,
-    TxBaseConstants, TxBaseSigned, TxBaseStaticError, TxBaseStructuralError, TxBaseStructure,
-    TxBaseTimestampError, TxDeposit, decode_2718_canonical,
+    TxBaseConstants, TxBasePqAuth, TxBaseSigned, TxBaseStaticError, TxBaseStructuralError,
+    TxBaseStructure, TxBaseTimestampError, TxDeposit, decode_2718_canonical,
 };
 #[cfg(feature = "serde")]
 pub use transaction::{TxBasePayerSerde, serde_deposit_tx_rpc};

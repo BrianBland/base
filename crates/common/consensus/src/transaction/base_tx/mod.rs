@@ -28,5 +28,8 @@ pub use coinbase_tip::CoinbaseTip;
 mod signed;
 pub use signed::{TxBaseSigned, TxBaseStaticError, TxBaseTimestampError};
 
+mod pq_auth;
+pub use pq_auth::TxBasePqAuth;
+
 mod structure;
 pub use structure::{TxBaseStructuralError, TxBaseStructure};
