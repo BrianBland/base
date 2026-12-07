@@ -1,0 +1,37 @@
+body {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  max-width: 72rem;
+  margin: 2rem auto;
+  padding: 0 1rem;
+  line-height: 1.5;
+  color: #111;
+  background: #fff;
+}
+
+code, pre, td {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+}
+
+h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
+h2 { font-size: 1.2rem; }
+
+.warning { border-left: 3px solid #b00; padding-left: 0.75rem; }
+
+nav { border-bottom: 1px solid #ccc; margin: 1rem 0; }
+nav button { border: none; background: none; padding: 0.5rem 0.75rem; cursor: pointer; font: inherit; }
+nav button.active { border-bottom: 2px solid #111; font-weight: 600; }
+
+.tab { display: none; }
+.tab.active { display: block; }
+
+label { margin-right: 1rem; }
+button { font: inherit; }
+
+table { border-collapse: collapse; margin: 1rem 0; }
+th, td { border-bottom: 1px solid #ddd; padding: 0.25rem 0.75rem 0.25rem 0; text-align: left; vertical-align: top; }
+td { word-break: break-all; }
+
+pre { background: #f6f6f6; padding: 0.75rem; white-space: pre-wrap; word-break: break-all; min-height: 1.5rem; }
+
+fieldset.placeholder { border: 1px dashed #999; color: #555; margin-top: 2rem; }

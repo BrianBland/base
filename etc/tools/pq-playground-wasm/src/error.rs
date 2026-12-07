@@ -1,0 +1,21 @@
+use crate::PlaygroundScheme;
+
+/// Why a playground request failed.
+#[derive(Debug, thiserror::Error)]
+pub enum PlaygroundError {
+    /// No key was generated under this handle.
+    #[error("unknown key {0}")]
+    UnknownKey(usize),
+    /// The key's scheme cannot be used for this request.
+    #[error("a {0:?} key cannot be used here")]
+    WrongScheme(PlaygroundScheme),
+    /// The 32 bytes are not a valid secp256k1 secret scalar.
+    #[error("the seed is not a valid secp256k1 secret key")]
+    InvalidSecp256k1Seed,
+    /// The mnemonic or the derivation failed.
+    #[error("invalid mnemonic: {0}")]
+    Mnemonic(String),
+    /// The request is not valid JSON for any operation.
+    #[error("invalid request: {0}")]
+    Request(#[from] serde_json::Error),
+}

@@ -1,0 +1,48 @@
+[package]
+name = "base-pq-playground-wasm"
+description = "WebAssembly key generation, signing and transaction building for the post-quantum playground"
+
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+exclude.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = [ "cdylib", "rlib" ]
+
+[dependencies]
+# alloy
+alloy-eips.workspace = true
+alloy-sol-types = { workspace = true, features = ["std"] }
+alloy-consensus = { workspace = true, features = ["k256"] }
+alloy-primitives = { workspace = true, features = ["serde", "k256"] }
+
+# base
+base-common-base-tx.workspace = true
+base-common-pq = { workspace = true, features = ["std"] }
+base-common-consensus = { workspace = true, features = ["std", "k256"] }
+
+# misc
+serde_json.workspace = true
+k256 = { workspace = true, features = ["ecdsa"] }
+coins-bip32.workspace = true
+thiserror = { workspace = true, features = ["std"] }
+serde = { workspace = true, features = ["derive"] }
+coins-bip39 = { workspace = true, features = ["english"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# `coins-bip39` pulls `rand` 0.8, whose `getrandom` 0.2 needs a backend on wasm32-unknown-unknown. The module
+# never draws randomness (the page passes seeds in), so it registers a backend that always fails.
+getrandom_02 = { package = "getrandom", version = "0.2", features = ["custom"] }
+
+[dev-dependencies]
+revm = { workspace = true, features = ["std"] }
+base-common-genesis.workspace = true
+base-execution-base-tx.workspace = true
+base-common-evm = { workspace = true, features = ["secp256k1", "std"] }

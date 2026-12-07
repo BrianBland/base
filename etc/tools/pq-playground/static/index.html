@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Base post-quantum playground</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Base post-quantum playground</h1>
+    <p class="warning">Devnet only. Every key on this page is a <strong>throwaway devnet key</strong>: it lives in
+      this page's memory, is never saved or sent anywhere, and is gone when you reload.</p>
+    <p id="config">Connecting…</p>
+  </header>
+
+  <nav id="tabs">
+    <button data-tab="keys" class="active">Keys</button>
+    <button data-tab="faucet">Faucet</button>
+    <button data-tab="send">Send</button>
+    <button data-tab="precompiles">Precompiles</button>
+    <button data-tab="multisig">2-of-2</button>
+    <button data-tab="recovery">Recovery</button>
+  </nav>
+
+  <main>
+    <section id="keys" class="tab active">
+      <h2>Keys</h2>
+      <p>Generate keys from 32 bytes of <code>crypto.getRandomValues</code>. Each generation also signs and
+        verifies a random 32-byte hash, timed in this browser. leanSPHINCS takes about a second.</p>
+      <p>
+        <button data-generate="secp256k1">Generate secp256k1</button>
+        <button data-generate="falcon512">Generate Falcon-512</button>
+        <button data-generate="leansphincs">Generate leanSPHINCS</button>
+      </p>
+      <table>
+        <thead><tr><th>#</th><th>Scheme</th><th>Address</th><th>Public key</th><th>Signature</th>
+          <th>Keygen</th><th>Sign</th><th>Verify</th></tr></thead>
+        <tbody id="key-rows"></tbody>
+      </table>
+      <pre id="keys-out"></pre>
+    </section>
+
+    <section id="faucet" class="tab">
+      <h2>Faucet</h2>
+      <p>Sends devnet ETH from the server's funding key. One request per address per cooldown.</p>
+      <p>
+        <label>Address <input id="faucet-address" size="44" placeholder="0x… or pick a key"></label>
+        <select id="faucet-key" data-keys="any"></select>
+        <button id="faucet-send">Fund</button>
+        <button id="faucet-refresh">Refresh balances</button>
+      </p>
+      <table>
+        <thead><tr><th>#</th><th>Scheme</th><th>Address</th><th>Balance (ETH)</th></tr></thead>
+        <tbody id="balance-rows"></tbody>
+      </table>
+      <pre id="faucet-out"></pre>
+    </section>
+
+    <section id="send" class="tab">
+      <h2>Send</h2>
+      <p>The same transfer as a Base transaction (type <code>0x79</code>) from a PQ key, a named sender
+        authenticated by <code>authenticator || public_key || signature</code>, and from a secp256k1 key, a bare
+        sender authenticated by a 65-byte signature. Fund both keys first.</p>
+      <p>
+        <label>PQ sender <select id="send-pq" data-keys="pq"></select></label>
+        <label>secp256k1 sender <select id="send-k1" data-keys="secp256k1"></select></label>
+      </p>
+      <p>
+        <label>Recipient <input id="send-to" size="44"></label>
+        <label>Amount (ETH) <input id="send-amount" size="8" value="0.001"></label>
+        <button id="send-go">Send both</button>
+      </p>
+      <table>
+        <thead><tr><th></th><th>PQ sender</th><th>secp256k1 sender</th></tr></thead>
+        <tbody id="send-rows"></tbody>
+      </table>
+      <pre id="send-out"></pre>
+    </section>
+
+    <section id="precompiles" class="tab">
+      <h2>Precompiles</h2>
+      <p>Signs <code>sha256(message)</code> in the browser and calls the scheme's verify precompile
+        (<code>0x…0201</code> Falcon-512, <code>0x…0202</code> leanSPHINCS) with
+        <code>message || public_key || signature</code>. A valid signature returns the word 1; anything else
+        returns empty output.</p>
+      <p>
+        <label>Key <select id="pre-key" data-keys="pq"></select></label>
+        <label>Message <input id="pre-message" size="30" value="hello post-quantum Base"></label>
+        <button id="pre-sign">Sign and call</button>
+      </p>
+      <p>
+        <label>Byte to corrupt <input id="pre-index" size="6" value="100"></label>
+        <button id="pre-corrupt">Corrupt one byte and call</button>
+      </p>
+      <pre id="pre-out"></pre>
+    </section>
+
+    <section id="multisig" class="tab">
+      <h2>2-of-2 account</h2>
+      <p>The Solidity account <code>PqMultisigAccount</code> runs a call only with a secp256k1 signature
+        (<code>ecrecover</code>) and a PQ signature (verify precompile) over the same digest. The secp256k1
+        owner deploys it and relays calls, so fund that key first.</p>
+      <p>
+        <label>secp256k1 owner and relayer <select id="ms-k1" data-keys="secp256k1"></select></label>
+        <label>PQ owner <select id="ms-pq" data-keys="pq"></select></label>
+      </p>
+      <p>
+        <button id="ms-deploy">1. Deploy</button>
+        <button id="ms-fund">2. Fund account</button>
+        <label>Recipient <input id="ms-to" size="44"></label>
+        <label>Amount (ETH) <input id="ms-amount" size="8" value="0.0001"></label>
+        <button id="ms-execute">3. Execute with both, then each alone</button>
+      </p>
+      <p>Account: <code id="ms-account">not deployed</code></p>
+      <pre id="ms-out"></pre>
+
+      <fieldset class="placeholder">
+        <legend>Native configurable account (spec section 4)</legend>
+        <p>Not available yet. A Base transaction whose sender is a configurable account
+          (<code>0x…aa03</code> authenticator, owners signing <code>owner_digest</code>) will go here, next to the
+          Solidity account above, once the account type lands.</p>
+      </fieldset>
+    </section>
+
+    <section id="recovery" class="tab">
+      <h2>Seed-ownership recovery</h2>
+      <p class="warning">Use a devnet test mnemonic only, never one that controls real funds. The mnemonic is
+        sent only to this playground server on your computer, which hands it to a prover process on the same
+        computer. It is never sent to any other host.</p>
+      <p>
+        <label>Mnemonic <textarea id="rec-mnemonic" rows="2" cols="60">test test test test test test test test test test test junk</textarea></label>
+      </p>
+      <p>
+        <label>Index <input id="rec-index" size="4" value="0"></label>
+        <button id="rec-derive">Derive account</button>
+        <span id="rec-account"></span>
+      </p>
+      <p>
+        <label>New PQ owner <select id="rec-owner" data-keys="pq"></select></label>
+        <button id="rec-prove">Prove ownership</button>
+      </p>
+      <pre id="rec-out"></pre>
+    </section>
+  </main>
+</body>
+</html>

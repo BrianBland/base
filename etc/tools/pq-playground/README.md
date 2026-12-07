@@ -1,0 +1,135 @@
+# base-pq-playground
+
+A local web playground for the post-quantum (PQ) features of a Base devnet: throwaway Falcon-512,
+leanSPHINCS and secp256k1 keys made in the browser, faucet funding, PQ Base transactions, the verify
+precompiles, the Solidity 2-of-2 account, and the inputs of seed-ownership recovery. It is a developer tool
+for a local devnet only; see [`docs/pq/SPEC.md`](../../../docs/pq/SPEC.md) for the features.
+
+The page signs everything in the browser with the Wasm (web assembly) module
+[`base-pq-playground-wasm`](../pq-playground-wasm), which encodes with the node's own crates. This crate is the
+local server: it serves the page and module, holds the faucet key, and passes a fixed set of JSON-RPC methods
+through to the devnet.
+
+## Build and run
+
+```sh
+etc/tools/pq-playground/build.sh          # module and page into etc/tools/pq-playground/dist
+PQ_PLAYGROUND_FAUCET_KEY=0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80 \
+  cargo run -p base-pq-playground --release -- --rpc-url http://127.0.0.1:8545
+```
+
+Then open <http://127.0.0.1:8547>. Run the devnet with `just devnet up-single zenith` first; the key above is
+the devnet's prefunded `ANVIL_ACCOUNT_0_KEY`. `build.sh` needs the `wasm32-unknown-unknown` target; set
+`WASM_TOOLCHAIN=nightly` to build the module with another installed toolchain.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--listen` | `127.0.0.1:8547` | Address the server binds to. Keep it on loopback. |
+| `--rpc-url` | `http://127.0.0.1:8545` | Devnet L2 JSON-RPC. |
+| `--allow-chain-id` | none | Chain id accepted in addition to the devnet's `84538453`; repeatable. |
+| `--faucet-amount-wei` | `1000000000000000000` | Wei sent per faucet request. |
+| `--faucet-cooldown-secs` | `60` | Minimum time between two faucet requests for one address. |
+| `--recovery-prover` | none | Command run for `/api/recovery/prove`. |
+| `--recovery-timeout-secs` | `1800` | Time after which the prover is killed. |
+| `--static-dir` | `etc/tools/pq-playground/dist` | Directory with the built page and module. |
+| `PQ_PLAYGROUND_FAUCET_KEY` (env) | none | Hex secp256k1 key the faucet pays from. Without it the faucet is disabled. |
+
+## Safety
+
+- The server refuses to start unless `eth_chainId` of `--rpc-url` is `84538453` or a `--allow-chain-id`, so
+  it is never pointed at a real network by accident.
+- It binds to loopback by default, never logs request bodies, and keeps the faucet key out of URLs and logs.
+- The page is served with `Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'`:
+  it talks only to this server, so a mnemonic typed into the recovery tab goes to this local process and
+  nowhere else.
+
+## HTTP API
+
+All bodies are JSON. Errors are `{"error": "<message>"}` with a 4xx or 5xx status.
+
+### `GET /api/config`
+
+```json
+{
+  "chain_id": 84538453,
+  "pq_precompiles_active": true,
+  "faucet_address": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+  "faucet_amount_wei": "0xde0b6b3a7640000",
+  "recovery_prover_configured": false
+}
+```
+
+`pq_precompiles_active` is whether an `eth_call` on the latest block to `0x…0201` with a valid Falcon-512
+signature returns the success word; before activation the address is an empty account and returns nothing.
+`faucet_address` is `null` when no faucet key is set.
+
+### `POST /api/faucet`
+
+Request `{"address": "0x<40 hex>"}`. Sends `--faucet-amount-wei` in an EIP-1559 transaction and returns
+`{"tx_hash": "0x…"}` without waiting for inclusion.
+
+| Status | When |
+|---|---|
+| 400 | `address` is not `0x` and 40 hex digits, or is the zero address |
+| 429 | the address was funded less than `--faucet-cooldown-secs` ago |
+| 503 | no faucet key is configured |
+| 502 | the devnet RPC failed |
+
+### `POST /api/rpc`
+
+A single JSON-RPC 2.0 request object (no batches). It is forwarded to `--rpc-url` only when `method` is one
+of `eth_chainId`, `eth_blockNumber`, `eth_getBlockByNumber`, `eth_getBalance`, `eth_getCode`,
+`eth_getTransactionCount`, `eth_gasPrice`, `eth_maxPriorityFeePerGas`, `eth_call`, `eth_estimateGas`,
+`eth_sendRawTransaction`, `eth_getTransactionByHash`, `eth_getTransactionReceipt`; any other method is a 403.
+The node's JSON-RPC response is returned unchanged.
+
+### `POST /api/recovery/prove`
+
+Starts a seed-ownership recovery proof (spec section 8). The page sends the mnemonic here, to this local
+server, and to no other host.
+
+```json
+{
+  "mnemonic": "test test test test test test test test test test test junk",
+  "index": 0,
+  "chain_id": 84538453,
+  "account": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+  "new_owner": "0x5B38Da6a701c568545dCfcB03FcB875f56beddC4"
+}
+```
+
+`account` must be the address the mnemonic derives at `m/44'/60'/0'/0/{index}` (else 400). Without
+`--recovery-prover` the response is 501 `{"error": "prover not configured", "code":
+"prover_not_configured"}`. Otherwise the server runs the command with no arguments and writes to its standard
+input
+
+```json
+{
+  "mnemonic": "…",
+  "derivation_path": "m/44'/60'/0'/0/0",
+  "public_values": { "chain_id": 84538453, "account": "0x…", "new_owner": "0x…" }
+}
+```
+
+The command must print `{"proof": "0x…"}` on standard output and exit 0. The response is 200
+`{"proof": "0x…", "proof_len": 1234, "elapsed_ms": 5678}`; a failing, timed-out or unparsable prover is 502
+`{"error": "prover failed: …", "code": "prover_failed"}`. The mnemonic is passed on standard input so it never
+appears in a process list.
+
+## Page
+
+| Tab | What it does |
+|---|---|
+| Keys | Generates secp256k1, Falcon-512 and leanSPHINCS keys from `crypto.getRandomValues`; shows address, key and signature sizes, and key generation, signing and verification times in the browser. |
+| Faucet | Funds any generated address through `/api/faucet` and shows its balance. |
+| Send | Sends the same transfer from a PQ key (named sender) and a secp256k1 key (bare sender) as Base transactions; shows raw size, auth-blob size, intrinsic gas, hash, receipt status and gas used side by side. |
+| Precompiles | Signs a message, calls the scheme's verify precompile with `eth_call` and `eth_estimateGas`, and lets you corrupt one byte of the input to see it fail. |
+| 2-of-2 | Deploys `PqMultisigAccount` with a secp256k1 and a PQ owner, funds it, executes a transfer with both signatures, and shows that each signature alone reverts. A marked placeholder holds the native configurable account (spec section 4). |
+| Recovery | Derives an account from a mnemonic, picks a PQ key as new owner, and calls `/api/recovery/prove`, showing progress and proof size. |
+
+## Tests
+
+```sh
+cargo test -p base-pq-playground                         # server against a mock JSON-RPC
+etc/tools/pq-playground/build.sh && node etc/tools/pq-playground/tests/wasm-smoke.mjs
+```

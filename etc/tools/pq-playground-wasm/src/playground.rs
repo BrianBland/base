@@ -1,0 +1,303 @@
+use alloy_primitives::{Address, B256, Bytes, U256};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::{
+    BaseTxRequest, Eip1559Request, MultisigSigners, PlaygroundCall, PlaygroundError, PlaygroundKey,
+    PlaygroundScheme, PqMultisig,
+};
+
+/// One playground operation; see the crate README for each operation's result.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum PlaygroundRequest {
+    /// Generate a key from 32 random bytes.
+    KeyFromSeed {
+        /// Scheme of the new key.
+        scheme: PlaygroundScheme,
+        /// The page's random bytes.
+        seed: B256,
+    },
+    /// Derive a secp256k1 key from a BIP-39 mnemonic at `m/44'/60'/0'/0/{index}`.
+    KeyFromMnemonic {
+        /// English BIP-39 phrase.
+        mnemonic: String,
+        /// Address index.
+        index: u32,
+    },
+    /// Sign a 32-byte hash.
+    Sign {
+        /// Key handle.
+        key: usize,
+        /// Message.
+        hash: B256,
+    },
+    /// Verify a signature by a generated key.
+    Verify {
+        /// Key handle.
+        key: usize,
+        /// Message.
+        hash: B256,
+        /// Signature to check.
+        signature: Bytes,
+    },
+    /// Sign a Base transaction.
+    BaseTx {
+        /// Key handle of the sender.
+        key: usize,
+        /// The transaction.
+        tx: BaseTxRequest,
+    },
+    /// Sign an EIP-1559 transaction with a secp256k1 key.
+    Eip1559Tx {
+        /// Key handle of the sender.
+        key: usize,
+        /// The transaction.
+        tx: Eip1559Request,
+    },
+    /// Input for the verify precompile of a PQ key's scheme.
+    PrecompileInput {
+        /// PQ key handle.
+        key: usize,
+        /// Message.
+        hash: B256,
+    },
+    /// Creation code of a 2-of-2 `PqMultisigAccount`.
+    MultisigInitCode {
+        /// The secp256k1 owner.
+        k1_owner: Address,
+        /// Handle of the PQ owner key.
+        pq_key: usize,
+    },
+    /// Signatures and calldata for one 2-of-2 call.
+    MultisigExecute {
+        /// Chain id.
+        chain_id: u64,
+        /// The account contract.
+        account: Address,
+        /// The account's current `nonce()`.
+        nonce: U256,
+        /// The call to make.
+        call: PlaygroundCall,
+        /// Handle of the secp256k1 owner key.
+        k1_key: usize,
+        /// Handle of the PQ owner key.
+        pq_key: usize,
+        /// Which owners sign.
+        signers: MultisigSigners,
+    },
+    // Native configurable account (spec section 4): add its request here and one arm in
+    // `Playground::handle` once the account type lands.
+}
+
+/// A generated key as the page sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeyInfo {
+    /// Handle for later requests.
+    pub key: usize,
+    /// Scheme.
+    pub scheme: PlaygroundScheme,
+    /// The account the key controls.
+    pub address: Address,
+    /// Public key.
+    pub public_key: Bytes,
+    /// Length of [`Self::public_key`].
+    pub public_key_len: usize,
+    /// Length of a signature by this key.
+    pub signature_len: usize,
+}
+
+/// The keys generated in this page session, and the requests over them.
+#[derive(Debug, Default)]
+pub struct Playground {
+    keys: Vec<PlaygroundKey>,
+}
+
+impl Playground {
+    /// Handles a JSON request, returning `{"ok": result}` or `{"error": message}`.
+    pub fn handle_json(&mut self, request: &str) -> String {
+        let response = serde_json::from_str(request)
+            .map_err(PlaygroundError::from)
+            .and_then(|request| self.handle(request))
+            .map_or_else(|error| json!({ "error": error.to_string() }), |ok| json!({ "ok": ok }));
+        response.to_string()
+    }
+
+    /// Handles one request.
+    ///
+    /// # Errors
+    /// Any [`PlaygroundError`] of the operation.
+    pub fn handle(&mut self, request: PlaygroundRequest) -> Result<Value, PlaygroundError> {
+        let value = match request {
+            PlaygroundRequest::KeyFromSeed { scheme, seed } => {
+                self.insert(PlaygroundKey::from_seed(scheme, seed.0)?)
+            }
+            PlaygroundRequest::KeyFromMnemonic { mnemonic, index } => {
+                self.insert(PlaygroundKey::from_mnemonic(&mnemonic, index)?)
+            }
+            PlaygroundRequest::Sign { key, hash } => {
+                let signature = self.key(key)?.sign(&hash);
+                json!({ "signature_len": signature.len(), "signature": signature })
+            }
+            PlaygroundRequest::Verify { key, hash, signature } => {
+                json!({ "valid": self.key(key)?.verify(&hash, &signature) })
+            }
+            PlaygroundRequest::BaseTx { key, tx } => to_value(tx.sign(self.key(key)?)),
+            PlaygroundRequest::Eip1559Tx { key, tx } => to_value(tx.sign(self.key(key)?)?),
+            PlaygroundRequest::PrecompileInput { key, hash } => {
+                let signer = self.key(key)?.pq()?;
+                let input: Bytes =
+                    [hash.as_slice(), signer.public_key(), &signer.sign(&hash)].concat().into();
+                json!({
+                    "precompile": signer.scheme().authenticator(),
+                    "input_len": input.len(),
+                    "input": input,
+                })
+            }
+            PlaygroundRequest::MultisigInitCode { k1_owner, pq_key } => {
+                json!({ "init_code": PqMultisig::init_code(k1_owner, self.key(pq_key)?)? })
+            }
+            PlaygroundRequest::MultisigExecute {
+                chain_id,
+                account,
+                nonce,
+                call,
+                k1_key,
+                pq_key,
+                signers,
+            } => to_value(PqMultisig { chain_id, account }.execute(
+                nonce,
+                &call,
+                self.key(k1_key)?,
+                self.key(pq_key)?,
+                signers,
+            )?),
+        };
+        Ok(value)
+    }
+
+    fn key(&self, key: usize) -> Result<&PlaygroundKey, PlaygroundError> {
+        self.keys.get(key).ok_or(PlaygroundError::UnknownKey(key))
+    }
+
+    fn insert(&mut self, key: PlaygroundKey) -> Value {
+        let public_key = key.public_key();
+        let info = KeyInfo {
+            key: self.keys.len(),
+            scheme: key.scheme(),
+            address: key.address(),
+            public_key_len: public_key.len(),
+            public_key,
+            signature_len: key.signature_len(),
+        };
+        self.keys.push(key);
+        to_value(info)
+    }
+}
+
+fn to_value(value: impl Serialize) -> Value {
+    serde_json::to_value(value).expect("playground results serialize to JSON")
+}
+
+#[cfg(test)]
+mod tests {
+    use alloy_primitives::hex;
+    use base_common_pq::PqScheme;
+
+    use super::*;
+
+    fn ok(playground: &mut Playground, request: Value) -> Value {
+        let response: Value =
+            serde_json::from_str(&playground.handle_json(&request.to_string())).unwrap();
+        assert!(response.get("error").is_none(), "{response}");
+        response["ok"].clone()
+    }
+
+    fn error(playground: &mut Playground, request: &str) -> String {
+        let response: Value = serde_json::from_str(&playground.handle_json(request)).unwrap();
+        response["error"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn precompile_input_is_message_key_and_a_verifying_signature() {
+        let mut playground = Playground::default();
+        let seed = format!("0x{}", hex::encode([3u8; 32]));
+        let key = ok(
+            &mut playground,
+            json!({ "op": "key_from_seed", "scheme": "falcon512", "seed": seed }),
+        );
+        assert_eq!(key["public_key_len"], 897);
+        assert_eq!(key["signature_len"], 666);
+
+        let hash = B256::repeat_byte(0x44);
+        let out = ok(
+            &mut playground,
+            json!({ "op": "precompile_input", "key": key["key"], "hash": hash }),
+        );
+        assert_eq!(out["precompile"], json!(PqScheme::Falcon512.authenticator()));
+        assert_eq!(out["input_len"], 1595);
+        let input: Bytes = serde_json::from_value(out["input"].clone()).unwrap();
+        assert_eq!(
+            PqScheme::Falcon512.verify_precompile_output(&input),
+            Bytes::from(B256::with_last_byte(1))
+        );
+        let mut corrupted = input.to_vec();
+        corrupted[1000] ^= 1;
+        assert!(PqScheme::Falcon512.verify_precompile_output(&corrupted).is_empty());
+    }
+
+    /// Transaction requests go through JSON as the page sends them, fees as JSON numbers.
+    #[test]
+    fn transactions_are_built_from_page_json() {
+        let mut playground = Playground::default();
+        let seed = format!("0x{}", hex::encode([3u8; 32]));
+        let pq = ok(
+            &mut playground,
+            json!({ "op": "key_from_seed", "scheme": "falcon512", "seed": seed }),
+        );
+        let k1 = ok(
+            &mut playground,
+            json!({ "op": "key_from_seed", "scheme": "secp256k1", "seed": seed }),
+        );
+        let fees = json!({ "chain_id": 84538453, "nonce": 0, "max_fee_per_gas": 2_000_000_000u64, "max_priority_fee_per_gas": 1 });
+        let mut base = fees.clone();
+        base["calls"] = json!([{ "to": k1["address"], "value": "0x1" }]);
+        let tx = ok(&mut playground, json!({ "op": "base_tx", "key": pq["key"], "tx": base }));
+        assert_eq!(tx["sender_auth_len"], 1583);
+        assert_eq!(tx["sender"], pq["address"]);
+
+        let mut deploy = fees;
+        deploy["gas_limit"] = json!(1_000_000);
+        deploy["to"] = Value::Null;
+        deploy["data"] = ok(
+            &mut playground,
+            json!({ "op": "multisig_init_code", "k1_owner": k1["address"], "pq_key": pq["key"] }),
+        )["init_code"]
+            .clone();
+        let created =
+            ok(&mut playground, json!({ "op": "eip1559_tx", "key": k1["key"], "tx": deploy }));
+        let deployer: Address = serde_json::from_value(k1["address"].clone()).unwrap();
+        assert_eq!(created["created"], json!(deployer.create(0)));
+    }
+
+    #[test]
+    fn bad_requests_are_errors() {
+        let mut playground = Playground::default();
+        assert!(error(&mut playground, "not json").starts_with("invalid request"));
+        assert_eq!(
+            error(
+                &mut playground,
+                r#"{"op":"sign","key":0,"hash":"0x0000000000000000000000000000000000000000000000000000000000000000"}"#
+            ),
+            "unknown key 0"
+        );
+        let seed = format!("0x{}", hex::encode([3u8; 32]));
+        let k1 = ok(
+            &mut playground,
+            json!({ "op": "key_from_seed", "scheme": "secp256k1", "seed": seed }),
+        );
+        let request =
+            json!({ "op": "precompile_input", "key": k1["key"], "hash": B256::ZERO }).to_string();
+        assert!(error(&mut playground, &request).contains("Secp256k1"));
+    }
+}
