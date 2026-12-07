@@ -281,6 +281,7 @@ where
             ("v1", &self.handler.blocks_v1_topic),
             ("v2", &self.handler.blocks_v2_topic),
             ("v3", &self.handler.blocks_v3_topic),
+            ("v4", &self.handler.blocks_v4_topic),
         ] {
             if !active_topics.contains(&topic.hash())
                 && self.swarm.behaviour_mut().gossipsub.unsubscribe(topic)
@@ -305,6 +306,7 @@ where
             ("v2", &self.handler.blocks_v2_topic),
             ("v3", &self.handler.blocks_v3_topic),
             ("v4", &self.handler.blocks_v4_topic),
+            ("v5", &self.handler.blocks_v5_topic),
         ] {
             let hash = topic.hash();
             let subscribed = gossip.topics().any(|topic| *topic == hash);
@@ -661,7 +663,7 @@ mod tests {
     use alloy_eips::eip7685::EMPTY_REQUESTS_HASH;
     use alloy_primitives::{B256, Signature};
     use alloy_rpc_types_engine::{ExecutionPayloadV2, ExecutionPayloadV3};
-    use base_common_genesis::UpgradeConfig;
+    use base_common_genesis::{BaseUpgradeConfig, UpgradeConfig};
     use base_common_rpc_types_engine::{BaseExecutionPayload, BaseExecutionPayloadV4, PayloadHash};
     use libp2p::{
         gossipsub::{Message, MessageAcceptance},
@@ -1011,6 +1013,61 @@ mod tests {
                 driver.swarm.behaviour().gossipsub.topics().cloned().collect::<Vec<_>>();
             subscribed.sort();
             assert_eq!(subscribed, all[first_topic..], "timestamp {timestamp}");
+        }
+    }
+
+    #[test]
+    fn v4_leaves_the_mesh_after_pq_block_signing_activation() {
+        #[cfg(feature = "metrics")]
+        let recorder = PrometheusBuilder::new().build_recorder();
+        #[cfg(feature = "metrics")]
+        let _metrics_guard = metrics::set_default_local_recorder(&recorder);
+
+        // Scheduled ahead of the local clock, so the node starts subscribed to both topics.
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+        let activation = now + 1_000;
+        let config = RollupConfig {
+            l2_chain_id: Chain::base_mainnet(),
+            upgrades: UpgradeConfig {
+                isthmus_time: Some(0),
+                base: BaseUpgradeConfig { zenith: Some(activation), ..Default::default() },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (mut driver, _signer) = GossipDriver::<ConnectionGater>::builder(
+            config,
+            Address::ZERO,
+            "/ip4/127.0.0.1/tcp/0".parse().unwrap(),
+            Keypair::generate_secp256k1(),
+        )
+        .build()
+        .unwrap();
+        let (v4, v5) =
+            (driver.handler.blocks_v4_topic.hash(), driver.handler.blocks_v5_topic.hash());
+
+        for (timestamp, expected, removed) in [
+            (now, vec![v4.clone(), v5.clone()], 0),
+            (activation + 59, vec![v4, v5.clone()], 0),
+            (activation + 60, vec![v5.clone()], 1),
+            // A clock rollback does not rejoin v4.
+            (now, vec![v5], 0),
+        ] {
+            assert_eq!(driver.retire_block_topics(timestamp), removed, "timestamp {timestamp}");
+            let mut subscribed =
+                driver.swarm.behaviour().gossipsub.topics().cloned().collect::<Vec<_>>();
+            subscribed.sort();
+            let mut expected = expected;
+            expected.sort();
+            assert_eq!(subscribed, expected, "timestamp {timestamp}");
+        }
+
+        #[cfg(feature = "metrics")]
+        {
+            let output = recorder.handle().render();
+            assert!(output.contains("base_node_block_topic_subscribed{version=\"v4\"} 0"));
+            assert!(output.contains("base_node_block_topic_subscribed{version=\"v5\"} 1"));
+            assert!(output.contains("base_node_block_topic_retirements_total{version=\"v4\"} 1"));
         }
     }
 

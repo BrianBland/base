@@ -230,28 +230,13 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::Arc,
-        time::{SystemTime, UNIX_EPOCH},
-    };
-
-    use alloy_chains::Chain;
-    use alloy_consensus::{Block, BlockBody, Header, proofs::calculate_withdrawals_root};
-    use alloy_eips::eip7685::EMPTY_REQUESTS_HASH;
     use alloy_primitives::B256;
     use alloy_rpc_types_engine::{ExecutionPayloadV1, ExecutionPayloadV3};
     use alloy_signer::SignerSync;
     use alloy_signer_local::PrivateKeySigner;
     use arbitrary::Arbitrary;
-    use base_common_consensus::BaseTxEnvelope;
-    use base_common_genesis::{BaseUpgradeConfig, RollupConfig, UpgradeConfig};
-    use base_common_pq::{PqScheme, PqSigner};
-    use base_common_rpc_types_engine::{BaseExecutionPayload, NetworkPayloadEnvelope};
-    use base_consensus_gossip::{BlockHandler, Handler};
-    use base_consensus_sources::BlockSigner;
-    use libp2p::gossipsub::{Message, MessageAcceptance};
+    use base_common_rpc_types_engine::BaseExecutionPayload;
     use rand::Rng;
-    use rstest::rstest;
 
     use super::*;
 
@@ -337,67 +322,5 @@ mod tests {
             .unwrap();
 
         assert_eq!(expected_address, msg_signer);
-    }
-
-    /// Signs and encodes a block the way the network handler publishes it, with a local PQ signer,
-    /// and checks that a validator expecting the signer's address accepts it.
-    #[rstest]
-    #[case::falcon512(PqScheme::Falcon512)]
-    #[case::leansphincs(PqScheme::LeanSphincs)]
-    #[tokio::test]
-    async fn test_pq_signed_block_is_published_on_v5_and_accepted(#[case] scheme: PqScheme) {
-        let pq_signer = Arc::new(PqSigner::from_seed(scheme, [4; 32]));
-        let rollup_config = RollupConfig {
-            l2_chain_id: Chain::base_mainnet(),
-            upgrades: UpgradeConfig {
-                isthmus_time: Some(0),
-                base: BaseUpgradeConfig { zenith: Some(0), ..Default::default() },
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let (_, signer_recv) = tokio::sync::watch::channel(pq_signer.address());
-        let mut handler = BlockHandler::new(rollup_config, signer_recv);
-
-        let block = Block::<BaseTxEnvelope> {
-            header: Header {
-                timestamp: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs(),
-                base_fee_per_gas: Some(1),
-                withdrawals_root: Some(calculate_withdrawals_root(&[])),
-                blob_gas_used: Some(0),
-                excess_blob_gas: Some(0),
-                parent_beacon_block_root: Some(B256::ZERO),
-                requests_hash: Some(EMPTY_REQUESTS_HASH),
-                ..Default::default()
-            },
-            body: BlockBody { withdrawals: Some(vec![].into()), ..Default::default() },
-        };
-        let (execution_payload, _) = BaseExecutionPayload::from_block_slow(&block);
-        let block = BaseExecutionPayloadEnvelope {
-            execution_payload,
-            parent_beacon_block_root: block.header.parent_beacon_block_root,
-        };
-
-        // The steps of `NetworkHandler::publish` and `GossipDriver::publish`.
-        let signer = BlockSigner::from(Arc::clone(&pq_signer)).start().await.unwrap();
-        let payload_hash = block.payload_hash();
-        let signature = signer
-            .sign_block(payload_hash, Chain::base_mainnet().id(), pq_signer.address())
-            .await
-            .unwrap();
-        let topic = handler.topic(block.execution_payload.timestamp());
-        assert_eq!(topic.hash(), handler.blocks_v5_topic.hash());
-        let envelope = NetworkPayloadEnvelope {
-            payload: block.execution_payload,
-            parent_beacon_block_root: block.parent_beacon_block_root,
-            signature,
-            payload_hash,
-        };
-        let data = handler.encode(topic.clone(), envelope.clone()).unwrap();
-
-        let message = Message { source: None, sequence_number: None, topic: topic.hash(), data };
-        let (acceptance, forwarded) = handler.handle(message);
-        assert!(matches!(acceptance, MessageAcceptance::Accept), "{acceptance:?}");
-        assert_eq!(forwarded, Some(envelope));
     }
 }

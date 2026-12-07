@@ -74,15 +74,21 @@ impl BlockSigner {
 
 impl BlockSignerHandler {
     /// Signs a payload with the signer.
+    ///
+    /// Returns `None` without signing when the signature could not be gossiped: a post-quantum
+    /// signature is publishable only once PQ block signing is active at the block's timestamp,
+    /// and producing one is expensive.
     pub async fn sign_block(
         &self,
         payload_hash: PayloadHash,
         chain_id: ChainId,
         sender_address: Address,
-    ) -> Result<BlockSignature, BlockSignerError> {
+        pq_block_signing_active: bool,
+    ) -> Result<Option<BlockSignature>, BlockSignerError> {
         let message = payload_hash.signature_message(chain_id);
-        Ok(match self {
+        Ok(Some(match self {
             Self::Local(signer) => signer.sign_hash_sync(&message)?.into(),
+            Self::LocalPq(_) if !pq_block_signing_active => return Ok(None),
             Self::LocalPq(signer) => BlockSignature::Pq {
                 scheme: signer.scheme(),
                 public_key: signer.public_key().to_vec().into(),
@@ -91,7 +97,7 @@ impl BlockSignerHandler {
             Self::Remote(signer) => {
                 signer.sign_block_v1(payload_hash, chain_id, sender_address).await?.into()
             }
-        })
+        }))
     }
 }
 
@@ -109,12 +115,26 @@ mod tests {
         let payload_hash = PayloadHash(B256::repeat_byte(9));
         let handler = BlockSigner::from(Arc::clone(&signer)).start().await.unwrap();
 
-        let signature = handler.sign_block(payload_hash, CHAIN_ID, signer.address()).await.unwrap();
+        let signature =
+            handler.sign_block(payload_hash, CHAIN_ID, signer.address(), true).await.unwrap();
 
-        let BlockSignature::Pq { scheme, public_key, signature } = signature else {
+        let Some(BlockSignature::Pq { scheme, public_key, signature }) = signature else {
             panic!("a PQ signer produces a PQ signature, got {signature:?}");
         };
         assert_eq!(scheme.address(&public_key), signer.address());
         assert!(scheme.verify(&public_key, &payload_hash.signature_message(CHAIN_ID), &signature));
+    }
+
+    #[tokio::test]
+    async fn local_pq_signer_does_not_sign_before_pq_block_signing_is_active() {
+        let signer = Arc::new(PqSigner::from_seed(PqScheme::Falcon512, [3; 32]));
+        let handler = BlockSigner::from(Arc::clone(&signer)).start().await.unwrap();
+
+        let signature = handler
+            .sign_block(PayloadHash(B256::repeat_byte(9)), 8453, signer.address(), false)
+            .await
+            .unwrap();
+
+        assert_eq!(signature, None);
     }
 }

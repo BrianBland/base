@@ -235,7 +235,8 @@ snappy( scheme_id(1) || public_key || signature || parent_beacon_block_root(32) 
 
 A receiver computes the signer address (recovery for secp256k1, `address(public_key)` otherwise),
 requires it to equal the expected unsafe block signer, and for PQ schemes verifies the signature. An
-unknown `scheme_id` or a truncated prefix is rejected. Setting the unsafe block signer to a PQ address
+unknown `scheme_id` or a truncated prefix is rejected, and an encoder refuses a PQ signature whose
+key or signature length differs from its scheme's. Setting the unsafe block signer to a PQ address
 therefore makes a secp256k1-signed block unacceptable: no secp256k1 key recovers to that address.
 
 Checks run cheapest first, so an unauthenticated peer cannot make a node run a PQ verification for a
@@ -243,24 +244,38 @@ key that is not the expected signer:
 
 1. While decoding, before the payload: the `scheme_id` is known and the prefix is long enough for
    that scheme's exact key and signature lengths, followed by the 32-byte root and a non-empty payload.
-2. The block timestamp is within the gossip window, and `PqBlockSigning` is active at it. A `v5`
-   block for an earlier timestamp is rejected.
+2. The topic matches the block's own timestamp: a block is valid on `v5` if and only if
+   `PqBlockSigning` is active at its timestamp, and on `v1` to `v4` if and only if it is not. The
+   decision uses only the block timestamp and the rollup config, never the local clock or the topics
+   the node is subscribed to, so every honest node agrees on it. Then the block timestamp is within
+   the gossip window.
 3. For PQ schemes, `address(public_key)` equals the expected signer; only then is the signature
    verified. For secp256k1, the recovered address equals the expected signer.
 4. The block hash and the version checks of `v4` follow, as today.
 
 Topic selection: `v5` replaces `v4` when `PqBlockSigning` is active at the block timestamp, the same
-way earlier topic versions replace each other. A node subscribes to `v5` only when `Zenith` is
-scheduled; without it the topic set, the envelopes and the validation of `v1` to `v4` are unchanged.
-The envelope encodings of `v1` to `v4` stay secp256k1-only: a sequencer with a PQ key cannot publish
-before `PqBlockSigning` is active.
+way earlier topic versions replace each other: the node unsubscribes from `v4` once the local clock
+is 60 seconds (the gossip age window) past activation. A node subscribes to `v5` only when `Zenith`
+is scheduled; without it the topic set, the envelopes and the validation of `v1` to `v4` are
+unchanged. The envelope encodings of `v1` to `v4` stay secp256k1-only: a sequencer with a PQ key
+cannot publish before `PqBlockSigning` is active, so it decides the topic from the block timestamp
+first and does not sign a block it cannot publish.
 
 The sequencer selects its key with `--p2p.sequencer.pq-scheme <falcon512|leansphincs>` and
 `--p2p.sequencer.pq-seed <32-byte hex>` (environment `BASE_NODE_P2P_SEQUENCER_PQ_SCHEME` and
 `BASE_NODE_P2P_SEQUENCER_PQ_SEED`) in place of `--p2p.sequencer.key`. The key is
 `PqSigner::from_seed(scheme, seed)`; the operator sets the unsafe block signer to its address. Both
 flags conflict with `--p2p.sequencer.key`, `--p2p.sequencer.key.path` and the remote signer, which
-stays secp256k1-only; combining them is a startup error.
+stays secp256k1-only; combining them is a startup error. The seed is never printed: `Debug` output of the parsed arguments redacts it.
+
+Known exposure: any peer can replay the sequencer's public key with an invalid signature on `v5` and
+make a node run one PQ verification before the message is rejected; this is the same exposure as
+secp256k1 recovery today, and peer scoring penalizes the rejected message. One verification costs
+about 15 µs for Falcon-512 and 99 µs for leanSPHINCS, against 17 µs for secp256k1 recovery (criterion,
+release build, arm64 Mac at load average 19), so no rate limiting is added.
+
+Known limitation: the network actor signs synchronously on its event loop, which costs about 0.2 ms
+per block for Falcon-512 and about 85 to 105 ms for leanSPHINCS.
 
 Out of scope here: the remote signer, libp2p/discv5 node identity keys, and Noise/RLPx transport
 encryption. They are classical and are listed in `REPORT.md` as follow-up work.

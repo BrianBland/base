@@ -34,23 +34,23 @@ base_metrics::define_metrics! {
     gossip_peer_count: gauge,
 
     #[describe("Whether the local node is subscribed to a block topic (0 or 1)")]
-    #[label(name = "version", default = ["v1", "v2", "v3", "v4"])]
+    #[label(name = "version", default = ["v1", "v2", "v3", "v4", "v5"])]
     block_topic_subscribed: gauge,
 
     #[describe("Number of connected peers advertising a block topic")]
-    #[label(name = "version", default = ["v1", "v2", "v3", "v4"])]
+    #[label(name = "version", default = ["v1", "v2", "v3", "v4", "v5"])]
     block_topic_peers: gauge,
 
     #[describe("Number of peers in the local block topic mesh")]
-    #[label(name = "version", default = ["v1", "v2", "v3", "v4"])]
+    #[label(name = "version", default = ["v1", "v2", "v3", "v4", "v5"])]
     block_topic_mesh_peers: gauge,
 
     #[describe("Block topic subscriptions removed at runtime after their fork grace period")]
-    #[label(name = "version", default = ["v1", "v2", "v3"])]
+    #[label(name = "version", default = ["v1", "v2", "v3", "v4"])]
     block_topic_retirements_total: counter,
 
     #[describe("Block messages blocked by topic retirement or a removed subscription")]
-    #[label(name = "version", default = ["v1", "v2", "v3", "v4"])]
+    #[label(name = "version", default = ["v1", "v2", "v3", "v4", "v5"])]
     #[label(name = "direction", default = ["inbound", "outbound"])]
     block_topic_blocked_total: counter,
 

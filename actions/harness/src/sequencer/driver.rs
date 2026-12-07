@@ -7,7 +7,7 @@ use alloy_genesis::ChainConfig;
 use alloy_primitives::{Address, B256, U256};
 use alloy_signer_local::PrivateKeySigner;
 use base_common_consensus::{BaseBlock, BaseReceipt, BaseTxEnvelope};
-use base_common_genesis::RollupConfig;
+use base_common_genesis::{BaseFeature, RollupConfig};
 use base_common_rpc_types_engine::{BaseExecutionPayloadEnvelope, NetworkPayloadEnvelope};
 use base_consensus_derive::StatefulAttributesBuilder;
 use base_consensus_node::{
@@ -171,8 +171,21 @@ impl<E: SequencerEngineBackend> L2Sequencer<E> {
             parent_beacon_block_root: unsigned.parent_beacon_block_root,
         };
         let payload_hash = payload.payload_hash();
-        let signature =
-            signer.sign_block(payload_hash, self.rollup_config.l2_chain_id.id(), address).await?;
+        let pq_block_signing_active = self
+            .rollup_config
+            .is_feature_active_cascading(BaseFeature::PqBlockSigning, block.header.timestamp);
+        // A post-quantum signer produces no signature before PQ block signing is active.
+        let Some(signature) = signer
+            .sign_block(
+                payload_hash,
+                self.rollup_config.l2_chain_id.id(),
+                address,
+                pq_block_signing_active,
+            )
+            .await?
+        else {
+            return Ok(());
+        };
         p2p.send(NetworkPayloadEnvelope {
             payload: payload.execution_payload,
             parent_beacon_block_root: payload.parent_beacon_block_root,

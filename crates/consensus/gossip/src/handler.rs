@@ -92,13 +92,14 @@ impl Handler for BlockHandler {
                 tracing::Span::current()
                     .record("block_hash", tracing::field::display(envelope.payload.block_hash()));
                 tracing::Span::current().record("block_number", envelope.payload.block_number());
-                if msg.topic == self.blocks_v5_topic.hash()
-                    && !self.rollup_config.is_feature_active_cascading(
-                        BaseFeature::PqBlockSigning,
-                        envelope.payload.timestamp(),
-                    )
-                {
-                    warn!(target: "gossip", hash = ?envelope.payload_hash, "Received v5 block before PQ block signing is active");
+                // Decided by the block's own timestamp, so every node agrees regardless of its
+                // clock or subscriptions.
+                let pq_block_signing_active = self.rollup_config.is_feature_active_cascading(
+                    BaseFeature::PqBlockSigning,
+                    envelope.payload.timestamp(),
+                );
+                if pq_block_signing_active != (msg.topic == self.blocks_v5_topic.hash()) {
+                    warn!(target: "gossip", hash = ?envelope.payload_hash, pq_block_signing_active, "Received block on the wrong topic for its timestamp");
                     return (MessageAcceptance::Reject, None);
                 }
                 match self.block_valid(&envelope) {
@@ -344,16 +345,52 @@ mod tests {
     }
 
     #[test]
-    fn v5_blocks_before_pq_block_signing_activation_are_rejected() {
-        let signer = PqSigner::from_seed(PqScheme::Falcon512, [1; 32]);
-        let envelope = signed_v4_envelope(|message| pq_signature(&signer, message));
-        let (_, signer_recv) = tokio::sync::watch::channel(signer.address());
-        // Scheduled, so subscribed, but not active at the block's timestamp.
-        let mut handler =
-            BlockHandler::new(zenith_config(envelope.payload.timestamp() + 1), signer_recv);
+    fn blocks_are_valid_on_v5_exactly_when_pq_block_signing_is_active_at_their_timestamp() {
+        let pq_signer = PqSigner::from_seed(PqScheme::Falcon512, [1; 32]);
+        let v4_block = signed_v4_envelope(|_| Signature::test_signature().into());
+        let v4_signer = v4_block
+            .signature
+            .as_secp256k1()
+            .unwrap()
+            .recover_address_from_prehash(
+                &v4_block.payload_hash.signature_message(Chain::base_mainnet().id()),
+            )
+            .unwrap();
+        let v5_block = signed_v4_envelope(|message| pq_signature(&pq_signer, message));
 
-        let message = v5_message(&handler, envelope);
-        assert!(matches!(handler.handle(message), (MessageAcceptance::Reject, None)));
+        for (block, signer, on_v5) in
+            [(&v4_block, v4_signer, false), (&v5_block, pq_signer.address(), true)]
+        {
+            let timestamp = block.payload.timestamp();
+            // Activation one second after, exactly at, and one second before the block timestamp.
+            for (activation, pq_block_signing_active) in
+                [(timestamp + 1, false), (timestamp, true), (timestamp - 1, true)]
+            {
+                let (_, signer_recv) = tokio::sync::watch::channel(signer);
+                let mut handler = BlockHandler::new(zenith_config(activation), signer_recv);
+                let message = if on_v5 {
+                    v5_message(&handler, block.clone())
+                } else {
+                    Message {
+                        source: None,
+                        sequence_number: None,
+                        topic: handler.blocks_v4_topic.hash(),
+                        data: block.encode_v4().unwrap(),
+                    }
+                };
+
+                let (acceptance, forwarded) = handler.handle(message);
+                let valid = on_v5 == pq_block_signing_active;
+                assert!(
+                    matches!(
+                        (valid, acceptance),
+                        (true, MessageAcceptance::Accept) | (false, MessageAcceptance::Reject)
+                    ),
+                    "v5 topic: {on_v5}, PQ block signing active: {pq_block_signing_active}"
+                );
+                assert_eq!(forwarded.is_some(), valid);
+            }
+        }
     }
 
     #[rstest]

@@ -59,7 +59,10 @@ impl BlockSignature {
     }
 
     /// Appends the tagged encoding to `buf`.
-    pub fn encode_tagged(&self, buf: &mut Vec<u8>) {
+    ///
+    /// Rejects a PQ signature whose key or signature length differs from its scheme's, since the
+    /// decoder splits the fields at those lengths.
+    pub fn encode_tagged(&self, buf: &mut Vec<u8>) -> Result<(), PayloadEnvelopeEncodeError> {
         match self {
             Self::Secp256k1(signature) => {
                 buf.push(Self::SECP256K1_ID);
@@ -67,11 +70,17 @@ impl BlockSignature {
                 buf.push(signature.v() as u8);
             }
             Self::Pq { scheme, public_key, signature } => {
+                if public_key.len() != scheme.public_key_len()
+                    || signature.len() != scheme.signature_len()
+                {
+                    return Err(PayloadEnvelopeEncodeError::MalformedSignature);
+                }
                 buf.push(scheme.id());
                 buf.extend_from_slice(public_key);
                 buf.extend_from_slice(signature);
             }
         }
+        Ok(())
     }
 
     /// Decodes a tagged signature from the start of `data`, returning it and the remaining bytes.

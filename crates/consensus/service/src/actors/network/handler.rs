@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use alloy_primitives::Address;
 use async_trait::async_trait;
+use base_common_genesis::BaseFeature;
 use base_common_rpc_types_engine::{
     BaseExecutionPayloadEnvelope, NetworkPayloadEnvelope, PayloadHash,
 };
@@ -133,7 +134,18 @@ impl GossipTransport for NetworkHandler {
         let chain_id = self.discovery.chain_id;
         let sender_address = *self.unsafe_block_signer_sender.borrow();
         let payload_hash: PayloadHash = block.payload_hash();
-        let signature = signer.sign_block(payload_hash, chain_id, sender_address).await?;
+        let pq_block_signing_active = self
+            .gossip
+            .handler
+            .rollup_config
+            .is_feature_active_cascading(BaseFeature::PqBlockSigning, timestamp);
+        let Some(signature) = signer
+            .sign_block(payload_hash, chain_id, sender_address, pq_block_signing_active)
+            .await?
+        else {
+            warn!(target: "net", timestamp, "Not publishing: a PQ block signer cannot sign before PQ block signing is active");
+            return Ok(());
+        };
 
         let payload = NetworkPayloadEnvelope {
             payload: block.execution_payload,

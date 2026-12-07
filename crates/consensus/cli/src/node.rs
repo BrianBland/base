@@ -707,7 +707,7 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::SignerArgs;
+    use crate::{PqSeed, SignerArgs};
 
     const SIGNER_ENV_KEYS: &[&str] = &[
         "BASE_NODE_P2P_SEQUENCER_KEY",
@@ -996,7 +996,7 @@ mod tests {
         NodeMode::Sequencer,
         SignerArgs {
             sequencer_pq_scheme: Some(base_common_pq::PqScheme::Falcon512),
-            sequencer_pq_seed: Some(B256::ZERO),
+            sequencer_pq_seed: Some(PqSeed(B256::ZERO)),
             ..Default::default()
         },
         true

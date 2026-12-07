@@ -486,7 +486,7 @@ impl NetworkPayloadEnvelope {
     #[cfg(feature = "std")]
     pub fn encode_v5(&self) -> Result<Vec<u8>, PayloadEnvelopeEncodeError> {
         let mut data = Vec::new();
-        self.signature.encode_tagged(&mut data);
+        self.signature.encode_tagged(&mut data)?;
         self.encode_v4_body(data)
     }
 
@@ -549,6 +549,9 @@ pub enum PayloadEnvelopeEncodeError {
     /// secp256k1 signatures.
     #[error("Signature scheme not supported by this envelope version")]
     UnsupportedSignature,
+    /// A post-quantum public key or signature does not have its scheme's exact length.
+    #[error("Post-quantum key or signature length does not match its scheme")]
+    MalformedSignature,
     /// An error occurred during snap encoding.
     #[error(transparent)]
     #[cfg(feature = "std")]
@@ -823,11 +826,36 @@ mod tests {
 
         // A complete prefix still needs the parent beacon block root and a payload.
         let mut prefix = Vec::new();
-        pq_signature(falcon, &B256::ZERO).encode_tagged(&mut prefix);
+        pq_signature(falcon, &B256::ZERO).encode_tagged(&mut prefix).unwrap();
         assert_eq!(
             NetworkPayloadEnvelope::decode_v5(&compress(&[prefix, vec![0; 32]].concat())),
             Err(PayloadEnvelopeError::InvalidLength)
         );
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn test_encode_v5_rejects_pq_fields_of_the_wrong_length() {
+        for scheme in PqScheme::ALL {
+            let (key_len, signature_len) = (scheme.public_key_len(), scheme.signature_len());
+            for (key_len, signature_len) in [
+                (key_len - 1, signature_len),
+                (key_len + 1, signature_len),
+                (key_len, signature_len - 1),
+                (key_len, signature_len + 1),
+            ] {
+                let mut envelope = v4_fixture();
+                envelope.signature = BlockSignature::Pq {
+                    scheme,
+                    public_key: vec![0; key_len].into(),
+                    signature: vec![0; signature_len].into(),
+                };
+                assert_eq!(
+                    envelope.encode_v5(),
+                    Err(PayloadEnvelopeEncodeError::MalformedSignature)
+                );
+            }
+        }
     }
 
     #[test]

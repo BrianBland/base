@@ -3,7 +3,7 @@
 //! This module defines argument types for configuring block signing,
 //! supporting local secp256k1 keys, local post-quantum keys, and remote signers.
 
-use std::{path::PathBuf, str::FromStr, sync::Arc};
+use std::{fmt, path::PathBuf, str::FromStr, sync::Arc};
 
 use alloy_primitives::{Address, B256};
 use alloy_signer::{Signer, k256::ecdsa};
@@ -55,7 +55,7 @@ pub struct SignerArgs {
         requires = "sequencer_pq_scheme",
         hide_env_values = true
     )]
-    pub sequencer_pq_seed: Option<B256>,
+    pub sequencer_pq_seed: Option<PqSeed>,
     /// The URL of the remote signer endpoint. If not provided, remote signer will be disabled.
     /// This is mutually exclusive with `p2p.sequencer.key`.
     /// This is required if any of the other signer flags are provided.
@@ -98,6 +98,24 @@ pub struct SignerArgs {
         requires = "endpoint"
     )]
     pub key: Option<PathBuf>,
+}
+
+/// The 32-byte seed of a post-quantum block signing key. `Debug` never prints it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PqSeed(pub B256);
+
+impl FromStr for PqSeed {
+    type Err = <B256 as FromStr>::Err;
+
+    fn from_str(seed: &str) -> Result<Self, Self::Err> {
+        seed.parse().map(Self)
+    }
+}
+
+impl fmt::Debug for PqSeed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PqSeed(<redacted>)")
+    }
 }
 
 /// Errors that can occur when parsing the signer arguments.
@@ -158,7 +176,7 @@ impl SignerArgs {
                 {
                     return Err(SignerArgsParseError::PqAndOtherSigner);
                 }
-                return Ok(Some(Arc::new(PqSigner::from_seed(scheme, seed.0)).into()));
+                return Ok(Some(Arc::new(PqSigner::from_seed(scheme, seed.0.0)).into()));
             }
             _ => return Err(SignerArgsParseError::IncompletePqSigner),
         }
@@ -236,6 +254,8 @@ impl SignerArgs {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use alloy_primitives::hex;
 
     use super::*;
@@ -260,6 +280,40 @@ mod tests {
                 panic!("expected a local PQ signer for {name}");
             };
             assert_eq!(signer.address(), PqSigner::from_seed(scheme, [1; 32]).address());
+        }
+    }
+
+    #[test]
+    fn debug_output_redacts_the_pq_seed() {
+        let args = SignerArgs::try_parse_from([
+            "test",
+            "--p2p.sequencer.pq-scheme",
+            "falcon512",
+            "--p2p.sequencer.pq-seed",
+            SEED,
+        ])
+        .unwrap();
+        assert_eq!(args.sequencer_pq_seed, Some(PqSeed(B256::repeat_byte(1))));
+
+        for debug in [format!("{args:?}"), format!("{args:#?}")] {
+            assert!(!debug.contains(&SEED[2..]), "{debug}");
+        }
+    }
+
+    /// The devnet names the unsafe block signer by address; it must be the seed's key.
+    #[test]
+    fn devnet_pq_sequencer_addresses_match_the_seed() {
+        let devnet_env: HashMap<&str, &str> = include_str!("../../../../etc/docker/devnet-env")
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .collect();
+        let seed: B256 = devnet_env["SEQUENCER_PQ_SEED"].parse().unwrap();
+        for (variable, scheme) in [
+            ("SEQUENCER_PQ_FALCON512_ADDR", PqScheme::Falcon512),
+            ("SEQUENCER_PQ_LEANSPHINCS_ADDR", PqScheme::LeanSphincs),
+        ] {
+            let address: Address = devnet_env[variable].parse().unwrap();
+            assert_eq!(address, PqSigner::from_seed(scheme, seed.0).address(), "{variable}");
         }
     }
 
@@ -300,7 +354,7 @@ mod tests {
     fn pq_signer_with_remote_signer_is_a_startup_error() {
         let args = SignerArgs {
             sequencer_pq_scheme: Some(PqScheme::Falcon512),
-            sequencer_pq_seed: Some(B256::repeat_byte(1)),
+            sequencer_pq_seed: Some(PqSeed(B256::repeat_byte(1))),
             endpoint: Some(Url::parse("http://localhost:8080").unwrap()),
             address: Some(Address::repeat_byte(1)),
             ..Default::default()
