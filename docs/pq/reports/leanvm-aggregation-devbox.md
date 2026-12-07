@@ -1,18 +1,18 @@
-# leanSPHINCS aggregation on the 16-core Linux devbox (rounds 1–2)
+# leanSPHINCS aggregation on the 16-core Linux devbox (rounds 1–3)
 
 1. **Do proving time and peak memory scale linearly?** Approximately above 128 signatures, especially with SMT: on the six powers of two from 128 to 4,096 the fitted proving exponents are **0.934** (32 threads) and **0.841** (16 threads), and the peak-RSS exponents are **0.944** and **0.934**, respectively. The linear RSS fits over those points add about **11.2 MB per signature** (10.7 MiB), reaching roughly 46.4 GB at 4,096; 4,000 takes only about 35 GB, so the fit is not a per-batch allocation guarantee. Confidence is higher for the broad trend than the exact timing slope: there is fixed overhead at small sizes, and several samples ran under load.
-2. **Do proof size and verification time scale logarithmically?** On those same powers of two, proof size adds **14.57 KiB per doubling** (logarithmic fit R² 0.989), from 283.09 to 353.05 KiB; separate claims instead grow exactly **17 + 64N bytes**. Warm verification adds only **0.184 ms/doubling** on the 32-thread-produced proofs and **0.218 ms/doubling** on the 16-thread-produced proofs, but at 32 threads a linear-in-N model fits this range better (R² 0.908 vs 0.780); the measurements establish slow growth, not a logarithmic law for total verification.
+2. **Do proof size and verification time scale logarithmically?** On those same powers of two, proof size adds **14.57 KiB per doubling** (logarithmic fit R² 0.989), from 283.09 to 353.05 KiB; separate claims instead grow exactly **17 + 64N bytes**. Warm verification adds only **0.184–0.218 ms/doubling** depending on producer thread count, and linear-in-N fits better at 32 threads on this range (R² 0.908 vs 0.780); the measured claim-hashing component grows with N. In the much noisier round 3, a warm proof beat single-thread native verification at both **128 and 4,096 signatures**, and beat all-core native verification at **4,096 but not 128**; the precise crossover was not measured.
 3. **How well does proving parallelize?** Within one proof, 16 threads gave **3.88–8.31×** speedup and 32 threads **5.76–9.21×** over one thread across N=128, 512 and 2,048, with diminishing returns and some load-sensitive reversals. At N=128, 16 concurrent single-thread proofs took **2.25 s per proof** at the median (loads 2.93–4.14*) versus **1.15 s** alone (load 2.33), about 1.95× longer, but delivered **775 signatures/s** in aggregate instead of about **111 signatures/s** alone; the different loads prevent a clean isolation of hardware contention.
 4. **What asynchronous throughput did this machine reach?** The best measured layout was **973 signatures/s** (range **952–986**) for N=512 with **four 8-thread processes** on 16 physical cores with SMT; the best measured one-thread-per-core layout was **826 signatures/s** (817–840), four 4-thread processes at N=128, and the comparable multi-process N=512 one-thread-per-core cases are missing. Completed SMT layouts span **584–973 signatures/s** in median throughput rather than increasing with process count; the data support diminishing returns from more threads or more processes on this box, but don't identify bandwidth as the bottleneck (no counters and background load varied), and the RAM guard blocked one layout. Adding separate machines is a plausible way to raise throughput for independent batches without sharing this box's memory subsystem; multi-host scaling was not measured.
-5. **How long after a block can its proof exist?** With cached inputs and the guest compiled, median proving on 32 threads took **72 ms** (load 2.56) and **521 ms** (load 3.14, noisy) at 20 and 400 signatures, and **279 ms** (load 2.50) and **4.47 s** (load 6.79, noisy) at 200 and 4,000 signatures. These are compute-only delays after the batch closes, not publication guarantees: at 128 the median was already **200 ms rounded** (load 2.50), and the large window endpoint takes longer to prove than the window itself.
+5. **How long after a block can its proof exist?** Cached-input median proving on 32 threads took **72 ms** (load 2.56) and **521 ms** (load 3.14, noisy) at 20 and 400 signatures, and **279 ms** (load 2.50) and **4.47 s** (load 6.79, noisy) at 200 and 4,000 signatures; this excludes queueing and publication. At 4,096 the direct leaf took **4.92 s** (load 10.68, noisy) versus a modeled **6.28 s** for the fastest tested leaf-wave layout plus serial merges (component loads 6.17, 320.42, 311.03). That model favors a direct leaf on this machine, but the recursive path wasn't timed end to end and its merge samples ran under much higher load.
 
 ## Method and environment
 
 `framework`: Arch Linux x86_64, kernel `7.2.14-arch1-1`, AMD Ryzen AI Max+ 395, 16 physical cores / 32 logical CPUs, 125 GiB RAM. Commit `b813e6792f81be77b6b6bef8baae539a0426fe48`; release build with leanVM's `-C target-cpu=native`. The successful toolchain was rustup `stable`: `rustc 1.100.1 (20ddd0171 2026-11-25)`, LLVM 23.1.5, and `cargo 1.100.1 (3acc79c0c 2026-11-05)`. The native target reported AVX, AVX2, and AVX-512 subsets `bf16`, `bitalg`, `bw`, `cd`, `dq`, `f`, `ifma`, `vbmi`, `vbmi2`, `vl`, `vnni`, `vp2intersect`, `vpopcntdq`; the [raw log](leanvm-aggregation-devbox-raw.txt.gz) includes the full target feature list and exact build and sample commands. This is not an AVX-512-on/off comparison against the earlier ARM NEON run.
 
-Every measured proof used the experimental prover and inverse-rate logarithm 1. `lscpu -e` identified siblings `(i, i+16)` for `i=0..15`: 16-thread runs use CPUs `0–15`, and 32-thread runs use both siblings; smaller B masks use the first T physical cores. C partitions whole cores into disjoint contiguous groups (both siblings or only the first per core). The runner used shared `cpu.lock` for builds and input generation and exclusive `cpu.lock` per timed sample or concurrent wave. The live Base node does not honor that lock. The first retained sample in each headline series was gated with up to five 30-second retries above load 3; later samples recorded their own actual load. Retained proving loads span 1.52–12.77.
+A–D use the experimental prover and inverse-rate logarithm 1; E varies the rate and G uses stable. `lscpu -e` identified siblings `(i, i+16)` for `i=0..15`: 16-thread runs use CPUs `0–15`, and 32-thread runs use both siblings; smaller B masks use the first T physical cores. C partitions whole cores into disjoint contiguous groups (both siblings or only the first per core). The runner used shared `cpu.lock` for builds and input generation and exclusive `cpu.lock` per timed sample or concurrent wave. The first retained sample in each A–C headline series was gated with up to five 30-second retries above load 3; later samples logged their measured load. Retained proving loads in A–C span 1.52–12.77. Round 3 ran approximately 13:43–13:45 PST and exited 0; besides the live mainnet node, an idle Docker devnet was running (three L2 nodes at roughly half a core each and one L1). Recorded D–G loads were **151.05–320.42**, far noisier than rounds 1–2; the devnet's presence alone does not explain those readings. Take cross-round timing comparisons as descriptive, not controlled.
 
-Each completed case retained five samples after discarding one warm-up; each proof is from a fresh process (cached inputs decoded and guest initialized before timing), so peak RSS is the process high-water mark immediately after one proof, not incremental proof memory. Warm verification calls `AggregateProof::verify` on in-memory proof and claims without wire decode. In the tables, a timing is **median [min, max]**, with the one-minute load beside each number as `@load`; `*` marks load >3. A throughput load is the range of measured worker start loads for that wave (shown as one value when equal). Exact loads, command lines, and raw measurements are also in the [raw log](leanvm-aggregation-devbox-raw.txt.gz) and [JSONL](../lv2/results.jsonl). All fits are unweighted least squares over row medians; fit ranges are stated explicitly. Neither inverse-rate changes, recursive proving, nor native verification is included in the measured headline numbers.
+Each completed case retained five samples after discarding one warm-up; each proof is from a fresh process (cached inputs decoded and guest initialized before timing), so peak RSS is the process high-water mark immediately after one proof, not incremental proof memory. Warm verification calls `AggregateProof::verify` on in-memory proof and claims without wire decode. In the tables, a timing is **median [min, max]**, with the one-minute load beside each number as `@load`; `*` marks load >3. A throughput load is the range of measured worker start loads for that wave (shown as one value when equal). Exact loads, command lines, and raw measurements are also in the [raw log](leanvm-aggregation-devbox-raw.txt.gz) and [JSONL](../lv2/results.jsonl). All fits are unweighted least squares over row medians; fit ranges are stated explicitly.
 
 ## A. Size sweep
 
@@ -139,37 +139,72 @@ At N=128, the best SMT median (881 signatures/s for 8 × 4) was just 7% above th
 
 ## D. Recursion
 
-| Merge | Coverage | Result |
-| --- | --- | --- |
-| 2, 4, 8 or 16 disjoint 128-signature leaves | 256–2,048 signatures | Not yet measured |
-| Second-level merge of two 16-leaf parents | 4,096 signatures | Not yet measured |
+Experimental, 32 pinned threads, rate 1. Child proofs were generated and verified beforehand; child file loading and decode were outside the timed merge. First-level children cover disjoint groups of 128 signatures. The second-level root merges two disjoint 16-leaf parents. Peak RSS is in decimal GB, median [min, max].
 
-The single 4,096-signature leaf is measured in A. No fastest recursive layout or comparison to that leaf is inferred without D.
+| Level | Fan-in | Signatures | Merge ms | Verify ms | Peak RSS GB | Proof bytes |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 2 | 256 | 132.40@277.17* [119.65@277.17*, 137.72@298.51*] | 11.72@298.51* [11.40@277.17*, 14.52@298.51*] | 1.04 [1.03, 1.05] | 277,472 |
+| 1 | 4 | 512 | 218.09@258.90* [208.07@277.17*, 221.74@258.90*] | 12.63@277.17* [11.77@258.90*, 13.59@277.17*] | 1.73 [1.73, 1.74] | 286,208 |
+| 1 | 8 | 1,024 | 390.94@258.90* [376.86@286.86*, 412.22@258.90*] | 12.27@286.86* [12.01@286.86*, 12.53@286.86*] | 3.12 [3.11, 3.12] | 299,568 |
+| 1 | 16 | 2,048 | 723.04@320.42* [711.14@320.42*, 752.31@317.82*] | 12.73@320.42* [12.31@317.82*, 13.12@320.42*] | 5.74 [5.73, 5.74] | 309,744 |
+| 2 | 2 | 4,096 | 185.08@311.03* [182.37@311.03*, 189.80@311.03*] | 12.25@311.03* [12.16@311.03*, 13.12@311.03*] | 1.34 [1.33, 1.34] | 261,968 |
+
+**Modeled latency for equivalent coverage.** For k leaves, use the fastest of the measured C/128/32 wave layouts that fit k, running serial waves, then serial merges using the D medians. Multiply/add component medians, not sample-wise latencies; no setup, I/O, merge/leaf overlap, or cross-host scheduling. C workers measured identical 128-signature inputs, whereas the D tree requires disjoint leaves. The model mixes different loads and is not a timed end-to-end run.
+
+| Coverage | Leaves | Fastest measured wave layout for this model | Wave ms | Merge component ms | Modeled total ms | Direct leaf median ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| 256 | 2 | 1 wave(s) of 2 × 16 | 332.55@2.48 | 132.40@277.17* | 464.95 | 353.68@5.10* |
+| 512 | 4 | 2 wave(s) of 2 × 16 | 332.55@2.48 | 218.09@258.90* | 883.20 | 668.90@2.38 |
+| 1,024 | 8 | 1 wave(s) of 8 × 4 | 1,161.78@6.17* | 390.94@258.90* | 1,552.72 | 1,319.82@5.40* |
+| 2,048 | 16 | 2 wave(s) of 8 × 4 | 1,161.78@6.17* | 723.04@320.42* | 3,046.60 | 2,570.45@2.68 |
+| 4,096 | 32 | 4 wave(s) of 8 × 4 | 1,161.78@6.17* | 723.04@320.42* + 723.04@320.42* + 185.08@311.03* | 6,278.29 | 4,921.96@10.68* |
+
+The direct leaf is faster in each modeled case; at 4,096 the model adds about **28% latency** relative to the measured direct leaf (component loads above). The root's smaller proof and lower peak RSS apply to the final stage; they do not describe the cost of generating its children. Given the unmatched loads, this does not rule out a faster recursive schedule or a different outcome on a quieter box.
 
 ## E. Inverse rate
 
-| Log inverse rate | N | Result |
-| --- | --- | --- |
-| 1 | 512 | Same baseline as A/512/32 |
-| 2–4 | 512 | Not yet measured |
+N=512, experimental, 32 threads. Rate 1 reuses A; rates 2–4 ran in round 3.
+
+| Log inverse rate | Prove ms | Verify ms | Proof bytes | Peak RSS GB |
+| --- | --- | --- | --- | --- |
+| 1 | 668.90@2.38 [664.64@4.99*, 672.18@2.38] | 8.16@4.99* [7.95@4.99*, 8.35@4.99*] | 312,496 | 6.14 [6.14, 6.15] |
+| 2 | 944.28@203.05* [935.06@220.46*, 983.19@203.05*] | 7.38@220.46* [7.36@203.05*, 8.19@203.05*] | 220,872 | 7.99 [7.94, 8.00] |
+| 3 | 1,174.91@190.71* [1,119.65@175.84*, 1,200.41@175.84*] | 7.41@175.84* [7.06@190.71*, 8.22@165.84*] | 186,920 | 5.76 [5.76, 5.77] |
+| 4 | 1,778.87@151.05* [1,746.42@166.98*, 1,821.53@163.94*] | 7.21@151.05* [6.95@151.05*, 7.82@163.94*] | 169,080 | 9.82 [9.81, 9.83] |
+
+Rate 4 shrinks the proof by **45.9%** relative to rate 1. Within round 3, higher rates traded smaller proofs for longer proving; the rate-1 timing comparison is cross-round. Verify time and RSS did not vary monotonically.
 
 ## F. Verification detail
 
-| Measurement | N | Result |
-| --- | --- | --- |
-| Claim hashing and residual warm proof verification time | 128, 4,096 | Not yet measured |
-| Cold guest compilation and first decode/verify | 128, 4,096 | Not yet measured |
-| Native `lean_sphincs::verify`, single-threaded and all-core | 128, 4,096 | Not yet measured |
+Proof verification used one pinned CPU; the native all-core case used 32 scoped threads on both siblings of all 16 cores, including launch/join time. The cold measurement starts after reading both files and decoding claims, and includes an explicit first guest compilation, proof decode and verify. The warm claim-hashing measurement replays the same claim-list Keccak hashes on the same byte preimages; “rest” is the paired subtraction from warm total, not a separately instrumented verifier phase.
+
+| N | Cold guest ms | Cold guest + proof decode/verify ms | Warm total ms | Claim hashing ms | Warm residual ms | Native 1 thread ms | Native 1 thread µs/signature | Native 32 threads ms | Native 32 threads µs/signature |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 128 | 484.961@286.28* [481.961@286.28*, 559.788@286.28*] | 492.893@286.28* [489.844@286.28*, 567.638@286.28*] | 7.189@286.28* [6.820@286.28*, 7.290@286.28*] | 0.019@286.28* [0.018@286.28*, 0.026@286.28*] | 7.170@286.28* [6.801@286.28*, 7.272@286.28*] | 13.498@286.28* [13.304@286.28*, 14.136@286.28*] | 105.453@286.28* [103.941@286.28*, 110.440@286.28*] | 2.256@286.28* [1.775@286.28*, 15.671@286.28*] | 17.623@286.28* [13.865@286.28*, 122.429@286.28*] |
+| 4,096 | 460.580@256.11* [455.872@256.11*, 686.507@236.00*] | 471.601@256.11* [464.564@256.11*, 698.905@236.00*] | 8.068@256.11* [7.576@256.11*, 12.151@236.00*] | 0.507@256.11* [0.495@256.11*, 0.698@236.00*] | 7.573@256.11* [7.080@256.11*, 11.453@236.00*] | 428.727@236.00* [427.119@236.00*, 437.475@236.00*] | 104.670@236.00* [104.277@236.00*, 106.805@236.00*] | 29.651@236.00* [28.149@236.00*, 47.912@236.00*] | 7.239@236.00* [6.872@236.00*, 11.697@236.00*] |
+
+At 128, native-to-warm-proof median ratios were **1.88×** (one thread) and **0.31×** (all cores); below 1× means native won.
+
+At 4,096, native-to-warm-proof median ratios were **53.14×** (one thread) and **3.68×** (all cores); below 1× means native won.
+
+**Crossover.** 128 is the smallest *measured* count where the warm proof wins on one thread; no smaller count was tested against native verification. The all-core comparison switches winner between 128 and 4,096; no intermediate native points were measured. With a fresh verifier process, the cold path loses to both native layouts at both measured counts. At 4,096, claims hashing is only about 6% of warm verification by the ratio of medians.
 
 ## G. Stable prover
 
-| Prover | N | Result |
-| --- | --- | --- |
-| Stable prover | 128, 512 | Not yet measured |
+32 threads, rate 1. Experimental timings reuse A; stable timings come from the much higher-load round 3. Identical proof sizes do not imply identical serialized proofs.
+
+| N | Prover | Prove ms | Verify ms | Peak RSS GB | Proof bytes |
+| --- | --- | --- | --- | --- | --- |
+| 128 | experimental | 199.69@2.50 [195.98@2.55, 228.90@2.50] | 8.22@2.55 [7.99@2.55, 8.50@2.55] | 1.72 [1.72, 1.75] | 289,888 |
+| 128 | stable | 412.48@184.67* [399.38@184.67*, 420.46@200.05*] | 8.03@184.67* [7.91@200.05*, 8.80@200.05*] | 1.86 [1.84, 1.87] | 289,888 |
+| 512 | experimental | 668.90@2.38 [664.64@4.99*, 672.18@2.38] | 8.16@4.99* [7.95@4.99*, 8.35@4.99*] | 6.14 [6.14, 6.15] | 312,496 |
+| 512 | stable | 1,474.73@274.34* [1,453.11@233.55*, 1,524.81@274.34*] | 8.29@233.55* [7.99@254.62*, 11.05@274.34*] | 6.58 [6.56, 6.61] | 312,496 |
+
+Stable was about 2.1–2.2× slower in these samples, not a controlled estimate of the prover gap.
 
 ## What could not be measured
 
 - The first x86_64 build exited 101 under Rust 1.96.0 with `error[E0658]: use of unstable library feature isolate_most_least_significant_one` at `crates/stable_prover/primitives/src/bit_fold.rs:41:33` (`v.isolate_lowest_one()`). The environment fix was to install and select `stable` (1.100.1); the pinned leanVM library was not edited.
 - Both successful rounds reached their wall budgets (exit 75): round 1 ran approximately 11:33–12:10 PST, and round 2 12:11–12:41 PST. A and B are complete through N=4,096; N=8,192 was deferred for budget, not observed to hit the VM limit. No measured A size failed.
 - In C, N=512 with SMT at 16 × 2 never launched: about 87.4 GiB `MemAvailable` was below the preflight requirement of about 113.7 GiB (including safety headroom for the live node). This is not an observed OOM or a measured peak. N=512 on one thread per core at 2 × 8 started a warm-up but hit the wall budget; 4 × 4, 8 × 2 and 16 × 1 did not start. No result is inferred for any of these cases.
-- D, the E rate sweep beyond its existing baseline, F and G did not run. The copied data contain 367 JSONL records: 305 retained sample/wave records, 61 warm-ups and one memory-preflight failure record. Background load varied and no hardware counters, second host, or multi-host runs are available to locate the throughput bottleneck.
+- No end-to-end recursive schedule, matched-load repeat of round 3, exact native/proof crossover, hardware counters, or multi-host scaling test was measured. The copied data contain 463 JSONL records: 385 retained sample/wave records, 77 warm-ups and one memory-preflight failure.

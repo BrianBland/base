@@ -209,7 +209,8 @@ Found while building and running this, beyond the features themselves.
 - **Account recovery is not merged.** The prover's zero-knowledge claim rests on the builder's reading of
   RISC Zero's source and documentation; it was not checked independently.
 - **Gas constants in the code are still provisional** for leanSPHINCS.
-- **Signature aggregation is not in consensus**, and recursive merging of proofs was not measured.
+- **Signature aggregation is not in consensus.** Recursive merging of proofs was measured only under heavy
+  machine load.
 - **The aggregation service's live-following mode has not been run.**
 - **Load tests ran with the load generator, another benchmark and a mainnet node on the same machine.**
   Latencies are indicative. The devnet's L1 posts one blob per block, far less than mainnet.

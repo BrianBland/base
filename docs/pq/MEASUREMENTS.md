@@ -234,7 +234,17 @@ leanVM at `b813e679`, experimental prover, on the devbox. Sources:
 - Throughput on this machine: 584 to 973 signatures per second however 32 threads were split over 1 to 16
   processes; best was four 8-thread processes (973). One thread alone proves 86 to 111 per second.
 - Break-even on bytes: one proof replaces about 38 signatures.
-- Not measured: recursive merging of proofs, and the split of verification time.
+- Recursive merging (measured at very high machine load, so indicative): merging 2 proofs of 128
+  signatures took 132 ms and 16 took 723 ms; the merged proof is 262 to 310 KB and verifies in about 12 ms.
+  One large proof was faster than proving leaves and merging them for the same signatures (about 28% faster
+  at 4,096, by a model built from separately measured parts, not an end-to-end run).
+- Against native verification (105 µs per signature on one thread): a warm proof wins on one thread from at
+  least 128 signatures (1.9 times) and by 53 times at 4,096. Against native verification on all 32 threads
+  it loses at 128 and wins by 3.7 times at 4,096; the crossover was not located.
+- A verifier process pays about 0.46 to 0.49 s once, to compile the aggregation program, before its first
+  verification.
+- Trading prover time for size: the largest inverse rate cut the proof by 46% (to about 164 KB at 512
+  signatures on the Mac run) at several times the proving time.
 
 On real devnet blocks, with `base-pq-aggregator` proving the blocks of the 96 TPS leanSPHINCS run (blocks
 847 to 1,087, 48 seconds of chain time):
