@@ -254,18 +254,38 @@ On real devnet blocks, with `base-pq-aggregator` proving the blocks of the 96 TP
 | 2-second windows (10 blocks) | 2,894 | 22.4 MB | 17 | 4.58 MB | 1.62 ms per signature | 661 ms to prove, 21.7 ms to verify |
 | Whole range, split into leaves, not merged | 2,894 | 22.4 MB | several | 3.60 MB | 4.44 s in total | 120.7 ms to verify all leaves |
 
-Every proof was verified against claims recomputed from the blocks. The service's `follow` mode, which
-measures how far proofs trail a live chain, has not been run.
+Every proof was verified against claims recomputed from the blocks.
+
+Following the live chain (`follow` mode, 2-second windows) while a leanSPHINCS load of 84 transactions per
+second ran for 60 seconds. The prover was pinned to 16 of the 32 threads and the load generator's signing
+used the others, on a machine already at a load average above 150, so proving was about three times slower
+than in isolation (4.5 ms per signature):
+
+| Measure | Value |
+|---|---|
+| Signatures proven | 6,317 in 37 windows, at most 200 per window |
+| Lag: proof verified, minus the timestamp of the window's last block | p50 0.87 s, p90 1.14 s, max 2.32 s |
+| The slowest window | the first one, which paid the one-time program compilation |
+| Queue of unproven blocks | 12 at the start, 4 at the end; it did not grow |
+| Signature bytes replaced | 48.9 MB by 10.1 MB of proofs (small windows: about 170 signatures per proof) |
+| L1 bytes per leanSPHINCS transaction, computed | 7,875 raw, 1,736 with these proofs |
+
+The lag stayed near one second. This shows stability at a rate the load generator could reach, not the
+prover's ceiling; the ceiling is the 584 to 973 signatures per second measured above. The tool's own
+`queue_growing` flag reported true for this run although the queue shrank; that flag is wrong and has not
+been fixed.
 
 ## 8. Seed-ownership recovery proof
 
-RISC Zero 3.1.0 succinct receipt, CPU prover, on the Mac under heavy load. Source:
-[reports/seed-recovery-zk.md](reports/seed-recovery-zk.md). A clean devbox run is in progress.
+RISC Zero 3.1.0 succinct receipt, CPU prover. Source:
+[reports/seed-recovery-zk.md](reports/seed-recovery-zk.md).
 
 | Statement | Cycles | Prove | Peak memory | Proof bytes | Verify |
 |---|---|---|---|---|---|
-| BIP-32 seed to address (5 derivation steps) | 937,874 | 156 s and 189 s | 4.0 to 5.1 GiB | 223,046 | 13.2 ms |
-| BIP-39 mnemonic to address | 63,664,409 | estimated 2.5 to 3 hours, not run | n/a | n/a | n/a |
+| BIP-32 seed to address (5 derivation steps), Mac under heavy load | 937,874 | 156 s and 189 s | 4.0 to 5.1 GiB | 223,046 | 13.2 ms |
+| The same, devbox, 32 threads (load 11 to 25, noisy) | 937,874 | 51.7 s and 54.8 s | 9.4 GiB | 223,046 | 15.5 ms |
+| The same without the secp256k1 precompile, devbox | 13,876,405 | 844 s | 9.4 GiB | 223,046 | n/a |
+| BIP-39 mnemonic to address | 63,664,409 | estimated 55 minutes on the devbox, 2.5 to 3 hours on the Mac; not run | n/a | n/a | n/a |
 | Folding two proofs into one | 32,152 | 59 s | 1.5 GiB | 223,046 | 14.8 ms |
 
 ## 9. Storage
