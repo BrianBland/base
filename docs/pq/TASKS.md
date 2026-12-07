@@ -28,7 +28,7 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 | C2 | Base transaction PQ authenticators (sender and payer), intrinsic gas, txpool, builder, RPC | builder (Opus 5.5) | running | |
 | C3 | PQ verify precompiles (leanSPHINCS, Falcon-512) with measured gas, plus the Solidity 2-of-2 account | builder (GPT Sol 6.2) | running | |
 | C4 | PQ unsafe block signer: gossip envelope, sequencer signing, validation, devnet wiring | builder (Opus 5.5) | running | |
-| C5 | System address audit and PQ-safe devnet config | builder | planned | needs R4 |
+| C5 | System address quantum-exposure audit, then devnet changes | builder (Opus 5.5) | running | Audit report first (no code). Devnet changes follow C2 |
 | C6 | Configurable accounts (Tempo model): config-hash precompile `0x8130…aa03`, multi-owner auth, `updateConfig` | builder | planned | needs C2. Spec section 4 |
 | C7 | Client tooling: PQ wallet CLI and load-test PQ signers | builder | planned | needs C2 |
 
@@ -36,9 +36,9 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 
 | ID | Task | Owner | Status | Notes |
 |---|---|---|---|---|
-| X1a | Measure leanVM leanSPHINCS aggregation (time, memory, proof size, threads) | builder (GPT Sol 6.2) | running | decides same-block vs B+n |
+| X1a | Measure leanVM leanSPHINCS aggregation (prove time, proof size, memory, verify) | builder (GPT Sol 6.2) | complete | [Report](reports/leanvm-aggregation.md). Orchestrator spot-checked the N=500 row against the raw log. All timings taken at load average 13 to 42 on 14 cores, so they are upper-ish bounds, not capacity |
 | X1 | leanVM STARK aggregation of leanSPHINCS Base transaction signatures in blocks | builder | planned | needs X1a, C2 |
-| X2a | Spike: leanVM proof of BIP-32 derivation (SHA-512 in zkDSL, Schnorr link, zero-knowledge check) | builder (Opus 5.5) | running | Preliminary, from the spike and not yet verified by the orchestrator: leanVM proofs have no hiding, so a seed-ownership proof may leak the secret. Spike continues for cost numbers; report due |
+| X2a | Spike: leanVM proof of BIP-32 derivation (SHA-512 in zkDSL, Schnorr link, zero-knowledge check) | builder (Opus 5.5) | complete | [Report](reports/seed-recovery-spike.md). The circuit works and is cheap; leanVM does not hide the witness. Owner decision needed, see Open decisions |
 | X2 | secp256k1 EOA recovery transaction with STARK proof of seed phrase ownership | builder | planned | needs X2a |
 
 ## Phase 3: devnet, measurement, docs
@@ -60,6 +60,64 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 | 2026-12-07 | Seed-ownership recovery proofs use leanVM | owner |
 | 2026-12-07 | PQ features activate with the existing genesis-only `Zenith` gate (`just devnet up zenith`) instead of a new upgrade | orchestrator |
 | 2026-12-07 | Falcon uses `fn-dsa` 0.4 (Pornin); leanSPHINCS uses `lean_sphincs` from leanVM pinned at `b813e679` | orchestrator |
+
+## Stretch findings so far
+
+### Aggregation (X1a), leanVM experimental prover, 14 threads, rate 1/2
+
+| leanSPHINCS signatures | Prove (median of 3, noisy) | Peak RSS | Proof bytes | Raw signature bytes replaced | Verify |
+|---|---|---|---|---|---|
+| 1 | 53 ms | 0.3 GB | 236,304 | 7,740 | 5.4 ms |
+| 32 | 192 ms | 0.6 GB | 259,008 | 247,680 | 7.0 ms |
+| 128 | 398 ms | 1.7 GB | 289,888 | 990,720 | 5.8 ms |
+| 500 | 1.66 s | 5.7 GB | 289,680 | 3,870,000 | 7.7 ms |
+| 2,000 | 10.3 s | 12.5 GB | 325,984 | 15,480,000 | 10.8 ms |
+
+What this supports:
+
+- **Same-block aggregation does not fit 200 ms blocks.** Only batches of about 32 or fewer proved inside
+  200 ms, with no time left for anything else, and one 2-to-1 recursive merge alone took 196 ms. The proof
+  for block B has to arrive after B.
+- **Data availability break-even is about 38 signatures.** One proof is 236 to 326 KB whatever the batch
+  size, and a leanSPHINCS signature is 7,740 bytes. Below about 38 signatures per proof, aggregation makes
+  the block larger.
+- **Per-transaction bytes at 500 per proof:** about 611 (32-byte key plus a 579-byte share of the proof),
+  against 7,772 for raw leanSPHINCS, 1,563 for Falcon-512 (666-byte signature plus 897-byte key, which
+  leanVM cannot aggregate) and 65 for secp256k1.
+- **Prover throughput caps leanSPHINCS at roughly 200 to 300 signatures per second** per 14-core prover on
+  this machine (500 in 1.66 s, 2,000 in 10.3 s), and memory grows to 12.5 GB at 2,000.
+- **Verification gets cheaper:** 6 to 11 ms per proof against a measured 97 µs per signature natively, so a
+  proof wins above roughly 100 signatures.
+- Proving is serialized inside one process by a global lock, and the first proof in a process pays about
+  0.5 s to compile the guest.
+
+Proposed design, not yet reviewed or implemented: signatures travel next to block B as a sidecar that is not
+part of the block hash, so followers verify natively at once; a later block carries the proof for B's
+signatures; the sidecar is then dropped and never reaches L1. This avoids the reorg risk of blocks that
+nobody can check until the proof lands.
+
+### Seed-ownership recovery (X2a)
+
+- **Blocker: leanVM proofs are not zero knowledge.** Upstream says so ("leanVM is not (yet) zk",
+  `doc/leanvm/body/01-introduction.tex:13`) and Merkle leaves are unsalted
+  (`crates/stable_prover/pcs/src/merkle.rs`); the orchestrator confirmed both lines. The spike's further
+  claims (deterministic prover, about 0.9 Mbit of linear equations on the witness per proof) are cited in
+  its report and not independently checked. Nobody has shown the secret can actually be recovered from a
+  proof; nothing guarantees it cannot.
+- **Cost is fine for one derivation step.** One hardened BIP-32 step (HMAC-SHA512 plus addition mod n,
+  BIP-32 test vector 1 passes) is 1.2 M cycles, about 0.4 s to prove, a 291 KB proof and about 20 ms to
+  verify. Adding a Schnorr link takes it to 1.7 M cycles.
+- **The full mnemonic statement is expensive.** PBKDF2 with 2,048 iterations is about 4,114 SHA-512
+  compressions, an estimated 1.25 billion cycles: about 30 proofs (about 9 MB) and minutes of proving
+  without recursion, and leanVM's recursion only accepts its own aggregation guest. Estimated, not run.
+- Design gaps the spike found: on `m/44'/60'/0'/0/0` the address key is a non-hardened child, so the proof
+  must also output the chain code; the guest lacks the `IL < n` and `k != 0` checks.
+
+## Open decisions
+
+| Decision | Options | Default if no answer |
+|---|---|---|
+| Seed recovery prover, given leanVM has no zero knowledge | (1) Build the recovery transaction on leanVM anyway for one hardened step, documented as unsafe for production until leanVM gains hiding. (2) Move the same circuit to a prover that hides the witness. (3) Drop recovery from the prototype | (1), started after C2 lands. The transaction type and verifier hook are the same either way |
 
 ## Early measurements (noisy)
 
