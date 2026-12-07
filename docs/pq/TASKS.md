@@ -25,29 +25,35 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 | S1 | Design spec `docs/pq/SPEC.md` (wire formats, addresses, gas, activation) | orchestrator | complete | Sections 1-7 and 9. Section 8 (aggregation, recovery) waits on X1a and X2a. Gas constants are provisional until M1 |
 | S2 | Register `PqTransactionAuth`, `PqVerifyPrecompiles`, `PqBlockSigning` under `Zenith` | orchestrator | complete | `base-common-genesis` tests pass (120) |
 | C1 | `base-common-pq` crate: leanSPHINCS + Falcon-512 keygen/sign/verify, address derivation, benches vs k1 | builder (Opus 5.5) | complete | Orchestrator re-ran: 10 tests pass, `no_std` check and clippy clean. leanSPHINCS matches the upstream known-answer vector. First bench numbers below are noisy |
-| C2 | Base transaction PQ authenticators (sender and payer), intrinsic gas, txpool, builder, RPC | builder (Opus 5.5) | running | |
-| C3 | PQ verify precompiles (leanSPHINCS, Falcon-512) with measured gas, plus the Solidity 2-of-2 account | builder (GPT Sol 6.2) | running | |
-| C4 | PQ unsafe block signer: gossip envelope, sequencer signing, validation, devnet wiring | builder (Opus 5.5) | running | |
+| C2 | Base transaction PQ authenticators (sender and payer), intrinsic gas, txpool, builder, RPC | builder (Opus 5.5) | complete, fixes open | Committed `70b8bf5eaa`. Builder's tests pass per crate. Independent review (GPT Astra) blocked on 4 findings: payer RPC rejects PQ senders; the pool verifies before the gas-floor check; block import checks shape after signature work; RPC simulation classifies by prefix before length. Fixes are Part 0 of C6 |
+| C3 | PQ verify precompiles (leanSPHINCS, Falcon-512), plus the Solidity 2-of-2 account | builder (GPT Sol 6.2) | complete | Committed `f73a6e733a`. Review (Claude Fable): OK with notes, no P0/P1. Gas is still the provisional 3,000 / 6,000 until M1. 2-of-2 `execute` costs 91,080 gas (Falcon) and 338,240 (leanSPHINCS) including calldata, unoptimized bytecode. Notes: evm2 harnesses do not use the Base precompile table; fixture bytecode is not rebuilt in CI |
+| C4 | PQ unsafe block signer: gossip envelope `v5`, sequencer signing, validation, devnet wiring | builder (Opus 5.5) | complete, fixes open | Committed `6919f7b8e1`. Review (GPT Astra) blocked on: activation checked one way only (a `v4` block after activation is still accepted); `v4` never unsubscribed; seed printable through `Debug`; a PQ sequencer signs blocks it cannot publish before activation. Fixes in FIX-C4 |
 | C5a | System address quantum-exposure audit | builder (Opus 5.5) | complete | [Report](reports/system-addresses.md). Read-only; nothing built or run. Orchestrator confirmed the cited lines for the owner argument, vault recipients, LOCAL withdrawal network and activation admin. Role mapping inside the forked `op-deployer` and predeploy access control are inferred, since that code is not in this repo |
 | C5b | Devnet changes from the audit: PQ L2 owner (ProxyAdmin owner and four fee-vault recipients), activation admin off the sequencer key, PQ prefunds | builder | planned | needs C2 (PQ accounts must be able to transact) and C4. Also fix the two `etc/systems` call sites that hard-code Anvil #5 as admin |
-| C6 | Configurable accounts (Tempo model): config-hash precompile `0x8130…aa03`, multi-owner auth, `updateConfig` | builder | planned | needs C2. Spec section 4 |
-| C7 | Client tooling: PQ wallet CLI and load-test PQ signers | builder | planned | needs C2 |
+| C6 | Part 0: C2 review fixes. Part 1: configurable accounts (Tempo model): config-hash precompile `0x8130…aa03`, multi-owner auth, `updateConfig` | builder (Opus 5.5) | running | Spec section 4 |
+| FIX-C4 | Review fixes for PQ block signing (7 findings) | builder (Opus 5.5) | running | |
+| V1 | Workspace-wide validation on Linux | orchestrator | complete for `6919f7b8e1` | `cargo check --workspace --all-targets --locked` passes on the devbox. It cannot run on the Mac: the `sqlx_macros` proc-macro library fails to load there in every checkout, which blocks every crate that depends on `sqlx`, including the node binaries |
+| T1A | End-to-end action tests (in-memory sequencer, batcher, L1, verifier) for PQ transactions, payer, precompiles, 2-of-2 contract, PQ-signed unsafe blocks; L1 DA measurements | builder (GPT Sol 6.2) | running | The only end-to-end tier that runs without containers |
+| W1 | PQ playground website: in-browser keys (WebAssembly from the node crates), faucet, PQ transactions, precompiles, 2-of-2, recovery tab | builder (Opus 5.5) | running | Owner request. Recovery proving is a hook until X2 lands |
+| C7 | Load-test PQ signers | builder | planned | after C6 |
 
 ## Phase 2: stretch
 
 | ID | Task | Owner | Status | Notes |
 |---|---|---|---|---|
 | X1a | Measure leanVM leanSPHINCS aggregation (prove time, proof size, memory, verify) | builder (GPT Sol 6.2) | complete | [Report](reports/leanvm-aggregation.md). Orchestrator spot-checked the N=500 row against the raw log. All timings taken at load average 13 to 42 on 14 cores, so they are upper-ish bounds, not capacity |
-| X1 | leanVM STARK aggregation of leanSPHINCS Base transaction signatures in blocks | builder | planned | needs X1a, C2 |
+| X1b | leanVM aggregation scaling on the quiet 16-core devbox: time and memory against N, threads, concurrent proofs, recursion, throughput at 16 and 32 threads | builder (GPT Sol 6.2) writes the script, orchestrator runs it | running | Owner questions. Subagent sandboxes cannot reach the devbox, so the orchestrator executes remote runs |
+| X1 | Signature segregation and STARK aggregation of leanSPHINCS Base transaction signatures | builder | planned | Design in Stretch findings; needs X1b |
 | X2a | Spike: leanVM proof of BIP-32 derivation (SHA-512 in zkDSL, Schnorr link, zero-knowledge check) | builder (Opus 5.5) | complete | [Report](reports/seed-recovery-spike.md). The circuit works and is cheap; leanVM does not hide the witness. Owner decision needed, see Open decisions |
-| X2 | secp256k1 EOA recovery transaction with STARK proof of seed phrase ownership | builder | planned | needs X2a |
+| X2b | Choose a witness-hiding, hash-based prover for seed ownership and prove the BIP-32 statement end to end (RISC Zero is the first candidate; survey includes SP1, OpenVM, ZisK, Plonky3) | builder (Opus 5.5) writes, orchestrator runs on devbox | running | Owner asked for a hiding circuit; slow local proving is acceptable. Statement follows Buterin's recovery-fork post |
+| X2 | secp256k1 account recovery transaction verified by the node | builder | planned | needs X2b and C6 |
 
 ## Phase 3: devnet, measurement, docs
 
 | ID | Task | Owner | Status | Notes |
 |---|---|---|---|---|
-| E1 | Full devnet run exercising every feature | builder | blocked | See Blockers |
-| M1 | Per-operation measurements and suggested gas prices | builder | planned | |
+| E1 | Full devnet run exercising every feature | orchestrator | running | Podman (local) and the devbox are both reachable now. First run: unmodified `zenith` single-sequencer devnet, release images, building on the devbox |
+| M1 | Per-operation measurements and suggested gas prices | orchestrator | running | First devbox numbers below |
 | M2 | Scaling impact vs classical (block building, 200ms viability, p2p, storage) | builder | planned | |
 | M3 | L1 impact: DA pre/post aggregation, batch timing | builder | planned | |
 | D1 | Recommendations and "other areas to modify" report | orchestrator | planned | |
@@ -58,7 +64,9 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 |---|---|---|
 | 2026-12-07 | Devnet runs in both places: local Docker/Podman for functional end-to-end, the perf devbox for scaling and 200ms measurements | owner |
 | 2026-12-07 | 2-of-2 accounts follow the Tempo configurable-account model (onchain configuration hash, transaction carries the preimage and owner signatures), alongside a Solidity account that uses the precompiles | owner |
-| 2026-12-07 | Seed-ownership recovery proofs use leanVM | owner |
+| 2026-12-07 | Seed-ownership recovery proofs use leanVM | owner, superseded |
+| 2026-12-07 | Seed-ownership recovery needs a prover that hides the witness with cheap verification; proving may be slow if it runs locally. leanVM is out for this because its proofs are not zero knowledge | owner |
+| 2026-12-07 | Add a PQ playground website (in-browser keys, faucet, signing, 2-of-2, seed proof) | owner |
 | 2026-12-07 | PQ features activate with the existing genesis-only `Zenith` gate (`just devnet up zenith`) instead of a new upgrade | orchestrator |
 | 2026-12-07 | Falcon uses `fn-dsa` 0.4 (Pornin); leanSPHINCS uses `lean_sphincs` from leanVM pinned at `b813e679` | orchestrator |
 
@@ -144,7 +152,23 @@ Decisions taken by the orchestrator (say so to change any):
 |---|---|---|
 | Seed recovery prover, given leanVM has no zero knowledge | (1) Build the recovery transaction on leanVM anyway for one hardened step, documented as unsafe for production until leanVM gains hiding. (2) Move the same circuit to a prover that hides the witness. (3) Drop recovery from the prototype | (1), started after C2 lands. The transaction type and verifier hook are the same either way |
 
-## Early measurements (noisy)
+## Measurements on the devbox (M1, first pass)
+
+AMD Ryzen AI Max+ 395, criterion, commit `6919f7b8e1`, one run, 1-minute load average 5.8 to 8.3 from the
+live mainnet node and a concurrent build, so treat the last digit as soft. A second run is queued.
+
+| Operation | secp256k1 | Falcon-512 | leanSPHINCS |
+|---|---|---|---|
+| Verify (secp256k1: recover) | 23.1 µs | 7.7 µs | 134.9 µs |
+| Sign | 15.3 µs | 135.1 µs | 126.8 ms |
+| Key generation | n/a | 2.56 ms | 66.8 ms |
+
+On this CPU Falcon-512 verification is about 3 times cheaper than `ecrecover` and leanSPHINCS about 5.8
+times dearer. By time alone that puts the verify precompiles near 1,000 gas (Falcon-512) and 17,500 gas
+(leanSPHINCS) against `ECRECOVER`'s 3,000, before the per-byte data charge. The provisional 3,000 and 6,000
+in the code will be replaced once the precompile-entry benchmark has run on both machines.
+
+## Early measurements on the Mac (noisy)
 
 Criterion medians from the C1 builder on an Apple M4 Max. Other builds were running (1-minute load average
 between 16 and 28 on 14 cores) and the load was not recorded per benchmark, so treat these as rough and
@@ -162,8 +186,10 @@ expect M1 to replace them with quiet-machine numbers.
 
 | Blocker | Observed | Needs |
 |---|---|---|
-| Local containers | `podman-machine-default` exists (10 CPU, 14.9 GiB) but is stopped; the active Docker context `podman` is broken (missing metadata). The agent sandbox cannot start it | Owner starts the machine, or approves the agent running `podman machine start` on the host |
-| Perf devbox | `ssh brian@192.168.0.106` from the host itself (outside the sandbox) returns `No route to host` | Owner confirms the devbox is up and reachable from this network |
+| Local containers | Resolved: Podman is up (10 CPU, 15.5 GB) | |
+| Perf devbox | Resolved: reachable with `/usr/bin/ssh` (the Homebrew `ssh` fails with "No route to host" on this Mac). 16 cores / 32 threads, 125 GiB. The orchestrator holds the box's experiment lock; the live mainnet node is not touched | |
+| Subagent sandboxes | Builders cannot open connections to the devbox or Podman | Builders write scripts; the orchestrator runs them |
+| Mac cannot build `sqlx` dependents | `sqlx_macros` fails to load ("mis-aligned LINKEDIT string pool") in every checkout, including the primary one | Node binaries and workspace-wide checks run on the devbox |
 
 ## Cancelled
 
