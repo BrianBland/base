@@ -14,8 +14,8 @@ This is the summary of a one-day prototype. The design is in [SPEC.md](SPEC.md),
 | Privileged L2 addresses held by PQ keys | Works on a devnet as an opt-in mode | Former secp256k1 owner rejected, leanSPHINCS owner accepted |
 | 2-of-2 accounts, secp256k1 plus PQ: native (configuration hash onchain) and as a Solidity contract | Both work on a devnet | Same runs. **The native one has open review findings (section 6)** |
 | Aggregating leanSPHINCS signatures into a STARK | Measured, and run as a service against real devnet blocks. **Not part of consensus** | Scaling report; `base-pq-aggregator` |
-| Recovering a secp256k1 account with a proof of seed ownership | Prover and verifier work standalone. **The transaction is still being built** | Prover report |
-| Playground website | Works in headless Chrome against the devnet, except the recovery proof | Driven through every tab |
+| Recovering a secp256k1 account with a proof of seed ownership | Works on a devnet, driven from the playground. **Lesser review findings open (section 6)** | [Devnet run](reports/devnet-recovery.md): proof in 87 s, old key rejected afterwards |
+| Playground website | Works in headless Chrome against the devnet, including generating and submitting a recovery proof | Driven through every tab |
 | Load-test workloads, CLI, devnet modes | Work | Used for everything above |
 
 ## 2. Recommendations
@@ -200,18 +200,23 @@ Found while building and running this, beyond the features themselves.
 
 ## 6. Unfinished and unverified
 
-- **Configurable accounts have open review findings.** The most serious is in the specification itself:
-  with unequal owner weights a third party can remove a signature and produce a second valid transaction
-  hash. Another lets a malformed call panic the precompile in overflow-checked builds. Six lesser findings
-  cover simulation, the payer RPC, pool ordering and unpriced first-use storage. Fixes are in progress and
-  will need re-review.
+- **Configurable accounts and account recovery went through two review rounds each.** The serious findings
+  are fixed and were confirmed fixed by a second reviewer: a signature could be stripped from a weighted
+  account (a flaw in the specification's rule); a recovery proof did not bind the transaction it
+  authorized; a malformed proof or a malformed precompile call could crash the node; the retired key kept
+  authority through deposits and delegations; and block validity depended on a build flag. Lesser findings
+  remain open: proof bytes are slightly malleable, gas estimation and the payer RPC miss one check, some
+  cheap checks still run after proof verification, one pool race, and predicates signed by a retired key
+  are refused only in one pool mode.
+- **Nothing rate-limits unauthenticated proof verification.** A funded account can be named in recoveries
+  with bad proofs, and each costs the pool about 15 ms.
 - **The second round of block-signing fixes has not been re-reviewed.**
-- **Account recovery is not merged.** The prover's zero-knowledge claim rests on the builder's reading of
-  RISC Zero's source and documentation; it was not checked independently.
+- **The recovery prover's zero-knowledge claim** rests on the builder's reading of RISC Zero's source and
+  documentation; it was not checked independently, and RISC Zero itself calls the property unproven. The
+  program identifier pinned in the node comes from a non-reproducible macOS build.
 - **Gas constants in the code are still provisional** for leanSPHINCS.
 - **Signature aggregation is not in consensus.** Recursive merging of proofs was measured only under heavy
   machine load.
-- **The aggregation service's live-following mode has not been run.**
 - **Load tests ran with the load generator, another benchmark and a mainnet node on the same machine.**
   Latencies are indicative. The devnet's L1 posts one blob per block, far less than mainnet.
 - **No cryptographic review** of `fn-dsa`, `lean_sphincs`, leanVM or RISC Zero was done; Falcon-512 signing
