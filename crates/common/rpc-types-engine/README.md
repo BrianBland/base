@@ -6,7 +6,8 @@ Base chain RPC types for the `engine` namespace.
 
 Defines execution engine payload types for the consensus-to-execution Engine API. Includes
 `BasePayloadAttributes` for block building requests, versioned payload envelopes
-(`BaseExecutionPayloadEnvelope`, `NetworkPayloadEnvelope`), `BaseExecutionPayloadV4`, and
+(`BaseExecutionPayloadEnvelope`, `NetworkPayloadEnvelope`), the sequencer's `BlockSignature` (secp256k1
+or post-quantum, see `docs/pq/SPEC.md` section 7), `BaseExecutionPayloadV4`, and
 versioned sidecars (`BaseExecutionPayloadSidecar`). These types are exchanged between the
 consensus client and the execution node via the Engine API.
 

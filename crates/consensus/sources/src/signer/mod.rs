@@ -1,15 +1,17 @@
 //! Signer utilities for the base node.
 //!
-//! We currently support two types of block signers:
+//! We currently support three types of block signers:
 //!
 //! 1. A local block signer that is used to sign blocks with a locally available private key.
-//! 2. A remote block signer that is used to sign blocks with a remote private key.
+//! 2. A local post-quantum block signer, see `docs/pq/SPEC.md` section 7.
+//! 3. A remote block signer that is used to sign blocks with a remote private key.
 
-use std::fmt::Debug;
+use std::{fmt::Debug, sync::Arc};
 
 use alloy_primitives::{Address, ChainId};
-use alloy_signer::{Signature, SignerSync};
-use base_common_rpc_types_engine::PayloadHash;
+use alloy_signer::SignerSync;
+use base_common_pq::PqSigner;
+use base_common_rpc_types_engine::{BlockSignature, PayloadHash};
 use derive_more::From;
 
 mod remote;
@@ -23,6 +25,8 @@ pub use remote::{
 pub enum BlockSigner {
     /// A local block signer that is used to sign blocks with a locally available private key.
     Local(#[from] alloy_signer_local::PrivateKeySigner),
+    /// A local post-quantum block signer. Its blocks gossip only once PQ block signing is active.
+    LocalPq(#[from] Arc<PqSigner>),
     /// A remote block signer that is used to sign blocks with a remote private key.
     Remote(#[from] RemoteSigner),
 }
@@ -32,6 +36,8 @@ pub enum BlockSigner {
 pub enum BlockSignerHandler {
     /// A local block signer that is used to sign blocks with a locally available private key.
     Local(alloy_signer_local::PrivateKeySigner),
+    /// A local post-quantum block signer.
+    LocalPq(Arc<PqSigner>),
     /// A remote block signer that is used to sign blocks with a remote private key.
     Remote(RemoteSignerHandler),
 }
@@ -60,6 +66,7 @@ impl BlockSigner {
     pub async fn start(self) -> Result<BlockSignerHandler, BlockSignerStartError> {
         match self {
             Self::Local(signer) => Ok(BlockSignerHandler::Local(signer)),
+            Self::LocalPq(signer) => Ok(BlockSignerHandler::LocalPq(signer)),
             Self::Remote(signer) => Ok(BlockSignerHandler::Remote(signer.start().await?)),
         }
     }
@@ -72,14 +79,42 @@ impl BlockSignerHandler {
         payload_hash: PayloadHash,
         chain_id: ChainId,
         sender_address: Address,
-    ) -> Result<Signature, BlockSignerError> {
+    ) -> Result<BlockSignature, BlockSignerError> {
+        let message = payload_hash.signature_message(chain_id);
         Ok(match self {
-            Self::Local(signer) => {
-                signer.sign_hash_sync(&payload_hash.signature_message(chain_id))?
-            }
+            Self::Local(signer) => signer.sign_hash_sync(&message)?.into(),
+            Self::LocalPq(signer) => BlockSignature::Pq {
+                scheme: signer.scheme(),
+                public_key: signer.public_key().to_vec().into(),
+                signature: signer.sign(&message).into(),
+            },
             Self::Remote(signer) => {
-                signer.sign_block_v1(payload_hash, chain_id, sender_address).await?
+                signer.sign_block_v1(payload_hash, chain_id, sender_address).await?.into()
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloy_primitives::B256;
+    use base_common_pq::PqScheme;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn local_pq_signer_signs_the_block_signature_message() {
+        const CHAIN_ID: ChainId = 8453;
+        let signer = Arc::new(PqSigner::from_seed(PqScheme::Falcon512, [3; 32]));
+        let payload_hash = PayloadHash(B256::repeat_byte(9));
+        let handler = BlockSigner::from(Arc::clone(&signer)).start().await.unwrap();
+
+        let signature = handler.sign_block(payload_hash, CHAIN_ID, signer.address()).await.unwrap();
+
+        let BlockSignature::Pq { scheme, public_key, signature } = signature else {
+            panic!("a PQ signer produces a PQ signature, got {signature:?}");
+        };
+        assert_eq!(scheme.address(&public_key), signer.address());
+        assert!(scheme.verify(&public_key, &payload_hash.signature_message(CHAIN_ID), &signature));
     }
 }

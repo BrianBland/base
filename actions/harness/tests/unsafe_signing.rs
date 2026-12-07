@@ -105,7 +105,7 @@ async fn injected_forged_block_dropped_real_block_accepted() {
     // Inject a forged (zero-sig) envelope directly via the supervisor channel.
     p2p.send(NetworkPayloadEnvelope {
         payload: execution_payload,
-        signature: Signature::new(U256::ZERO, U256::ZERO, false),
+        signature: Signature::new(U256::ZERO, U256::ZERO, false).into(),
         payload_hash: PayloadHash(B256::ZERO),
         parent_beacon_block_root: block.header.parent_beacon_block_root,
     });

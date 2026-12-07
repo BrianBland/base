@@ -7,7 +7,8 @@ use alloy_rpc_types_engine::{ExecutionPayloadV3, PayloadError};
 use base_common_consensus::BaseTxEnvelope;
 use base_common_genesis::{BaseFeature, RollupConfig};
 use base_common_rpc_types_engine::{
-    BaseExecutionPayload, BaseExecutionPayloadV4, BasePayloadError, NetworkPayloadEnvelope,
+    BaseExecutionPayload, BaseExecutionPayloadV4, BasePayloadError, BlockSignature,
+    NetworkPayloadEnvelope,
 };
 use base_protocol::{BaseTimeScheduleError, BaseTimeUpdateTx};
 use libp2p::gossipsub::MessageAcceptance;
@@ -189,15 +190,31 @@ impl BlockHandler {
         // CHECK: The signature is valid before doing expensive block conversion and hashing work.
         let msg = envelope.payload_hash.signature_message(self.rollup_config.l2_chain_id.id());
         let block_signer = *self.signer_recv.borrow();
-
-        // The block has a valid signature.
-        let Ok(msg_signer) = envelope.signature.recover_address_from_prehash(&msg) else {
-            return Err(BlockInvalidError::Signature);
-        };
-
-        // The block is signed by the expected signer (the unsafe block signer).
-        if msg_signer != block_signer {
-            return Err(BlockInvalidError::Signer { expected: block_signer, received: msg_signer });
+        match &envelope.signature {
+            BlockSignature::Secp256k1(signature) => {
+                let Ok(msg_signer) = signature.recover_address_from_prehash(&msg) else {
+                    return Err(BlockInvalidError::Signature);
+                };
+                if msg_signer != block_signer {
+                    return Err(BlockInvalidError::Signer {
+                        expected: block_signer,
+                        received: msg_signer,
+                    });
+                }
+            }
+            BlockSignature::Pq { scheme, public_key, signature } => {
+                // The key must belong to the unsafe block signer before any PQ verification work.
+                let key_signer = scheme.address(public_key);
+                if key_signer != block_signer {
+                    return Err(BlockInvalidError::Signer {
+                        expected: block_signer,
+                        received: key_signer,
+                    });
+                }
+                if !scheme.verify(public_key, &msg, signature) {
+                    return Err(BlockInvalidError::Signature);
+                }
+            }
         }
 
         // CHECK: Ensure the block hash is valid.
@@ -464,7 +481,7 @@ pub(crate) mod tests {
         };
         NetworkPayloadEnvelope {
             payload,
-            signature: Signature::test_signature(),
+            signature: Signature::test_signature().into(),
             payload_hash: PayloadHash(B256::ZERO),
             parent_beacon_block_root: block.header.parent_beacon_block_root,
         }
@@ -500,15 +517,15 @@ pub(crate) mod tests {
         assert!(handler.block_valid(envelope).is_ok());
     }, |result: &Result<(), BlockInvalidError>| matches!(result, Err(BlockInvalidError::BlockSeen { .. })))]
     #[case::invalid_signature(1, |envelope: &mut NetworkPayloadEnvelope, _: &mut BlockHandler| {
-        let mut signature_bytes = envelope.signature.as_bytes();
+        let mut signature_bytes = envelope.signature.as_secp256k1().unwrap().as_bytes();
         signature_bytes[0] = !signature_bytes[0];
-        envelope.signature = Signature::from_raw_array(&signature_bytes).unwrap();
+        envelope.signature = Signature::from_raw_array(&signature_bytes).unwrap().into();
     }, |result: &Result<(), BlockInvalidError>| matches!(result, Err(BlockInvalidError::Signature)))]
     #[case::invalid_signature_precedes_hash_validation(1, |envelope: &mut NetworkPayloadEnvelope, _: &mut BlockHandler| {
         envelope.payload.as_v1_mut().block_hash = B256::ZERO;
-        let mut signature_bytes = envelope.signature.as_bytes();
+        let mut signature_bytes = envelope.signature.as_secp256k1().unwrap().as_bytes();
         signature_bytes[0] = !signature_bytes[0];
-        envelope.signature = Signature::from_raw_array(&signature_bytes).unwrap();
+        envelope.signature = Signature::from_raw_array(&signature_bytes).unwrap().into();
     }, |result: &Result<(), BlockInvalidError>| matches!(result, Err(BlockInvalidError::Signature)))]
     #[case::invalid_signer(1, |_: &mut NetworkPayloadEnvelope, handler: &mut BlockHandler| {
         let (_, unsafe_signer) = tokio::sync::watch::channel(Address::default());
@@ -538,13 +555,14 @@ pub(crate) mod tests {
         let payload = BaseExecutionPayload::V1(v1);
         let envelope = NetworkPayloadEnvelope {
             payload,
-            signature: Signature::test_signature(),
+            signature: Signature::test_signature().into(),
             payload_hash: PayloadHash(B256::ZERO),
             parent_beacon_block_root: None,
         };
 
         let msg = envelope.payload_hash.signature_message(8453);
-        let signer = envelope.signature.recover_address_from_prehash(&msg).unwrap();
+        let signer =
+            envelope.signature.as_secp256k1().unwrap().recover_address_from_prehash(&msg).unwrap();
         let (_, unsafe_signer) = tokio::sync::watch::channel(signer);
         let mut handler = BlockHandler::new(
             RollupConfig { l2_chain_id: Chain::base_mainnet(), ..Default::default() },
@@ -564,7 +582,7 @@ pub(crate) mod tests {
                 let payload = BaseExecutionPayload::V1(v1);
                 NetworkPayloadEnvelope {
                     payload,
-                    signature: Signature::test_signature(),
+                    signature: Signature::test_signature().into(),
                     payload_hash: PayloadHash(B256::ZERO),
                     parent_beacon_block_root: None,
                 }
@@ -594,13 +612,14 @@ pub(crate) mod tests {
         let payload = BaseExecutionPayload::V1(v1);
         let envelope = NetworkPayloadEnvelope {
             payload,
-            signature: Signature::test_signature(),
+            signature: Signature::test_signature().into(),
             payload_hash: PayloadHash(B256::ZERO),
             parent_beacon_block_root: Some(B256::ZERO),
         };
 
         let msg = envelope.payload_hash.signature_message(8453);
-        let signer = envelope.signature.recover_address_from_prehash(&msg).unwrap();
+        let signer =
+            envelope.signature.as_secp256k1().unwrap().recover_address_from_prehash(&msg).unwrap();
         let (_, unsafe_signer) = tokio::sync::watch::channel(signer);
         let mut handler = BlockHandler::new(
             RollupConfig { l2_chain_id: Chain::base_mainnet(), ..Default::default() },
@@ -616,13 +635,14 @@ pub(crate) mod tests {
         let payload = BaseExecutionPayload::V2(v2);
         let envelope = NetworkPayloadEnvelope {
             payload,
-            signature: Signature::test_signature(),
+            signature: Signature::test_signature().into(),
             payload_hash: PayloadHash(B256::ZERO),
             parent_beacon_block_root: Some(B256::ZERO),
         };
 
         let msg = envelope.payload_hash.signature_message(8453);
-        let signer = envelope.signature.recover_address_from_prehash(&msg).unwrap();
+        let signer =
+            envelope.signature.as_secp256k1().unwrap().recover_address_from_prehash(&msg).unwrap();
         let (_, unsafe_signer) = tokio::sync::watch::channel(signer);
         let mut handler = BlockHandler::new(
             RollupConfig { l2_chain_id: Chain::base_mainnet(), ..Default::default() },
@@ -646,13 +666,14 @@ pub(crate) mod tests {
         let payload = BaseExecutionPayload::V2(v2);
         let envelope = NetworkPayloadEnvelope {
             payload,
-            signature: Signature::test_signature(),
+            signature: Signature::test_signature().into(),
             payload_hash: PayloadHash(B256::ZERO),
             parent_beacon_block_root: None,
         };
 
         let msg = envelope.payload_hash.signature_message(8453);
-        let signer = envelope.signature.recover_address_from_prehash(&msg).unwrap();
+        let signer =
+            envelope.signature.as_secp256k1().unwrap().recover_address_from_prehash(&msg).unwrap();
         let (_, unsafe_signer) = tokio::sync::watch::channel(signer);
         let mut handler = BlockHandler::new(
             RollupConfig { l2_chain_id: Chain::base_mainnet(), ..Default::default() },
@@ -679,7 +700,7 @@ pub(crate) mod tests {
         let payload = BaseExecutionPayload::V3(v3);
         let envelope = NetworkPayloadEnvelope {
             payload,
-            signature: Signature::test_signature(),
+            signature: Signature::test_signature().into(),
             payload_hash: PayloadHash(B256::ZERO),
             parent_beacon_block_root: Some(
                 block.header.parent_beacon_block_root.unwrap_or_default(),
@@ -687,7 +708,8 @@ pub(crate) mod tests {
         };
 
         let msg = envelope.payload_hash.signature_message(8453);
-        let signer = envelope.signature.recover_address_from_prehash(&msg).unwrap();
+        let signer =
+            envelope.signature.as_secp256k1().unwrap().recover_address_from_prehash(&msg).unwrap();
         let (_, unsafe_signer) = tokio::sync::watch::channel(signer);
         let mut handler = BlockHandler::new(
             RollupConfig { l2_chain_id: Chain::base_mainnet(), ..Default::default() },
@@ -710,7 +732,7 @@ pub(crate) mod tests {
         let payload = BaseExecutionPayload::V3(v3);
         let envelope = NetworkPayloadEnvelope {
             payload,
-            signature: Signature::test_signature(),
+            signature: Signature::test_signature().into(),
             payload_hash: PayloadHash(B256::ZERO),
             parent_beacon_block_root: Some(
                 block.header.parent_beacon_block_root.unwrap_or_default(),
@@ -718,7 +740,8 @@ pub(crate) mod tests {
         };
 
         let msg = envelope.payload_hash.signature_message(8453);
-        let signer = envelope.signature.recover_address_from_prehash(&msg).unwrap();
+        let signer =
+            envelope.signature.as_secp256k1().unwrap().recover_address_from_prehash(&msg).unwrap();
         let (_, unsafe_signer) = tokio::sync::watch::channel(signer);
         let mut handler = BlockHandler::new(
             RollupConfig { l2_chain_id: Chain::base_mainnet(), ..Default::default() },
@@ -735,7 +758,7 @@ pub(crate) mod tests {
         let payload = BaseExecutionPayload::V3(v3);
         let envelope = NetworkPayloadEnvelope {
             payload,
-            signature: Signature::test_signature(),
+            signature: Signature::test_signature().into(),
             payload_hash: PayloadHash(B256::ZERO),
             parent_beacon_block_root: Some(
                 block.header.parent_beacon_block_root.unwrap_or_default(),
@@ -757,13 +780,14 @@ pub(crate) mod tests {
         let payload = BaseExecutionPayload::V1(v1);
         let envelope = NetworkPayloadEnvelope {
             payload,
-            signature: Signature::test_signature(),
+            signature: Signature::test_signature().into(),
             payload_hash: PayloadHash(B256::ZERO),
             parent_beacon_block_root: None,
         };
 
         let msg = envelope.payload_hash.signature_message(8453);
-        let signer = envelope.signature.recover_address_from_prehash(&msg).unwrap();
+        let signer =
+            envelope.signature.as_secp256k1().unwrap().recover_address_from_prehash(&msg).unwrap();
         let (_, unsafe_signer) = tokio::sync::watch::channel(signer);
         let mut handler = BlockHandler::new(
             RollupConfig { l2_chain_id: Chain::base_mainnet(), ..Default::default() },
@@ -781,7 +805,7 @@ pub(crate) mod tests {
         let payload_invalid = BaseExecutionPayload::V1(v1_invalid);
         let envelope_invalid = NetworkPayloadEnvelope {
             payload: payload_invalid,
-            signature: Signature::test_signature(),
+            signature: Signature::test_signature().into(),
             payload_hash: PayloadHash(B256::ZERO),
             parent_beacon_block_root: None,
         };

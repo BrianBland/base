@@ -1,16 +1,20 @@
 //! Signer CLI Flags for consensus clients.
 //!
 //! This module defines argument types for configuring block signing,
-//! supporting both local private keys and remote signers.
+//! supporting local secp256k1 keys, local post-quantum keys, and remote signers.
 
-use std::{path::PathBuf, str::FromStr};
+use std::{path::PathBuf, str::FromStr, sync::Arc};
 
 use alloy_primitives::{Address, B256};
 use alloy_signer::{Signer, k256::ecdsa};
 use alloy_signer_local::PrivateKeySigner;
+use base_common_pq::{PqScheme, PqSigner};
 use base_consensus_peers::SecretKeyLoader;
 use base_consensus_sources::{BlockSigner, ClientCert, RemoteSigner};
-use clap::Parser;
+use clap::{
+    Parser,
+    builder::{PossibleValuesParser, TypedValueParser},
+};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use url::Url;
 
@@ -32,6 +36,26 @@ pub struct SignerArgs {
         conflicts_with = "sequencer_key"
     )]
     pub sequencer_key_path: Option<PathBuf>,
+    /// The post-quantum scheme of the sequencer's local block signing key, used in place of
+    /// `p2p.sequencer.key`. Requires `p2p.sequencer.pq-seed`.
+    #[arg(
+        long = "p2p.sequencer.pq-scheme",
+        env = "BASE_NODE_P2P_SEQUENCER_PQ_SCHEME",
+        value_parser = PossibleValuesParser::new(["falcon512", "leansphincs"])
+            .map(|scheme| if scheme == "falcon512" { PqScheme::Falcon512 } else { PqScheme::LeanSphincs }),
+        requires = "sequencer_pq_seed",
+        conflicts_with_all = ["sequencer_key", "sequencer_key_path", "endpoint"]
+    )]
+    pub sequencer_pq_scheme: Option<PqScheme>,
+    /// The 32-byte seed the post-quantum block signing key is derived from. Requires
+    /// `p2p.sequencer.pq-scheme`.
+    #[arg(
+        long = "p2p.sequencer.pq-seed",
+        env = "BASE_NODE_P2P_SEQUENCER_PQ_SEED",
+        requires = "sequencer_pq_scheme",
+        hide_env_values = true
+    )]
+    pub sequencer_pq_seed: Option<B256>,
     /// The URL of the remote signer endpoint. If not provided, remote signer will be disabled.
     /// This is mutually exclusive with `p2p.sequencer.key`.
     /// This is required if any of the other signer flags are provided.
@@ -82,6 +106,16 @@ pub enum SignerArgsParseError {
     /// The local sequencer key and remote signer cannot be specified at the same time.
     #[error("local sequencer key and remote signer cannot be specified at the same time")]
     LocalAndRemoteSigner,
+    /// A post-quantum key cannot be combined with another signer. The remote signer is
+    /// secp256k1-only.
+    #[error(
+        "--p2p.sequencer.pq-scheme/--p2p.sequencer.pq-seed cannot be combined with \
+         --p2p.sequencer.key, --p2p.sequencer.key.path or the remote signer"
+    )]
+    PqAndOtherSigner,
+    /// The post-quantum scheme and seed must be specified together.
+    #[error("--p2p.sequencer.pq-scheme and --p2p.sequencer.pq-seed must be specified together")]
+    IncompletePqSigner,
     /// Both sequencer key and sequencer key path cannot be specified at the same time.
     #[error(
         "sequencer key and sequencer key path cannot both be specified, use either --p2p.sequencer.key or --p2p.sequencer.key.path"
@@ -115,6 +149,20 @@ impl SignerArgs {
     ///
     /// The `l2_chain_id` is used to set the chain ID on the signer.
     pub fn config(self, l2_chain_id: u64) -> Result<Option<BlockSigner>, SignerArgsParseError> {
+        match (self.sequencer_pq_scheme, self.sequencer_pq_seed) {
+            (None, None) => {}
+            (Some(scheme), Some(seed)) => {
+                if self.sequencer_key.is_some()
+                    || self.sequencer_key_path.is_some()
+                    || self.endpoint.is_some()
+                {
+                    return Err(SignerArgsParseError::PqAndOtherSigner);
+                }
+                return Ok(Some(Arc::new(PqSigner::from_seed(scheme, seed.0)).into()));
+            }
+            _ => return Err(SignerArgsParseError::IncompletePqSigner),
+        }
+
         // First, resolve the sequencer key from either raw input or file
         let sequencer_key = self.resolve_sequencer_key()?;
 
@@ -183,5 +231,84 @@ impl SignerArgs {
             client_cert,
             headers,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloy_primitives::hex;
+
+    use super::*;
+
+    const SEED: &str = "0x0101010101010101010101010101010101010101010101010101010101010101";
+
+    #[test]
+    fn pq_flags_configure_a_local_pq_signer() {
+        for (name, scheme) in
+            [("falcon512", PqScheme::Falcon512), ("leansphincs", PqScheme::LeanSphincs)]
+        {
+            let args = SignerArgs::try_parse_from([
+                "test",
+                "--p2p.sequencer.pq-scheme",
+                name,
+                "--p2p.sequencer.pq-seed",
+                SEED,
+            ])
+            .unwrap();
+
+            let Some(BlockSigner::LocalPq(signer)) = args.config(8453).unwrap() else {
+                panic!("expected a local PQ signer for {name}");
+            };
+            assert_eq!(signer.address(), PqSigner::from_seed(scheme, [1; 32]).address());
+        }
+    }
+
+    #[test]
+    fn pq_flags_conflict_with_other_signers_and_require_each_other() {
+        let pq = ["--p2p.sequencer.pq-scheme", "falcon512", "--p2p.sequencer.pq-seed", SEED];
+        let key = hex::encode([2u8; 32]);
+        for other in [
+            vec!["--p2p.sequencer.key", key.as_str()],
+            vec!["--p2p.sequencer.key.path", "/tmp/key.hex"],
+            vec![
+                "--p2p.signer.endpoint",
+                "http://localhost:8080",
+                "--p2p.signer.address",
+                "0xAf6E19BE0F9cE7f8afd49a1824851023A8249e8a",
+            ],
+        ] {
+            let argv = [&["test"][..], &pq, &other].concat();
+            assert!(SignerArgs::try_parse_from(&argv).is_err(), "{other:?}");
+        }
+        assert!(
+            SignerArgs::try_parse_from(["test", "--p2p.sequencer.pq-scheme", "falcon512"]).is_err()
+        );
+        assert!(SignerArgs::try_parse_from(["test", "--p2p.sequencer.pq-seed", SEED]).is_err());
+        assert!(
+            SignerArgs::try_parse_from([
+                "test",
+                "--p2p.sequencer.pq-scheme",
+                "dilithium",
+                "--p2p.sequencer.pq-seed",
+                SEED
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn pq_signer_with_remote_signer_is_a_startup_error() {
+        let args = SignerArgs {
+            sequencer_pq_scheme: Some(PqScheme::Falcon512),
+            sequencer_pq_seed: Some(B256::repeat_byte(1)),
+            endpoint: Some(Url::parse("http://localhost:8080").unwrap()),
+            address: Some(Address::repeat_byte(1)),
+            ..Default::default()
+        };
+        assert!(matches!(args.config(8453), Err(SignerArgsParseError::PqAndOtherSigner)));
+
+        let incomplete =
+            SignerArgs { sequencer_pq_scheme: Some(PqScheme::Falcon512), ..Default::default() };
+        assert!(matches!(incomplete.config(8453), Err(SignerArgsParseError::IncompletePqSigner)));
     }
 }

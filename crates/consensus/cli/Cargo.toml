@@ -29,6 +29,7 @@ base-consensus-engine.workspace = true
 base-consensus-sources.workspace = true
 base-common-chains.workspace = true
 base-common-genesis.workspace = true
+base-common-pq = { workspace = true, features = ["std"] }
 base-consensus-disc = { workspace = true, features = ["metrics"] }
 base-consensus-node = { workspace = true, features = ["metrics"] }
 base-consensus-providers = { workspace = true, features = ["metrics"] }

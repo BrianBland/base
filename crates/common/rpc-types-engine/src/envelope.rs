@@ -7,12 +7,16 @@ use alloc::vec::Vec;
 
 use alloy_consensus::{Block, BlockHeader, Sealable, Transaction};
 use alloy_eips::{Encodable2718, eip4895::Withdrawal, eip7685::Requests};
-use alloy_primitives::{B256, Bytes, Signature, keccak256};
+#[cfg(feature = "std")]
+use alloy_primitives::Signature;
+use alloy_primitives::{B256, Bytes, keccak256};
 use alloy_rpc_types_engine::{
     CancunPayloadFields, ExecutionPayloadInputV2, ExecutionPayloadV3, PraguePayloadFields,
 };
 
-use crate::{BaseExecutionPayload, BaseExecutionPayloadSidecar, BaseExecutionPayloadV4};
+use crate::{
+    BaseExecutionPayload, BaseExecutionPayloadSidecar, BaseExecutionPayloadV4, BlockSignature,
+};
 #[cfg(feature = "std")]
 use crate::{BoundedExecutionPayloadV1, BoundedExecutionPayloadV2, BoundedExecutionPayloadV3};
 
@@ -274,8 +278,8 @@ impl ExecutionData {
 pub struct NetworkPayloadEnvelope {
     /// The execution payload.
     pub payload: BaseExecutionPayload,
-    /// A signature for the payload.
-    pub signature: Signature,
+    /// The sequencer's signature over the payload.
+    pub signature: BlockSignature,
     /// The hash of the payload.
     pub payload_hash: PayloadHash,
     /// The parent beacon block root.
@@ -322,7 +326,12 @@ impl NetworkPayloadEnvelope {
         let payload =
             BaseExecutionPayload::V1(BoundedExecutionPayloadV1::from_ssz_bytes(block_data)?.0);
 
-        Ok(Self { payload, signature, payload_hash: hash, parent_beacon_block_root: None })
+        Ok(Self {
+            payload,
+            signature: signature.into(),
+            payload_hash: hash,
+            parent_beacon_block_root: None,
+        })
     }
 
     /// Encodes a payload envelope as a snappy-compressed byte array.
@@ -335,9 +344,7 @@ impl NetworkPayloadEnvelope {
         };
 
         let mut data = Vec::new();
-        let mut sig = self.signature.as_bytes();
-        sig[64] = self.signature.v() as u8;
-        data.extend_from_slice(&sig[..]);
+        data.extend_from_slice(&self.signature.secp256k1_bytes()?);
         let block_data = execution_payload_v1.as_ssz_bytes();
         data.extend_from_slice(block_data.as_slice());
 
@@ -364,7 +371,12 @@ impl NetworkPayloadEnvelope {
         let payload =
             BaseExecutionPayload::V2(BoundedExecutionPayloadV2::from_ssz_bytes(block_data)?.0);
 
-        Ok(Self { payload, signature, payload_hash: hash, parent_beacon_block_root: None })
+        Ok(Self {
+            payload,
+            signature: signature.into(),
+            payload_hash: hash,
+            parent_beacon_block_root: None,
+        })
     }
 
     /// Encodes a payload envelope as a snappy-compressed byte array.
@@ -377,9 +389,7 @@ impl NetworkPayloadEnvelope {
         };
 
         let mut data = Vec::new();
-        let mut sig = self.signature.as_bytes();
-        sig[64] = self.signature.v() as u8;
-        data.extend_from_slice(&sig[..]);
+        data.extend_from_slice(&self.signature.secp256k1_bytes()?);
         let block_data = execution_payload_v2.as_ssz_bytes();
         data.extend_from_slice(block_data.as_slice());
 
@@ -412,7 +422,7 @@ impl NetworkPayloadEnvelope {
 
         Ok(Self {
             payload,
-            signature,
+            signature: signature.into(),
             payload_hash: hash,
             parent_beacon_block_root: Some(parent_beacon_block_root),
         })
@@ -428,9 +438,7 @@ impl NetworkPayloadEnvelope {
         };
 
         let mut data = Vec::new();
-        let mut sig = self.signature.as_bytes();
-        sig[64] = self.signature.v() as u8;
-        data.extend_from_slice(&sig[..]);
+        data.extend_from_slice(&self.signature.secp256k1_bytes()?);
         let parent_beacon_block_root =
             self.parent_beacon_block_root.ok_or(PayloadEnvelopeEncodeError::MissingData)?;
         data.extend_from_slice(parent_beacon_block_root.as_slice());
@@ -444,22 +452,60 @@ impl NetworkPayloadEnvelope {
     /// The payload version decoded is `ExecutionPayloadV4` from SSZ bytes.
     #[cfg(feature = "std")]
     pub fn decode_v4(data: &[u8]) -> Result<Self, PayloadEnvelopeError> {
-        use ssz::Decode;
         let decompressed = Self::decompress_bounded(data)?;
 
         if decompressed.len() < 98 {
             return Err(PayloadEnvelopeError::InvalidLength);
         }
 
-        let sig_data = &decompressed[..65];
-        let parent_beacon_block_root = &decompressed[65..97];
-        let block_data = &decompressed[97..];
+        let signature = Signature::try_from(&decompressed[..65])?;
+        Self::decode_v4_body(signature.into(), &decompressed[65..])
+    }
 
-        let signature = Signature::try_from(sig_data)?;
-        let parent_beacon_block_root = B256::from_slice(parent_beacon_block_root);
-        let hash = PayloadHash::from(
-            [parent_beacon_block_root.as_slice(), block_data].concat().as_slice(),
-        );
+    /// Encodes a payload envelope as a snappy-compressed byte array.
+    #[cfg(feature = "std")]
+    pub fn encode_v4(&self) -> Result<Vec<u8>, PayloadEnvelopeEncodeError> {
+        let mut data = Vec::new();
+        data.extend_from_slice(&self.signature.secp256k1_bytes()?);
+        self.encode_v4_body(data)
+    }
+
+    /// Decode a payload envelope from a snappy-compressed byte array.
+    ///
+    /// Version v5 is the post-quantum block signing topic: the v4 payload behind a tagged
+    /// [`BlockSignature`] instead of a fixed 65-byte secp256k1 signature. The signature prefix is
+    /// validated before the payload is decoded.
+    #[cfg(feature = "std")]
+    pub fn decode_v5(data: &[u8]) -> Result<Self, PayloadEnvelopeError> {
+        let decompressed = Self::decompress_bounded(data)?;
+        let (signature, rest) = BlockSignature::decode_tagged(&decompressed)?;
+        Self::decode_v4_body(signature, rest)
+    }
+
+    /// Encodes a payload envelope as a snappy-compressed byte array, see [`Self::decode_v5`].
+    #[cfg(feature = "std")]
+    pub fn encode_v5(&self) -> Result<Vec<u8>, PayloadEnvelopeEncodeError> {
+        let mut data = Vec::new();
+        self.signature.encode_tagged(&mut data);
+        self.encode_v4_body(data)
+    }
+
+    /// Decodes `parent_beacon_block_root(32) || ssz(ExecutionPayloadV4)`, the part of the v4 and v5
+    /// envelopes after the signature.
+    #[cfg(feature = "std")]
+    fn decode_v4_body(
+        signature: BlockSignature,
+        body: &[u8],
+    ) -> Result<Self, PayloadEnvelopeError> {
+        use ssz::Decode;
+
+        if body.len() < 33 {
+            return Err(PayloadEnvelopeError::InvalidLength);
+        }
+
+        let parent_beacon_block_root = B256::from_slice(&body[..32]);
+        let block_data = &body[32..];
+        let hash = PayloadHash::from(body);
 
         let payload = BaseExecutionPayload::V4(BaseExecutionPayloadV4::from_ssz_bytes(block_data)?);
 
@@ -471,24 +517,20 @@ impl NetworkPayloadEnvelope {
         })
     }
 
-    /// Encodes a payload envelope as a snappy-compressed byte array.
+    /// Appends `parent_beacon_block_root(32) || ssz(ExecutionPayloadV4)` to the encoded signature
+    /// in `data` and compresses the result.
     #[cfg(feature = "std")]
-    pub fn encode_v4(&self) -> Result<Vec<u8>, PayloadEnvelopeEncodeError> {
+    fn encode_v4_body(&self, mut data: Vec<u8>) -> Result<Vec<u8>, PayloadEnvelopeEncodeError> {
         use ssz::Encode;
         let execution_payload_v4 = match &self.payload {
             BaseExecutionPayload::V4(execution_payload_v4) => execution_payload_v4,
             _ => return Err(PayloadEnvelopeEncodeError::WrongVersion),
         };
 
-        let mut data = Vec::new();
-        let mut sig = self.signature.as_bytes();
-        sig[64] = self.signature.v() as u8;
-        data.extend_from_slice(&sig[..]);
         let parent_beacon_block_root =
             self.parent_beacon_block_root.ok_or(PayloadEnvelopeEncodeError::MissingData)?;
         data.extend_from_slice(parent_beacon_block_root.as_slice());
-        let block_data = execution_payload_v4.as_ssz_bytes();
-        data.extend_from_slice(block_data.as_slice());
+        data.extend_from_slice(execution_payload_v4.as_ssz_bytes().as_slice());
 
         Ok(snap::raw::Encoder::new().compress_vec(&data)?)
     }
@@ -503,6 +545,10 @@ pub enum PayloadEnvelopeEncodeError {
     /// Missing required data (e.g. parent beacon block root for V3+ payloads).
     #[error("Missing required data")]
     MissingData,
+    /// The signature cannot be encoded in this envelope version: versions v1 to v4 carry only
+    /// secp256k1 signatures.
+    #[error("Signature scheme not supported by this envelope version")]
+    UnsupportedSignature,
     /// An error occurred during snap encoding.
     #[error(transparent)]
     #[cfg(feature = "std")]
@@ -524,6 +570,9 @@ pub enum PayloadEnvelopeError {
     /// The payload envelope is of invalid length.
     #[error("Invalid length")]
     InvalidLength,
+    /// The tagged signature names a scheme that is not supported.
+    #[error("Unknown signature scheme {0:#04x}")]
+    UnknownSignatureScheme(u8),
     /// The declared decompressed size exceeds [`MAX_DECOMPRESSED_ENVELOPE_BYTES`].
     #[error("Decoded payload too large: {given} > {max}")]
     DecodedTooLarge {
@@ -581,6 +630,8 @@ mod tests {
     use alloy_primitives::b256;
     #[cfg(feature = "std")]
     use alloy_primitives::hex;
+    #[cfg(feature = "std")]
+    use base_common_pq::{PqScheme, PqSigner};
     #[cfg(feature = "std")]
     use ssz::{Decode, Encode};
 
@@ -689,6 +740,104 @@ mod tests {
         assert_eq!(data, encoded);
     }
 
+    /// The v4 fixture of `test_roundtrip_encode_envelope_v4`, decoded.
+    #[cfg(feature = "std")]
+    fn v4_fixture() -> NetworkPayloadEnvelope {
+        let data = hex::decode("0x9105f043cee25401b6853202950d1d8a082f31a80c4fef5782c049a731f5d104b1b9b9aa7618605b420438ae98b44c8aaaebd482854473c2ae57c079286bb634bece5210000000006a03000412346a1d00fe0100fe0100fe0100fe0100fe0100fe01004201000c5766d26721950430020106f6010001440104b60100049876").unwrap();
+        NetworkPayloadEnvelope::decode_v4(&data).unwrap()
+    }
+
+    #[cfg(feature = "std")]
+    fn pq_signature(scheme: PqScheme, message: &B256) -> BlockSignature {
+        let signer = PqSigner::from_seed(scheme, [7; 32]);
+        BlockSignature::Pq {
+            scheme,
+            public_key: Bytes::copy_from_slice(signer.public_key()),
+            signature: signer.sign(message).into(),
+        }
+    }
+
+    #[cfg(feature = "std")]
+    fn compress(data: &[u8]) -> Vec<u8> {
+        snap::raw::Encoder::new().compress_vec(data).unwrap()
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn test_roundtrip_encode_envelope_v5_for_every_scheme() {
+        let mut envelope = v4_fixture();
+        let message = envelope.payload_hash.signature_message(10);
+        let signatures = [
+            (BlockSignature::from(Signature::test_signature()), 1 + 65),
+            (pq_signature(PqScheme::Falcon512, &message), 1 + 897 + 666),
+            (pq_signature(PqScheme::LeanSphincs, &message), 1 + 32 + 7740),
+        ];
+        let v4_prefix_len = 65;
+        let v4_decompressed_len =
+            snap::raw::decompress_len(&envelope.encode_v4().unwrap()).unwrap();
+
+        for (signature, prefix_len) in signatures {
+            envelope.signature = signature;
+            let encoded = envelope.encode_v5().unwrap();
+            assert_eq!(
+                snap::raw::decompress_len(&encoded).unwrap(),
+                v4_decompressed_len - v4_prefix_len + prefix_len
+            );
+            assert_eq!(NetworkPayloadEnvelope::decode_v5(&encoded).unwrap(), envelope);
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn test_decode_v5_rejects_malformed_signature_prefix() {
+        let falcon = PqScheme::Falcon512;
+        let body = [0u8; 64];
+        let cases: [(Vec<u8>, PayloadEnvelopeError); 5] = [
+            (vec![], PayloadEnvelopeError::InvalidLength),
+            ([&[0x03][..], &body].concat(), PayloadEnvelopeError::UnknownSignatureScheme(0x03)),
+            (
+                [&[falcon.id()][..], &vec![0; falcon.public_key_len() - 1]].concat(),
+                PayloadEnvelopeError::InvalidLength,
+            ),
+            (
+                [
+                    &[falcon.id()][..],
+                    &vec![0; falcon.public_key_len() + falcon.signature_len() - 1],
+                ]
+                .concat(),
+                PayloadEnvelopeError::InvalidLength,
+            ),
+            (
+                [&[BlockSignature::SECP256K1_ID][..], &[1; 64]].concat(),
+                PayloadEnvelopeError::InvalidLength,
+            ),
+        ];
+        for (decompressed, expected) in cases {
+            assert_eq!(
+                NetworkPayloadEnvelope::decode_v5(&compress(&decompressed)),
+                Err(expected),
+                "prefix of {} bytes",
+                decompressed.len()
+            );
+        }
+
+        // A complete prefix still needs the parent beacon block root and a payload.
+        let mut prefix = Vec::new();
+        pq_signature(falcon, &B256::ZERO).encode_tagged(&mut prefix);
+        assert_eq!(
+            NetworkPayloadEnvelope::decode_v5(&compress(&[prefix, vec![0; 32]].concat())),
+            Err(PayloadEnvelopeError::InvalidLength)
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn test_pre_v5_envelopes_reject_pq_signatures() {
+        let mut envelope = v4_fixture();
+        envelope.signature = pq_signature(PqScheme::Falcon512, &B256::ZERO);
+        assert_eq!(envelope.encode_v4(), Err(PayloadEnvelopeEncodeError::UnsupportedSignature));
+    }
+
     #[test]
     #[cfg(feature = "std")]
     fn test_decode_rejects_oversized_decompressed_payload() {
@@ -704,6 +853,7 @@ mod tests {
             NetworkPayloadEnvelope::decode_v2(&bomb),
             NetworkPayloadEnvelope::decode_v3(&bomb),
             NetworkPayloadEnvelope::decode_v4(&bomb),
+            NetworkPayloadEnvelope::decode_v5(&bomb),
         ] {
             assert!(matches!(
                 result,

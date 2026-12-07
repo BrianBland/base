@@ -710,7 +710,7 @@ mod tests {
             );
             let envelope = NetworkPayloadEnvelope {
                 payload: BaseExecutionPayload::V4(payload),
-                signature: Signature::test_signature(),
+                signature: Signature::test_signature().into(),
                 payload_hash: PayloadHash(B256::ZERO),
                 parent_beacon_block_root: block.header.parent_beacon_block_root,
             };
@@ -719,7 +719,12 @@ mod tests {
             let signing_hash = decoded
                 .payload_hash
                 .signature_message(self.retiring.handler.rollup_config.l2_chain_id.id());
-            let signer = decoded.signature.recover_address_from_prehash(&signing_hash).unwrap();
+            let signer = decoded
+                .signature
+                .as_secp256k1()
+                .unwrap()
+                .recover_address_from_prehash(&signing_hash)
+                .unwrap();
             let (_sender, receiver) = tokio::sync::watch::channel(signer);
             self.retiring.handler.signer_recv = receiver;
             let expected_hash = envelope.payload.block_hash();
@@ -1050,7 +1055,7 @@ mod tests {
             payload: BaseExecutionPayload::V2(ExecutionPayloadV2::from_block_slow(
                 &crate::v2_valid_block(),
             )),
-            signature: Signature::test_signature(),
+            signature: Signature::test_signature().into(),
             payload_hash: PayloadHash(B256::ZERO),
             parent_beacon_block_root: None,
         };
@@ -1093,7 +1098,7 @@ mod tests {
             payload: BaseExecutionPayload::V2(ExecutionPayloadV2::from_block_slow(
                 &crate::v2_valid_block(),
             )),
-            signature: Signature::test_signature(),
+            signature: Signature::test_signature().into(),
             payload_hash: PayloadHash(B256::ZERO),
             parent_beacon_block_root: None,
         };
@@ -1101,7 +1106,12 @@ mod tests {
         let decoded = NetworkPayloadEnvelope::decode_v2(&encoded).unwrap();
         let signing_hash =
             decoded.payload_hash.signature_message(driver.handler.rollup_config.l2_chain_id.id());
-        let signer = decoded.signature.recover_address_from_prehash(&signing_hash).unwrap();
+        let signer = decoded
+            .signature
+            .as_secp256k1()
+            .unwrap()
+            .recover_address_from_prehash(&signing_hash)
+            .unwrap();
         let (_, receiver) = tokio::sync::watch::channel(signer);
         driver.handler.signer_recv = receiver;
         let message = Message {

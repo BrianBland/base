@@ -1,10 +1,14 @@
-use std::net::{IpAddr, Ipv4Addr};
+use std::{
+    net::{IpAddr, Ipv4Addr},
+    sync::Arc,
+};
 
 use alloy_chains::Chain;
 use alloy_primitives::Address;
 use alloy_signer::k256;
 use async_trait::async_trait;
-use base_common_genesis::RollupConfig;
+use base_common_genesis::{BaseUpgradeConfig, RollupConfig, UpgradeConfig};
+use base_common_pq::{PqScheme, PqSigner};
 use base_common_rpc_types_engine::BaseExecutionPayloadEnvelope;
 use base_consensus_disc::LocalNode;
 use base_consensus_gossip::ConnectionLimitsConfig;
@@ -28,11 +32,24 @@ pub(crate) struct TestNetworkBuilder {
     custom_keypair: Option<Keypair>,
     connection_limits_config: Option<ConnectionLimitsConfig>,
     trusted_peers: Vec<Multiaddr>,
+    /// Activates Isthmus and Zenith (PQ block signing) from genesis.
+    pq_block_signing: bool,
+    /// The block signer of the next network built, instead of its node key.
+    pq_sequencer_signer: Option<Arc<PqSigner>>,
 }
 
 impl TestNetworkBuilder {
     fn rollup_config(&self) -> RollupConfig {
-        RollupConfig { l2_chain_id: Chain::from_id(self.chain_id), ..Default::default() }
+        let upgrades = if self.pq_block_signing {
+            UpgradeConfig {
+                isthmus_time: Some(0),
+                base: BaseUpgradeConfig { zenith: Some(0), ..Default::default() },
+                ..Default::default()
+            }
+        } else {
+            UpgradeConfig::default()
+        };
+        RollupConfig { l2_chain_id: Chain::from_id(self.chain_id), upgrades, ..Default::default() }
     }
 
     pub(crate) fn new() -> Self {
@@ -44,6 +61,8 @@ impl TestNetworkBuilder {
             custom_keypair: None,
             connection_limits_config: None,
             trusted_peers: Vec::new(),
+            pq_block_signing: false,
+            pq_sequencer_signer: None,
         }
     }
 
@@ -78,6 +97,16 @@ impl TestNetworkBuilder {
         self.custom_keypair = Some(sequencer_keypair);
         self.unsafe_block_signer = Address::from_private_key(&local_node_key);
 
+        self
+    }
+
+    /// Like [`Self::set_sequencer`], but the sequencer signs blocks with a post-quantum key and
+    /// every network activates PQ block signing from genesis.
+    pub(crate) fn set_pq_sequencer(mut self, scheme: PqScheme) -> Self {
+        let signer = Arc::new(PqSigner::from_seed(scheme, [5; 32]));
+        self.unsafe_block_signer = signer.address();
+        self.pq_sequencer_signer = Some(signer);
+        self.pq_block_signing = true;
         self
     }
 
@@ -117,7 +146,11 @@ impl TestNetworkBuilder {
             keypair,
             LocalNode::new(local_node_key.clone(), node_addr, 0, 0),
             discovery_config,
-            Some(BlockSigner::Local(local_node_key.into())),
+            Some(
+                self.pq_sequencer_signer
+                    .take()
+                    .map_or_else(|| BlockSigner::Local(local_node_key.into()), BlockSigner::from),
+            ),
         )
         .with_bootnodes(bootnodes.into_iter().map(Into::into).collect::<Vec<BootNode>>().into());
 

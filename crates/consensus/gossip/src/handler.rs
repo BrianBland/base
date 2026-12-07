@@ -43,6 +43,8 @@ pub struct BlockHandler {
     pub blocks_v3_topic: IdentTopic,
     /// The libp2p topic for V4 blocks.
     pub blocks_v4_topic: IdentTopic,
+    /// The libp2p topic for V5 blocks: V4 payloads with a tagged, possibly post-quantum, signature.
+    pub blocks_v5_topic: IdentTopic,
     /// A map of seen block height to block hash set.
     /// This map is pruned when it contains more than [`Self::SEEN_HASH_CACHE_SIZE`] entries.
     pub seen_hashes: BTreeMap<u64, HashSet<B256>>,
@@ -69,6 +71,8 @@ impl Handler for BlockHandler {
                 NetworkPayloadEnvelope::decode_v3
             } else if msg.topic == self.blocks_v4_topic.hash() {
                 NetworkPayloadEnvelope::decode_v4
+            } else if msg.topic == self.blocks_v5_topic.hash() {
+                NetworkPayloadEnvelope::decode_v5
             } else {
                 warn!(target: "gossip", topic = ?msg.topic, "Received block with unknown topic");
                 return (MessageAcceptance::Reject, None);
@@ -88,6 +92,15 @@ impl Handler for BlockHandler {
                 tracing::Span::current()
                     .record("block_hash", tracing::field::display(envelope.payload.block_hash()));
                 tracing::Span::current().record("block_number", envelope.payload.block_number());
+                if msg.topic == self.blocks_v5_topic.hash()
+                    && !self.rollup_config.is_feature_active_cascading(
+                        BaseFeature::PqBlockSigning,
+                        envelope.payload.timestamp(),
+                    )
+                {
+                    warn!(target: "gossip", hash = ?envelope.payload_hash, "Received v5 block before PQ block signing is active");
+                    return (MessageAcceptance::Reject, None);
+                }
                 match self.block_valid(&envelope) {
                     Ok(()) => (MessageAcceptance::Accept, Some(envelope)),
                     Err(err) => {
@@ -126,6 +139,7 @@ impl BlockHandler {
             ("v2", &self.blocks_v2_topic),
             ("v3", &self.blocks_v3_topic),
             ("v4", &self.blocks_v4_topic),
+            ("v5", &self.blocks_v5_topic),
         ]
         .into_iter()
         .find_map(|(version, known)| (known.hash() == *topic).then_some(version))
@@ -136,9 +150,14 @@ impl BlockHandler {
     /// Future topics remain subscribed ahead of activation so the mesh is ready
     /// for a fork. An old topic retires once it can no longer carry a block in
     /// the accepted timestamp window. This uses the local clock, never a peer's
-    /// claimed block timestamp, and respects custom fork configurations.
+    /// claimed block timestamp, and respects custom fork configurations. The v5 topic exists only
+    /// on chains that schedule PQ block signing.
     pub fn topics_at(&self, timestamp: u64) -> Vec<TopicHash> {
         let oldest_topic = self.topic(timestamp.saturating_sub(Self::MAX_BLOCK_AGE)).hash();
+        let pq_block_signing_scheduled = self
+            .rollup_config
+            .configured_feature_activation_timestamp(BaseFeature::PqBlockSigning)
+            .is_some();
         [
             self.blocks_v1_topic.hash(),
             self.blocks_v2_topic.hash(),
@@ -146,6 +165,7 @@ impl BlockHandler {
             self.blocks_v4_topic.hash(),
         ]
         .into_iter()
+        .chain(pq_block_signing_scheduled.then(|| self.blocks_v5_topic.hash()))
         .skip_while(|topic| *topic != oldest_topic)
         .collect()
     }
@@ -162,6 +182,7 @@ impl BlockHandler {
             blocks_v2_topic: IdentTopic::new(format!("/optimism/{chain_id}/1/blocks")),
             blocks_v3_topic: IdentTopic::new(format!("/optimism/{chain_id}/2/blocks")),
             blocks_v4_topic: IdentTopic::new(format!("/optimism/{chain_id}/3/blocks")),
+            blocks_v5_topic: IdentTopic::new(format!("/optimism/{chain_id}/4/blocks")),
             seen_hashes: BTreeMap::new(),
         }
     }
@@ -170,7 +191,12 @@ impl BlockHandler {
     ///
     /// Reference: <https://github.com/ethereum-optimism/optimism/blob/0bc5fe8d16155dc68bcdf1fa5733abc58689a618/op-node/p2p/gossip.go#L604C1-L612C3>
     pub fn topic(&self, timestamp: u64) -> IdentTopic {
-        if self.rollup_config.is_feature_active_cascading(BaseFeature::GossipPayloadV4, timestamp) {
+        if self.rollup_config.is_feature_active_cascading(BaseFeature::PqBlockSigning, timestamp) {
+            self.blocks_v5_topic.clone()
+        } else if self
+            .rollup_config
+            .is_feature_active_cascading(BaseFeature::GossipPayloadV4, timestamp)
+        {
             self.blocks_v4_topic.clone()
         } else if self
             .rollup_config
@@ -211,6 +237,7 @@ impl BlockHandler {
             hash if hash == self.blocks_v2_topic.hash() => envelope.encode_v2()?,
             hash if hash == self.blocks_v3_topic.hash() => envelope.encode_v3()?,
             hash if hash == self.blocks_v4_topic.hash() => envelope.encode_v4()?,
+            hash if hash == self.blocks_v5_topic.hash() => envelope.encode_v5()?,
             hash => return Err(HandlerEncodeError::UnknownTopic(hash)),
         };
         Ok(encoded)
@@ -226,14 +253,158 @@ mod tests {
     use alloy_rpc_types_engine::{ExecutionPayloadV2, ExecutionPayloadV3};
     use base_common_consensus::{BaseTxEnvelope, TxDeposit};
     use base_common_genesis::{BaseUpgradeConfig, ChainGenesis, UpgradeConfig};
-    use base_common_rpc_types_engine::{BaseExecutionPayload, BaseExecutionPayloadV4, PayloadHash};
+    use base_common_pq::{PqScheme, PqSigner};
+    use base_common_rpc_types_engine::{
+        BaseExecutionPayload, BaseExecutionPayloadEnvelope, BaseExecutionPayloadV4, BlockSignature,
+        PayloadHash,
+    };
     use base_protocol::BaseTimeUpdateTx;
     #[cfg(feature = "metrics")]
     use metrics_exporter_prometheus::PrometheusBuilder;
     use rstest::rstest;
 
     use super::*;
-    use crate::{block_handler, envelope, v2_valid_block, v4_valid_block};
+    use crate::{BlockInvalidError, block_handler, envelope, v2_valid_block, v4_valid_block};
+
+    /// Base mainnet with v4 payloads from genesis and Zenith (PQ block signing) at `zenith`.
+    fn zenith_config(zenith: u64) -> RollupConfig {
+        RollupConfig {
+            l2_chain_id: Chain::base_mainnet(),
+            upgrades: UpgradeConfig {
+                isthmus_time: Some(0),
+                base: BaseUpgradeConfig { zenith: Some(zenith), ..Default::default() },
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn pq_signature(signer: &PqSigner, message: &B256) -> BlockSignature {
+        BlockSignature::Pq {
+            scheme: signer.scheme(),
+            public_key: signer.public_key().to_vec().into(),
+            signature: signer.sign(message).into(),
+        }
+    }
+
+    /// A current v4 payload signed by `sign` over its real payload hash.
+    fn signed_v4_envelope(sign: impl FnOnce(&B256) -> BlockSignature) -> NetworkPayloadEnvelope {
+        let mut envelope = envelope(4, true);
+        envelope.payload_hash = BaseExecutionPayloadEnvelope::from(envelope.clone()).payload_hash();
+        envelope.signature =
+            sign(&envelope.payload_hash.signature_message(Chain::base_mainnet().id()));
+        envelope
+    }
+
+    fn v5_message(handler: &BlockHandler, envelope: NetworkPayloadEnvelope) -> Message {
+        Message {
+            source: None,
+            sequence_number: None,
+            topic: handler.blocks_v5_topic.hash(),
+            data: envelope.encode_v5().unwrap(),
+        }
+    }
+
+    #[test]
+    fn v5_topic_replaces_v4_when_pq_block_signing_activates() {
+        let (_, signer) = tokio::sync::watch::channel(Address::ZERO);
+        let handler = BlockHandler::new(zenith_config(100), signer);
+        let (v4, v5) = (handler.blocks_v4_topic.hash(), handler.blocks_v5_topic.hash());
+
+        assert_eq!(handler.topic(99).hash(), v4);
+        assert_eq!(handler.topic(100).hash(), v5);
+        // Subscribed ahead of activation; v4 retires once its blocks are too old.
+        assert_eq!(handler.topics_at(0), [v4.clone(), v5.clone()]);
+        assert_eq!(handler.topics_at(159), [v4, v5.clone()]);
+        assert_eq!(handler.topics_at(160), [v5]);
+    }
+
+    #[test]
+    fn v5_topic_is_unused_without_pq_block_signing() {
+        let (_, signer) = tokio::sync::watch::channel(Address::ZERO);
+        let mut handler = BlockHandler::new(
+            RollupConfig {
+                upgrades: UpgradeConfig { isthmus_time: Some(0), ..Default::default() },
+                ..Default::default()
+            },
+            signer,
+        );
+        let v5 = handler.blocks_v5_topic.clone();
+
+        assert_eq!(handler.topic(u64::MAX).hash(), handler.blocks_v4_topic.hash());
+        assert_eq!(handler.topics_at(0), [handler.blocks_v4_topic.hash()]);
+        assert_eq!(handler.topics_at(u64::MAX), [handler.blocks_v4_topic.hash()]);
+        let message =
+            Message { source: None, sequence_number: None, topic: v5.hash(), data: vec![0xff] };
+        assert!(matches!(handler.handle(message), (MessageAcceptance::Ignore, None)));
+        assert!(matches!(
+            handler.encode(v5.clone(), signed_v4_envelope(|_| Signature::test_signature().into())),
+            Err(HandlerEncodeError::UnknownTopic(topic)) if topic == v5.hash()
+        ));
+    }
+
+    #[test]
+    fn v5_blocks_before_pq_block_signing_activation_are_rejected() {
+        let signer = PqSigner::from_seed(PqScheme::Falcon512, [1; 32]);
+        let envelope = signed_v4_envelope(|message| pq_signature(&signer, message));
+        let (_, signer_recv) = tokio::sync::watch::channel(signer.address());
+        // Scheduled, so subscribed, but not active at the block's timestamp.
+        let mut handler =
+            BlockHandler::new(zenith_config(envelope.payload.timestamp() + 1), signer_recv);
+
+        let message = v5_message(&handler, envelope);
+        assert!(matches!(handler.handle(message), (MessageAcceptance::Reject, None)));
+    }
+
+    #[rstest]
+    #[case::falcon512(PqScheme::Falcon512)]
+    #[case::leansphincs(PqScheme::LeanSphincs)]
+    fn pq_signed_v5_blocks_are_checked_against_the_unsafe_block_signer(#[case] scheme: PqScheme) {
+        let signer = PqSigner::from_seed(scheme, [1; 32]);
+        let other = PqSigner::from_seed(scheme, [2; 32]);
+        let (_, signer_recv) = tokio::sync::watch::channel(signer.address());
+        let mut handler = BlockHandler::new(zenith_config(0), signer_recv);
+
+        fn corrupt(envelope: &NetworkPayloadEnvelope) -> NetworkPayloadEnvelope {
+            let mut envelope = envelope.clone();
+            let BlockSignature::Pq { signature, .. } = &mut envelope.signature else {
+                unreachable!("a PQ-signed envelope")
+            };
+            let mut bytes = signature.to_vec();
+            bytes[100] ^= 1;
+            *signature = bytes.into();
+            envelope
+        }
+
+        // A valid signature from a different key: the key's address is not the signer. With a
+        // corrupted signature the result is the same, because the address is checked before any
+        // PQ verification runs.
+        let from_other = signed_v4_envelope(|message| pq_signature(&other, message));
+        for envelope in [from_other.clone(), corrupt(&from_other)] {
+            assert!(matches!(
+                handler.block_valid(&envelope),
+                Err(BlockInvalidError::Signer { expected, received })
+                    if expected == signer.address() && received == other.address()
+            ));
+        }
+
+        // The signer's key with a corrupted signature.
+        let valid = signed_v4_envelope(|message| pq_signature(&signer, message));
+        assert!(matches!(handler.block_valid(&corrupt(&valid)), Err(BlockInvalidError::Signature)));
+
+        // A secp256k1 signature cannot recover to a PQ address.
+        let secp256k1 = signed_v4_envelope(|_| Signature::test_signature().into());
+        assert!(matches!(
+            handler.block_valid(&secp256k1),
+            Err(BlockInvalidError::Signer { expected, .. }) if expected == signer.address()
+        ));
+
+        // The signer's key with a valid signature, through decoding on the v5 topic.
+        let message = v5_message(&handler, valid.clone());
+        let (acceptance, forwarded) = handler.handle(message);
+        assert!(matches!(acceptance, MessageAcceptance::Accept));
+        assert_eq!(forwarded, Some(valid));
+    }
 
     #[test]
     fn topics_retire_after_each_forks_gossip_age_window() {
@@ -357,7 +528,7 @@ mod tests {
         let v2 = ExecutionPayloadV2::from_block_slow(&v2_valid_block());
         let envelope = NetworkPayloadEnvelope {
             payload: BaseExecutionPayload::V2(v2),
-            signature: Signature::test_signature(),
+            signature: Signature::test_signature().into(),
             payload_hash: PayloadHash(B256::ZERO),
             parent_beacon_block_root: None,
         };
@@ -421,14 +592,19 @@ mod tests {
                         block.header.withdrawals_root.unwrap(),
                     ),
                 ),
-                signature: Signature::test_signature(),
+                signature: Signature::test_signature().into(),
                 payload_hash: PayloadHash(B256::ZERO),
                 parent_beacon_block_root: block.header.parent_beacon_block_root,
             };
             let encoded = envelope.encode_v4().unwrap();
             let decoded = NetworkPayloadEnvelope::decode_v4(&encoded).unwrap();
             let msg = decoded.payload_hash.signature_message(config.l2_chain_id.id());
-            let signer = decoded.signature.recover_address_from_prehash(&msg).unwrap();
+            let signer = decoded
+                .signature
+                .as_secp256k1()
+                .unwrap()
+                .recover_address_from_prehash(&msg)
+                .unwrap();
             let (_, signer_recv) = tokio::sync::watch::channel(signer);
             let mut handler = BlockHandler::new(config.clone(), signer_recv);
             let message = Message {
@@ -496,7 +672,12 @@ mod tests {
             }
             .unwrap();
             let msg = decoded.payload_hash.signature_message(8453);
-            let signer = decoded.signature.recover_address_from_prehash(&msg).unwrap();
+            let signer = decoded
+                .signature
+                .as_secp256k1()
+                .unwrap()
+                .recover_address_from_prehash(&msg)
+                .unwrap();
             let (_, unsafe_signer) = tokio::sync::watch::channel(signer);
             handler.signer_recv = unsafe_signer;
         }

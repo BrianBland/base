@@ -4,6 +4,7 @@ set working-directory := '../..'
 _ha := "-f etc/docker/docker-compose.yml -f etc/docker/docker-compose.ha.yml"
 _base := "-f etc/docker/docker-compose.yml"
 _anvil := "-f etc/docker/docker-compose.yml -f etc/docker/docker-compose.anvil-l1.yml"
+_pq_sequencer := "-f etc/docker/docker-compose.pq-sequencer.yml"
 _env := "--env-file etc/docker/devnet-env"
 
 mod snapshot '../just/snapshot.just'
@@ -325,6 +326,26 @@ _up-devnet compose_profile mode:
         ;;
     esac
 
+    # Optional post-quantum unsafe block signer. PQ-signed blocks gossip only once Zenith (PQ block
+    # signing) is active, so this requires zenith mode and the single-sequencer profile.
+    pq_sequencer_scheme="${L2_PQ_SEQUENCER_SCHEME:-}"
+    if [[ -n "$pq_sequencer_scheme" ]]; then
+      if [[ "$devnet_mode" != zenith || "$compose_profile" != base ]]; then
+        echo "ERROR: L2_PQ_SEQUENCER_SCHEME requires 'just devnet up-single zenith'" >&2
+        exit 1
+      fi
+      case "$pq_sequencer_scheme" in
+        falcon512) export SEQUENCER_ADDR="$SEQUENCER_PQ_FALCON512_ADDR" ;;
+        leansphincs) export SEQUENCER_ADDR="$SEQUENCER_PQ_LEANSPHINCS_ADDR" ;;
+        *)
+          echo "ERROR: L2_PQ_SEQUENCER_SCHEME must be 'falcon512' or 'leansphincs' (got '${pq_sequencer_scheme}')" >&2
+          exit 1
+          ;;
+      esac
+      export SEQUENCER_SIGNER_FLAG=--p2p.sequencer.pq-seed
+      export SEQUENCER_SIGNER_VALUE="$SEQUENCER_PQ_SEED"
+    fi
+
     case "$compose_profile" in
       ha)
         compose_files=({{ _ha }})
@@ -332,7 +353,12 @@ _up-devnet compose_profile mode:
         # so mempool nodes fan validity (advanced) txs out to all of them.
         export VALIDITY_BUILDER_RPC_URLS="http://base-builder:${L2_BUILDER_HTTP_PORT},http://base-sequencer-1:${L2_SEQ1_HTTP_PORT},http://base-sequencer-2:${L2_SEQ2_HTTP_PORT}"
         ;;
-      base) compose_files=({{ _base }}) ;;
+      base)
+        compose_files=({{ _base }})
+        if [[ -n "$pq_sequencer_scheme" ]]; then
+          compose_files+=({{ _pq_sequencer }})
+        fi
+        ;;
       *)
         echo "ERROR: compose profile must be 'ha' or 'base' (got '${compose_profile}')" >&2
         exit 1

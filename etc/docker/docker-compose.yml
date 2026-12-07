@@ -338,8 +338,9 @@ services:
       - "${L2_CL_BOOTNODE_ENR_PATH}"
       - --sequencer.l1-confs
       - "0"
-      - --p2p.sequencer.key
-      - ${SEQUENCER_KEY}
+      # The Justfile switches these to `--p2p.sequencer.pq-seed <seed>` for a PQ sequencer.
+      - ${SEQUENCER_SIGNER_FLAG:---p2p.sequencer.key}
+      - ${SEQUENCER_SIGNER_VALUE:-${SEQUENCER_KEY}}
       - --p2p.scoring
       - Off
       - -vvv

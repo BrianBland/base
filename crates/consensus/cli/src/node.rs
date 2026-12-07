@@ -370,6 +370,7 @@ impl ConsensusNodeArgs {
             let signer = &self.config.p2p_flags.signer;
             let has_signing_key = signer.sequencer_key.is_some()
                 || signer.sequencer_key_path.is_some()
+                || signer.sequencer_pq_seed.is_some()
                 || signer.endpoint.is_some();
             let operating_mode = self.operating_mode()?;
             if operating_mode.is_isolated() && has_signing_key {
@@ -379,6 +380,7 @@ impl ConsensusNodeArgs {
                 eyre::bail!(
                     "sequencer mode requires a signing key; \
                      provide --p2p.sequencer.key, --p2p.sequencer.key.path, \
+                     --p2p.sequencer.pq-scheme with --p2p.sequencer.pq-seed, \
                      or --p2p.signer.endpoint"
                 );
             }
@@ -712,6 +714,8 @@ mod tests {
         "BASE_NODE_P2P_SEQUENCER_KEY_PATH",
         "BASE_NODE_P2P_SIGNER_ENDPOINT",
         "BASE_NODE_P2P_SIGNER_ADDRESS",
+        "BASE_NODE_P2P_SEQUENCER_PQ_SCHEME",
+        "BASE_NODE_P2P_SEQUENCER_PQ_SEED",
     ];
     const SIGNER_ENV_CHILD_TEST: &str = "node::tests::validates_sequencer_key_from_env_child";
 
@@ -925,6 +929,13 @@ mod tests {
         ("BASE_NODE_P2P_SIGNER_ENDPOINT", "http://localhost:8080"),
         ("BASE_NODE_P2P_SIGNER_ADDRESS", "0xAf6E19BE0F9cE7f8afd49a1824851023A8249e8a"),
     ])]
+    #[case::pq_key(vec![
+        ("BASE_NODE_P2P_SEQUENCER_PQ_SCHEME", "falcon512"),
+        (
+            "BASE_NODE_P2P_SEQUENCER_PQ_SEED",
+            "0x0101010101010101010101010101010101010101010101010101010101010101",
+        ),
+    ])]
     fn validates_sequencer_key_from_env(#[case] env_vars: Vec<(&str, &str)>) {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command.arg("--exact").arg(SIGNER_ENV_CHILD_TEST).arg("--ignored");
@@ -977,6 +988,15 @@ mod tests {
         NodeMode::Sequencer,
         SignerArgs {
             endpoint: Some(Url::parse("http://localhost:8080").unwrap()),
+            ..Default::default()
+        },
+        true
+    )]
+    #[case::sequencer_pq_key(
+        NodeMode::Sequencer,
+        SignerArgs {
+            sequencer_pq_scheme: Some(base_common_pq::PqScheme::Falcon512),
+            sequencer_pq_seed: Some(B256::ZERO),
             ..Default::default()
         },
         true

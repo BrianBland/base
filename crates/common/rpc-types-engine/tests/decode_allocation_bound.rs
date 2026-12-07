@@ -75,7 +75,7 @@ pub struct PayloadVersion {
 
 impl PayloadVersion {
     /// Every subscribed block payload version.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self {
             name: "v1",
             fixed_len: 508,
@@ -103,6 +103,14 @@ impl PayloadVersion {
             envelope_prefix: 97,
             has_withdrawals: true,
             decode: NetworkPayloadEnvelope::decode_v4,
+        },
+        Self {
+            name: "v5",
+            fixed_len: 560,
+            // A secp256k1 tagged signature, the shortest prefix: `0x00 || r || s || v`.
+            envelope_prefix: 98,
+            has_withdrawals: true,
+            decode: NetworkPayloadEnvelope::decode_v5,
         },
     ];
 

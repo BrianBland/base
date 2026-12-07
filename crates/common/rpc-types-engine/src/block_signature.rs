@@ -1,0 +1,106 @@
+//! The sequencer's signature over an unsafe block, as carried on consensus p2p.
+
+use alloc::vec::Vec;
+
+use alloy_primitives::{Bytes, Signature};
+use base_common_pq::PqScheme;
+
+use crate::{PayloadEnvelopeEncodeError, PayloadEnvelopeError};
+
+/// The sequencer's signature over an unsafe block.
+///
+/// Envelope versions v1 to v4 carry only [`Self::Secp256k1`]. Version v5 carries any variant, encoded
+/// as a tagged signature: `scheme_id(1) || public_key || signature`, where `scheme_id` is `0x00` for
+/// secp256k1 (no public key, 65-byte signature) or [`PqScheme::id`] (exact key and signature
+/// lengths of the scheme).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BlockSignature {
+    /// A recoverable secp256k1 signature.
+    Secp256k1(Signature),
+    /// A post-quantum signature with the public key it verifies under.
+    Pq {
+        /// The signature scheme.
+        scheme: PqScheme,
+        /// The encoded public key, exactly [`PqScheme::public_key_len`] bytes.
+        public_key: Bytes,
+        /// The encoded signature, exactly [`PqScheme::signature_len`] bytes.
+        signature: Bytes,
+    },
+}
+
+impl From<Signature> for BlockSignature {
+    fn from(signature: Signature) -> Self {
+        Self::Secp256k1(signature)
+    }
+}
+
+impl BlockSignature {
+    /// The `scheme_id` of a secp256k1 signature in the tagged encoding.
+    pub const SECP256K1_ID: u8 = 0x00;
+
+    /// Length of an encoded secp256k1 signature: `r || s || v`.
+    pub const SECP256K1_LEN: usize = 65;
+
+    /// The secp256k1 signature, if this is one.
+    pub const fn as_secp256k1(&self) -> Option<&Signature> {
+        match self {
+            Self::Secp256k1(signature) => Some(signature),
+            Self::Pq { .. } => None,
+        }
+    }
+
+    /// The fixed 65-byte `r || s || v` prefix of envelope versions v1 to v4, with `v` as 0 or 1.
+    pub fn secp256k1_bytes(&self) -> Result<[u8; Self::SECP256K1_LEN], PayloadEnvelopeEncodeError> {
+        let signature =
+            self.as_secp256k1().ok_or(PayloadEnvelopeEncodeError::UnsupportedSignature)?;
+        let mut bytes = signature.as_bytes();
+        bytes[64] = signature.v() as u8;
+        Ok(bytes)
+    }
+
+    /// Appends the tagged encoding to `buf`.
+    pub fn encode_tagged(&self, buf: &mut Vec<u8>) {
+        match self {
+            Self::Secp256k1(signature) => {
+                buf.push(Self::SECP256K1_ID);
+                buf.extend_from_slice(&signature.as_bytes()[..64]);
+                buf.push(signature.v() as u8);
+            }
+            Self::Pq { scheme, public_key, signature } => {
+                buf.push(scheme.id());
+                buf.extend_from_slice(public_key);
+                buf.extend_from_slice(signature);
+            }
+        }
+    }
+
+    /// Decodes a tagged signature from the start of `data`, returning it and the remaining bytes.
+    ///
+    /// Rejects empty input, an unknown `scheme_id`, and input shorter than the scheme's exact key and
+    /// signature lengths. Performs no signature verification.
+    pub fn decode_tagged(data: &[u8]) -> Result<(Self, &[u8]), PayloadEnvelopeError> {
+        let (&scheme_id, rest) = data.split_first().ok_or(PayloadEnvelopeError::InvalidLength)?;
+        if scheme_id == Self::SECP256K1_ID {
+            let (signature, rest) = rest
+                .split_at_checked(Self::SECP256K1_LEN)
+                .ok_or(PayloadEnvelopeError::InvalidLength)?;
+            return Ok((Self::Secp256k1(Signature::try_from(signature)?), rest));
+        }
+        let scheme = PqScheme::from_id(scheme_id)
+            .ok_or(PayloadEnvelopeError::UnknownSignatureScheme(scheme_id))?;
+        let (public_key, rest) = rest
+            .split_at_checked(scheme.public_key_len())
+            .ok_or(PayloadEnvelopeError::InvalidLength)?;
+        let (signature, rest) = rest
+            .split_at_checked(scheme.signature_len())
+            .ok_or(PayloadEnvelopeError::InvalidLength)?;
+        Ok((
+            Self::Pq {
+                scheme,
+                public_key: Bytes::copy_from_slice(public_key),
+                signature: Bytes::copy_from_slice(signature),
+            },
+            rest,
+        ))
+    }
+}

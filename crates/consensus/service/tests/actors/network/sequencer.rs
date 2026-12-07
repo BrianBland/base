@@ -1,3 +1,6 @@
+use base_common_pq::PqScheme;
+use rstest::rstest;
+
 use crate::actors::{
     generator::{block_builder::PayloadVersion, seed::SEED_GENERATOR_BUILDER},
     network::mocks::{ForwardedUnsafeBlock, builder::TestNetworkBuilder},
@@ -89,6 +92,39 @@ async fn test_sequencer_network_propagation() -> anyhow::Result<()> {
         assert_eq!(block.parent_beacon_block_root, envelope.parent_beacon_block_root);
         assert_eq!(block.execution_payload, envelope.execution_payload);
     }
+
+    Ok(())
+}
+
+/// A sequencer with a local post-quantum signer publishes on the v5 topic, and a validator
+/// expecting that key's address accepts and forwards the block.
+#[rstest]
+#[case::falcon512(PqScheme::Falcon512)]
+#[case::leansphincs(PqScheme::LeanSphincs)]
+#[tokio::test(flavor = "multi_thread")]
+async fn test_sequencer_network_pq_signed_block(#[case] scheme: PqScheme) -> anyhow::Result<()> {
+    let mut builder = TestNetworkBuilder::new().set_pq_sequencer(scheme);
+
+    let sequencer_network = builder.build(vec![]).await;
+    let mut validator_network = builder.build(vec![sequencer_network.peer_enr().await?]).await;
+
+    sequencer_network.is_connected_to_with_retries(&validator_network).await?;
+    validator_network.is_connected_to_with_retries(&sequencer_network).await?;
+
+    let envelope =
+        SEED_GENERATOR_BUILDER.next_generator().random_valid_payload(PayloadVersion::V4)?;
+    sequencer_network.inbound_data.gossip_payload_tx.send(envelope.clone()).await?;
+
+    let forwarded_block = validator_network
+        .blocks_rx
+        .recv()
+        .await
+        .ok_or_else(|| anyhow::anyhow!("No block received"))?;
+    let ForwardedUnsafeBlock::P2p(block) = forwarded_block else {
+        anyhow::bail!("P2P block was forwarded through the admin path");
+    };
+
+    assert_eq!(block, envelope);
 
     Ok(())
 }

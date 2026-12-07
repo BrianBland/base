@@ -16,6 +16,9 @@ pub use attributes::BasePayloadAttributes;
 mod payload_ready;
 pub use payload_ready::PayloadReady;
 
+mod block_signature;
+pub use block_signature::BlockSignature;
+
 mod envelope;
 pub use envelope::{
     BaseExecutionPayloadEnvelope, ExecutionData, MAX_DECOMPRESSED_ENVELOPE_BYTES,

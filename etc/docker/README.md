@@ -234,6 +234,21 @@ Zenith mode additionally activates Everest and Zenith at block 100:
 just devnet up zenith
 ```
 
+To run the single-sequencer devnet with a post-quantum unsafe block signer (Falcon-512 or
+leanSPHINCS, see [`docs/pq/SPEC.md`](../../docs/pq/SPEC.md) section 7):
+
+```bash
+L2_PQ_SEQUENCER_SCHEME=falcon512 just devnet up-single zenith
+```
+
+This names the PQ address from `devnet-env` (`SEQUENCER_PQ_FALCON512_ADDR` or
+`SEQUENCER_PQ_LEANSPHINCS_ADDR`) as the unsafe block signer in genesis and SystemConfig, and starts
+`base-builder` with `--p2p.sequencer.pq-seed` and `BASE_NODE_P2P_SEQUENCER_PQ_SCHEME` (from
+`docker-compose.pq-sequencer.yml`). PQ-signed blocks gossip only on the v5 topic, once Zenith is
+active: before that block (100 by default) the builder cannot publish, and the other nodes follow
+the chain through L1 derivation only. Scheduling Zenith (and Everest) at block 0 should let the
+builder gossip from genesis; that combination has not been tried.
+
 `just devnet up` preinstalls a local L1 `MockProtocolVersions` contract in genesis, writes
 `.devnet/l2/configs/upgrade-signal.env`, and starts the normal L2 nodes in
 `runtime-admin` upgrade-signal mode. You can inspect or update the preinstalled

@@ -348,6 +348,11 @@ Each version uses a slightly different encoding for the execution payload envelo
 subscribes to the gossip network, it subscribes to all four topics simultaneously so it can handle
 blocks from any protocol version.
 
+Chains that schedule the Zenith upgrade also have a v5 topic (`/optimism/<chain_id>/4/blocks`),
+which replaces v4 once post-quantum (PQ) block signing is active. It carries the v4 payload behind
+a tagged signature that may be secp256k1, Falcon-512 or leanSPHINCS; see
+[`docs/pq/SPEC.md`](../pq/SPEC.md) section 7. Without Zenith, nodes never subscribe to it.
+
 The `BlockHandler` implements the
 [`Handler`](https://github.com/base/base/blob/main/crates/consensus/gossip/src/handler.rs) trait,
 which has two methods: `handle()` for processing incoming messages and `topics()` for declaring
@@ -431,6 +436,10 @@ if msg_signer != block_signer {
     return Err(BlockInvalidError::Signer { expected: block_signer, received: msg_signer });
 }
 ```
+
+A PQ signature on the v5 topic cannot be recovered. Its envelope carries the public key, so the
+handler derives the key's address and compares it with the expected signer first, then verifies the
+signature. A peer cannot make a node run a PQ verification for a key that is not the signer's.
 
 Only after the signature passes does the handler insert the block hash into the seen hashes map,
 marking it as processed. This prevents spam without being so aggressive that it rejects legitimate

@@ -219,8 +219,9 @@ change: for a PQ signer it holds the PQ address of section 2.
 
 The signed message is unchanged: `PayloadHash::signature_message(chain_id)`.
 
-When `PqBlockSigning` is active, blocks are gossiped on a new topic version (`v5`) whose envelope
-replaces the fixed 65-byte signature prefix with a tagged signature:
+When `PqBlockSigning` is active, blocks are gossiped on a new topic version (`v5`, topic
+`/optimism/<chain_id>/4/blocks`) whose envelope carries the same payload as `v4` and replaces the
+fixed 65-byte signature prefix with a tagged signature:
 
 ```text
 snappy( scheme_id(1) || public_key || signature || parent_beacon_block_root(32) || ssz(payload) )
@@ -237,8 +238,29 @@ requires it to equal the expected unsafe block signer, and for PQ schemes verifi
 unknown `scheme_id` or a truncated prefix is rejected. Setting the unsafe block signer to a PQ address
 therefore makes a secp256k1-signed block unacceptable: no secp256k1 key recovers to that address.
 
+Checks run cheapest first, so an unauthenticated peer cannot make a node run a PQ verification for a
+key that is not the expected signer:
+
+1. While decoding, before the payload: the `scheme_id` is known and the prefix is long enough for
+   that scheme's exact key and signature lengths, followed by the 32-byte root and a non-empty payload.
+2. The block timestamp is within the gossip window, and `PqBlockSigning` is active at it. A `v5`
+   block for an earlier timestamp is rejected.
+3. For PQ schemes, `address(public_key)` equals the expected signer; only then is the signature
+   verified. For secp256k1, the recovered address equals the expected signer.
+4. The block hash and the version checks of `v4` follow, as today.
+
+Topic selection: `v5` replaces `v4` when `PqBlockSigning` is active at the block timestamp, the same
+way earlier topic versions replace each other. A node subscribes to `v5` only when `Zenith` is
+scheduled; without it the topic set, the envelopes and the validation of `v1` to `v4` are unchanged.
+The envelope encodings of `v1` to `v4` stay secp256k1-only: a sequencer with a PQ key cannot publish
+before `PqBlockSigning` is active.
+
 The sequencer selects its key with `--p2p.sequencer.pq-scheme <falcon512|leansphincs>` and
-`--p2p.sequencer.pq-seed <32-byte hex>` in place of `--p2p.sequencer.key`.
+`--p2p.sequencer.pq-seed <32-byte hex>` (environment `BASE_NODE_P2P_SEQUENCER_PQ_SCHEME` and
+`BASE_NODE_P2P_SEQUENCER_PQ_SEED`) in place of `--p2p.sequencer.key`. The key is
+`PqSigner::from_seed(scheme, seed)`; the operator sets the unsafe block signer to its address. Both
+flags conflict with `--p2p.sequencer.key`, `--p2p.sequencer.key.path` and the remote signer, which
+stays secp256k1-only; combining them is a startup error.
 
 Out of scope here: the remote signer, libp2p/discv5 node identity keys, and Noise/RLPx transport
 encryption. They are classical and are listed in `REPORT.md` as follow-up work.

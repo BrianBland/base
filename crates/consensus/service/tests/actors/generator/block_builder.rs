@@ -1,7 +1,7 @@
 use std::time::SystemTime;
 
 use alloy_consensus::{Block, EMPTY_OMMER_ROOT_HASH};
-use alloy_eips::Encodable2718;
+use alloy_eips::{Encodable2718, eip7685::EMPTY_REQUESTS_HASH};
 use alloy_primitives::Bytes;
 use arbitrary::{Arbitrary, Unstructured};
 use base_common_consensus::BaseTxEnvelope;
@@ -17,7 +17,6 @@ pub(crate) enum PayloadVersion {
     V2,
     #[allow(dead_code)]
     V3,
-    #[allow(dead_code)]
     V4,
 }
 
@@ -128,8 +127,10 @@ impl SeedGenerator {
         block
     }
 
-    /// Make the block v4 compatible
+    /// Make the block v4 compatible: Isthmus blocks carry the empty requests hash.
     pub(crate) fn v4_valid_block(&mut self) -> Block<BaseTxEnvelope> {
-        self.v3_valid_block()
+        let mut block = self.v3_valid_block();
+        block.header.requests_hash = Some(EMPTY_REQUESTS_HASH);
+        block
     }
 }

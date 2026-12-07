@@ -137,7 +137,10 @@ impl TestGossipTransport {
             return true;
         };
         let msg = envelope.payload_hash.signature_message(chain_id);
-        envelope.signature.recover_address_from_prehash(&msg).is_ok_and(|s| s == signer)
+        envelope
+            .signature
+            .as_secp256k1()
+            .is_some_and(|sig| sig.recover_address_from_prehash(&msg).is_ok_and(|s| s == signer))
     }
 
     /// Try to receive the next unsafe block without blocking.
@@ -183,7 +186,7 @@ impl GossipTransport for TestGossipTransport {
         };
         let _ = self.tx.send(NetworkPayloadEnvelope {
             payload: payload.execution_payload,
-            signature,
+            signature: signature.into(),
             payload_hash,
             parent_beacon_block_root,
         });

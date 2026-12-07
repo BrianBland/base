@@ -69,7 +69,7 @@ impl ExecutionPayloadConverter {
 
         NetworkPayloadEnvelope {
             payload: execution_payload,
-            signature,
+            signature: signature.into(),
             payload_hash,
             parent_beacon_block_root,
         }
