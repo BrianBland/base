@@ -28,10 +28,10 @@ spec. Fjord adds RIP-7212 secp256r1 verification. Granite and Holocene use the F
 Base bn254 pairing input limit. Isthmus adds the Prague BLS12-381 precompiles with Base-specific
 limits. Jovian replaces the variable-input bn254 and BLS12-381 entries with tighter Base limits.
 Azul adopts Osaka pricing and bounds for MODEXP and P256VERIFY. Beryl uses the same static table as
-Azul.
-
-Only the upgrades explicitly mapped by `BasePrecompiles::new_with_spec` are supported. Passing an
-unmapped `BaseUpgrade` panics instead of silently inheriting the previous table.
+Azul. Zenith enables the stateless Falcon-512 (`0x0201`) and leanSPHINCS (`0x0202`) signature
+verification precompiles, as specified in [the PQ specification](../../../docs/pq/SPEC.md#5-verify-precompiles).
+Run `cargo bench --locked -p base-common-precompiles --bench pq_verify` to compare successful
+verification with ECRECOVER, P256VERIFY, and Keccak-256 of the two PQ input sizes.
 
 `precompiles()` returns only the static precompile table. `install()` and `install_with_observer()`
 build the execution map, and for Beryl they add the native dynamic precompiles. The dynamic layer

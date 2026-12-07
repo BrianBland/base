@@ -14,6 +14,7 @@ workspace = true
 
 [dependencies]
 # base
+base-common-pq.workspace = true
 base-common-genesis.workspace = true
 base-common-base-tx.workspace = true
 base-common-l1-fees.workspace = true
@@ -36,9 +37,13 @@ base-common-evm = { workspace = true, features = ["blst", "c-kzg", "portable", "
 base-common-precompiles.workspace = true
 # base — the revm transition hooks + fork schedule, for the transition-parity harness.
 base-common-chains.workspace = true
+# Deterministic signers for the Zenith precompile tests.
+base-common-pq = { workspace = true, features = ["std"] }
 
-# alloy — ForkCondition, to build the revm-side fork schedule in the transition-parity harness.
+# alloy — fork conditions for parity and signing/ABI for the Solidity account test.
+alloy-sol-types.workspace = true
 alloy-hardforks.workspace = true
+alloy-consensus = { workspace = true, features = ["secp256k1"] }
 
 # revm
 revm = { workspace = true, features = ["std"] }

@@ -11,8 +11,8 @@ use revm::{
 
 use crate::{
     ActivationAdminConfig, ActivationRegistry, B20Factory, BasePrecompileSpec, BerylLookup,
-    NonceManager, NoopPrecompileCallObserver, PolicyRegistryPrecompile, PrecompileCallObserver,
-    TxContext, UpgradeGatedStorageFeatures, bls12_381, bn254_pair,
+    NonceManager, NoopPrecompileCallObserver, PolicyRegistryPrecompile, PqVerifyPrecompiles,
+    PrecompileCallObserver, TxContext, UpgradeGatedStorageFeatures, bls12_381, bn254_pair,
 };
 
 /// Static Base precompile table for a [`BasePrecompileSpec`].
@@ -48,6 +48,9 @@ impl<S: BasePrecompileSpec> BasePrecompiles<S> {
                 precompiles.extend([secp256r1::P256VERIFY_OSAKA]);
             } else if upgrade.is_feature_enabled(BaseFeature::Rip7212Precompile) {
                 precompiles.extend([secp256r1::P256VERIFY]);
+            }
+            if upgrade.is_feature_enabled(BaseFeature::PqVerifyPrecompiles) {
+                precompiles.extend(PqVerifyPrecompiles::entries());
             }
             if upgrade.is_feature_enabled(BaseFeature::TightBn254PairingInputLimit) {
                 precompiles.extend([bn254_pair::JOVIAN]);
@@ -271,11 +274,13 @@ impl<S: BasePrecompileSpec> Default for BasePrecompiles<S> {
 mod tests {
     use std::vec;
 
-    use alloy_primitives::{Address, B256};
-    use base_common_genesis::BaseUpgrade;
+    use alloy_primitives::{Address, B256, hex};
+    use base_common_chains::BaseUpgradeExt;
+    use base_common_genesis::{BaseUpgrade, RollupConfig};
+    use base_common_pq::{PqScheme, PqSigner};
     use base_precompile_storage::StorageFeatures;
     use revm::{
-        precompile::{Precompiles, bls12_381_const, bn254, modexp, secp256r1},
+        precompile::{PrecompileHalt, Precompiles, bls12_381_const, bn254, modexp, secp256r1},
         primitives::eip7823,
     };
     use rstest::rstest;
@@ -511,7 +516,8 @@ mod tests {
                 _ => TestPrecompiles::azul(),
             };
             let selected = TestPrecompiles::new_with_spec(upgrade);
-            assert_eq!(selected.precompiles().len(), historical.len());
+            let new_entries = if upgrade == BaseUpgrade::Zenith { 2 } else { 0 };
+            assert_eq!(selected.precompiles().len(), historical.len() + new_entries);
             for address in historical.addresses() {
                 let expected = historical.get(address).unwrap();
                 let actual = selected.precompiles().get(address).unwrap();
@@ -668,5 +674,57 @@ mod tests {
         let precompiles = BasePrecompiles::new_with_spec(spec).install();
 
         assert_eq!(precompiles.get(&NonceManagerStorage::ADDRESS).is_some(), expected);
+    }
+
+    #[test]
+    fn pq_verify_follows_genesis_zenith_activation() {
+        let mut config = RollupConfig::default();
+        config.upgrades.base.everest = Some(0);
+        config.upgrades.base.zenith = Some(42);
+        let before = BaseUpgrade::from_timestamp(config.clone(), 41);
+        let active = BaseUpgrade::from_timestamp(config, 42);
+        assert_eq!(before, BaseUpgrade::Everest);
+        assert_eq!(active, BaseUpgrade::Zenith);
+
+        for (scheme, cost) in [(PqScheme::Falcon512, 3_000), (PqScheme::LeanSphincs, 6_000)] {
+            let address = scheme.authenticator();
+            assert!(!BasePrecompiles::new_with_spec(before).precompiles().contains(&address));
+            let table = BasePrecompiles::new_with_spec(active).precompiles();
+            let verify = table.get(&address).expect("Zenith must install PQ verify");
+            let valid = match scheme {
+                PqScheme::Falcon512 => {
+                    let signer = PqSigner::from_seed(scheme, [42; 32]);
+                    let digest = B256::repeat_byte(0xab);
+                    [digest.as_slice(), signer.public_key(), &signer.sign(&digest)].concat()
+                }
+                PqScheme::LeanSphincs => {
+                    let digest = core::array::from_fn::<_, 32, _>(|i| (7 * i + 3) as u8);
+                    let mut input = digest.to_vec();
+                    for part in
+                        include_str!("../../pq/testdata/lean_sphincs_known_answer.hex").lines()
+                    {
+                        input.extend(hex::decode(part).unwrap());
+                    }
+                    input
+                }
+            };
+            let mut cases = vec![(valid.clone(), B256::with_last_byte(1).to_vec())];
+            for i in [31, 33, 32 + scheme.public_key_len()] {
+                let mut corrupted = valid.clone();
+                corrupted[i] ^= 1;
+                cases.push((corrupted, vec![]));
+            }
+            cases.push((valid[..valid.len() - 1].to_vec(), vec![]));
+            cases.push(([valid.as_slice(), &[0]].concat(), vec![]));
+
+            for (input, expected) in cases {
+                let output = verify.execute(&input, cost, 0).unwrap();
+                assert_eq!(output.halt_reason(), None);
+                assert_eq!(output.gas_used, cost);
+                assert_eq!(output.bytes.as_ref(), expected);
+                let underfunded = verify.execute(&input, cost - 1, 0).unwrap();
+                assert_eq!(underfunded.halt_reason(), Some(&PrecompileHalt::OutOfGas));
+            }
+        }
     }
 }

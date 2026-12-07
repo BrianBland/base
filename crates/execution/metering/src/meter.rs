@@ -227,7 +227,7 @@ const fn precompile_addr(n: u16) -> Address {
     Address::new([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, be[0], be[1]])
 }
 
-/// Standard EVM precompile names and their addresses.
+/// Static EVM precompile names and their addresses.
 ///
 /// Names follow EIP-7910 conventions.
 const PRECOMPILES: &[(&str, Address)] = &[
@@ -249,6 +249,8 @@ const PRECOMPILES: &[(&str, Address)] = &[
     ("BLS12_MAP_FP_TO_G1", precompile_addr(0x10)),
     ("BLS12_MAP_FP2_TO_G2", precompile_addr(0x11)),
     ("P256VERIFY", precompile_addr(0x100)),
+    ("FALCON512VERIFY", precompile_addr(0x201)),
+    ("LEANSPHINCSVERIFY", precompile_addr(0x202)),
 ];
 
 const BERYL_B20_FACTORY_PRECOMPILE: &str = "BERYL_B20_FACTORY";
@@ -2065,6 +2067,14 @@ mod tests {
         let result = MeteredOpcodes::parse(&["CLZ".to_string(), "P256VERIFY".to_string()]).unwrap();
         assert_eq!(result.opcodes.len(), 1, "CLZ should be recognized as an opcode");
         assert!(result.precompiles.values().any(|n| n == "P256VERIFY"));
+    }
+
+    #[test]
+    fn metered_opcodes_parse_recognizes_pq_verify() {
+        let metered =
+            MeteredOpcodes::parse(&["FALCON512VERIFY".into(), "LEANSPHINCSVERIFY".into()]).unwrap();
+        assert_eq!(metered.precompile_name(precompile_addr(0x201)), Some("FALCON512VERIFY"));
+        assert_eq!(metered.precompile_name(precompile_addr(0x202)), Some("LEANSPHINCSVERIFY"));
     }
 
     #[test]

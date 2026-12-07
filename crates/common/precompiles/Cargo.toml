@@ -19,6 +19,7 @@ alloy-sol-types.workspace = true
 alloy-primitives.workspace = true
 
 # base
+base-common-pq.workspace = true
 base-common-chains.workspace = true
 base-common-genesis.workspace = true
 base-common-base-tx.workspace = true
@@ -33,12 +34,17 @@ revm.workspace = true
 rstest.workspace = true
 criterion.workspace = true
 k256 = { workspace = true, features = ["ecdsa"] }
+base-common-pq = { workspace = true, features = ["std"] }
 base-precompile-storage = { workspace = true, features = ["test-utils"] }
 
 [[bench]]
 name = "base_precompiles"
 harness = false
 required-features = ["test-utils"]
+
+[[bench]]
+name = "pq_verify"
+harness = false
 
 [[test]]
 name = "b20_stablecoin_v1_golden"

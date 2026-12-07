@@ -7,6 +7,9 @@ extern crate alloc;
 
 mod macros;
 
+mod pq_verify;
+pub use pq_verify::PqVerifyPrecompiles;
+
 mod provider;
 pub use provider::BasePrecompiles;
 

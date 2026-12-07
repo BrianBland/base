@@ -2,8 +2,10 @@
 
 use alloy_primitives::{Address, address};
 use base_common_genesis::BaseFeature;
+use base_common_pq::PqScheme;
 use evm2::{
     Evm, Precompiles,
+    evm::precompile::PrecompileOutput,
     interpreter::{GasTracker, Message},
     precompiles::{
         P256VERIFY, Precompile, PrecompileHalt, PrecompileId, PrecompileResult, bls12_381, bn254,
@@ -108,6 +110,33 @@ impl BaseEvmTypes {
         bls12_381::pairing::run
     );
 
+    /// Verifies a Falcon-512 signature over a 32-byte digest.
+    pub fn run_falcon512_verify(
+        _evm: &mut Evm<'_, Self>,
+        message: &Message<Self>,
+        gas: &mut GasTracker,
+    ) -> PrecompileResult {
+        Self::run_pq_verify(PqScheme::Falcon512, message, gas)
+    }
+
+    /// Verifies a leanSPHINCS signature over a 32-byte digest.
+    pub fn run_leansphincs_verify(
+        _evm: &mut Evm<'_, Self>,
+        message: &Message<Self>,
+        gas: &mut GasTracker,
+    ) -> PrecompileResult {
+        Self::run_pq_verify(PqScheme::LeanSphincs, message, gas)
+    }
+
+    fn run_pq_verify(
+        scheme: PqScheme,
+        message: &Message<Self>,
+        gas: &mut GasTracker,
+    ) -> PrecompileResult {
+        gas.spend(scheme.verify_precompile_gas())?;
+        Ok(PrecompileOutput::new(scheme.verify_precompile_output(message.input.as_ref())))
+    }
+
     /// Returns the Base precompile set for `spec`.
     ///
     /// Starts from the stock Ethereum set for the mapped EVM2 spec ([`Precompiles::base`]) and
@@ -119,6 +148,7 @@ impl BaseEvmTypes {
     /// - **Granite** caps the bn254 pairing (`0x08`) input; **Jovian** tightens the cap.
     /// - **Isthmus** caps the BLS12-381 G1/G2 MSM and pairing (`0x0c`/`0x0e`/`0x0f`) inputs;
     ///   **Jovian** tightens those caps.
+    /// - **Zenith** enables Falcon-512 (`0x0201`) and leanSPHINCS (`0x0202`) verification.
     ///
     /// The Beryl/Cobalt dynamic precompiles (B20 factory, registries, `TxContext`, `NonceManager`)
     /// remain follow-up work.
@@ -130,6 +160,21 @@ impl BaseEvmTypes {
             && !spec.is_feature_enabled(BaseFeature::RepricedP256Precompile)
         {
             map.insert(P256VERIFY());
+        }
+
+        if spec.is_feature_enabled(BaseFeature::PqVerifyPrecompiles) {
+            let falcon = PqScheme::Falcon512;
+            let sphincs = PqScheme::LeanSphincs;
+            map.insert(Precompile::new(
+                falcon.authenticator(),
+                PrecompileId::custom(falcon.verify_precompile_name()),
+                Self::run_falcon512_verify,
+            ));
+            map.insert(Precompile::new(
+                sphincs.authenticator(),
+                PrecompileId::custom(sphincs.verify_precompile_name()),
+                Self::run_leansphincs_verify,
+            ));
         }
 
         // bn254 pairing input cap: Jovian tightens the Granite cap.
@@ -188,8 +233,14 @@ impl BaseEvmTypes {
 
 #[cfg(test)]
 mod tests {
-    use base_common_genesis::BaseUpgrade;
-    use evm2::{env::BlockEnv, evm::InMemoryDB};
+    use alloy_primitives::{B256, hex};
+    use base_common_chains::BaseUpgradeExt;
+    use base_common_genesis::{BaseUpgrade, RollupConfig};
+    use base_common_pq::{PqScheme, PqSigner};
+    use evm2::{
+        env::BlockEnv,
+        evm::{InMemoryDB, precompile::PrecompileProvider},
+    };
 
     use super::*;
 
@@ -294,6 +345,65 @@ mod tests {
             [BN254_PAIR_ADDRESS, BLS12_G1_MSM_ADDRESS, BLS12_G2_MSM_ADDRESS, BLS12_PAIRING_ADDRESS]
         {
             assert!(map.contains(&address), "expected a precompile at {address}");
+        }
+    }
+
+    #[test]
+    fn pq_verify_follows_genesis_zenith_activation() {
+        let mut config = RollupConfig::default();
+        config.upgrades.base.everest = Some(0);
+        config.upgrades.base.zenith = Some(42);
+        let before = BaseUpgrade::from_timestamp(config.clone(), 41);
+        let active = BaseUpgrade::from_timestamp(config, 42);
+        assert_eq!(before, BaseUpgrade::Everest);
+        assert_eq!(active, BaseUpgrade::Zenith);
+
+        for (scheme, cost) in [(PqScheme::Falcon512, 3_000), (PqScheme::LeanSphincs, 6_000)] {
+            let address = scheme.authenticator();
+            assert!(!BaseEvmTypes::precompiles(before.into()).as_map().contains(&address));
+            let mut table = BaseEvmTypes::precompiles(active.into());
+            assert!(table.as_map().contains(&address), "Zenith must install PQ verify");
+            let mut evm = evm(active);
+            let valid = match scheme {
+                PqScheme::Falcon512 => {
+                    let signer = PqSigner::from_seed(scheme, [42; 32]);
+                    let digest = B256::repeat_byte(0xab);
+                    [digest.as_slice(), signer.public_key(), &signer.sign(&digest)].concat()
+                }
+                PqScheme::LeanSphincs => {
+                    let digest = core::array::from_fn::<_, 32, _>(|i| (7 * i + 3) as u8);
+                    let mut input = digest.to_vec();
+                    for part in
+                        include_str!("../../pq/testdata/lean_sphincs_known_answer.hex").lines()
+                    {
+                        input.extend(hex::decode(part).unwrap());
+                    }
+                    input
+                }
+            };
+            let mut cases = vec![(valid.clone(), B256::with_last_byte(1).to_vec())];
+            for i in [31, 33, 32 + scheme.public_key_len()] {
+                let mut corrupted = valid.clone();
+                corrupted[i] ^= 1;
+                cases.push((corrupted, vec![]));
+            }
+            cases.push((valid[..valid.len() - 1].to_vec(), vec![]));
+            cases.push(([valid.as_slice(), &[0]].concat(), vec![]));
+
+            for (input, expected) in cases {
+                let message = Message::<BaseEvmTypes> {
+                    code_address: address,
+                    input: input.into(),
+                    ..Default::default()
+                };
+                let mut gas = GasTracker::new(cost);
+                let output = table.execute(&mut evm, &message, &mut gas).unwrap().unwrap();
+                assert_eq!(gas.spent(), cost);
+                assert_eq!(output.bytes(), expected);
+                let mut gas = GasTracker::new(cost - 1);
+                let err = table.execute(&mut evm, &message, &mut gas).unwrap().unwrap_err();
+                assert_eq!(err.as_halt(), Some(&PrecompileHalt::OutOfGas));
+            }
         }
     }
 }
