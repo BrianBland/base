@@ -73,7 +73,12 @@ check_l2_roles() {
 
 check_unsafe_block_signer() {
   local l1_rpc=$1 system_config actual expected
-  system_config="$(jq -r '.SystemConfigProxy' "$DEVNET_ROOT/l2/configs/l1-addresses.json")"
+  # No jq dependency: the file is a flat JSON object of name/address pairs.
+  system_config="$(sed -n 's/.*"SystemConfigProxy"[[:space:]]*:[[:space:]]*"\(0x[0-9a-fA-F]*\)".*/\1/p' "$DEVNET_ROOT/l2/configs/l1-addresses.json" | head -n 1)"
+  if [[ -z "$system_config" ]]; then
+    echo "ERROR: SystemConfigProxy not found in $DEVNET_ROOT/l2/configs/l1-addresses.json" >&2
+    return 1
+  fi
   actual="$(call "$l1_rpc" "$system_config" 'unsafeBlockSigner()(address)')"
   case "${L2_PQ_SEQUENCER_SCHEME:-}" in
     falcon512) expected="$SEQUENCER_PQ_FALCON512_ADDR" ;;
