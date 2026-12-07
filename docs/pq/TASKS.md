@@ -27,17 +27,17 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 | C1 | `base-common-pq` crate: leanSPHINCS + Falcon-512 keygen/sign/verify, address derivation, benches vs k1 | builder (Opus 5.5) | complete | Orchestrator re-ran: 10 tests pass, `no_std` check and clippy clean. leanSPHINCS matches the upstream known-answer vector. First bench numbers below are noisy |
 | C2 | Base transaction PQ authenticators (sender and payer), intrinsic gas, txpool, builder, RPC | builder (Opus 5.5) | complete | `70b8bf5eaa`, first-round review fixes in `08d114b03b`. Second-round findings are tracked under C6 |
 | C3 | PQ verify precompiles (leanSPHINCS, Falcon-512), plus the Solidity 2-of-2 account | builder (GPT Sol 6.2) | complete | Committed `f73a6e733a`. Review (Claude Fable): OK with notes, no P0/P1. Gas is still the provisional 3,000 / 6,000 until M1. 2-of-2 `execute` costs 91,080 gas (Falcon) and 338,240 (leanSPHINCS) including calldata, unoptimized bytecode. Notes: evm2 harnesses do not use the Base precompile table; fixture bytecode is not rebuilt in CI |
-| C4 | PQ unsafe block signer: gossip envelope `v5`, sequencer signing, validation, devnet wiring | builder (Opus 5.5) | complete, fixes open | `6919f7b8e1`, first-round fixes `8cbcdd5b45` (all seven confirmed by a second review). The second review found three more: the seed can appear in a startup parse error; a `v5`-only peer is reported as not gossiping; the spec overstates default peer-scoring protection. FIX2-C4 running |
+| C4 | PQ unsafe block signer: gossip envelope `v5`, sequencer signing, validation, devnet wiring | builder (Opus 5.5) | complete | `6919f7b8e1`; review fixes `8cbcdd5b45` and `737dde0bf9` (second round not yet re-reviewed). Verified on the devnet with a Falcon-512 sequencer |
 | C5a | System address quantum-exposure audit | builder (Opus 5.5) | complete | [Report](reports/system-addresses.md). Read-only; nothing built or run. Orchestrator confirmed the cited lines for the owner argument, vault recipients, LOCAL withdrawal network and activation admin. Role mapping inside the forked `op-deployer` and predeploy access control are inferred, since that code is not in this repo |
-| C5b | Opt-in devnet mode with PQ L2 owner (ProxyAdmin owner, four fee-vault recipients) and activation admin, plus a check script | builder (Opus 5.5) | running | |
+| C5b | Opt-in devnet mode with PQ L2 owner (ProxyAdmin owner, four fee-vault recipients) and activation admin, plus a check script | builder (Opus 5.5) | complete | `b5f7abc4e5`. Roles move at runtime right after start, because the deployer assigns them all to one owner that also holds L1 roles. Verified on the devnet: the former owner is rejected and the leanSPHINCS owner can act |
 | C6 | Configurable accounts (Tempo model): config-hash precompile `0x8130…aa03`, multi-owner auth, `updateConfig`; plus the C2 review fixes | builder (Opus 5.5) | complete, fixes open | `08d114b03b`. Builder's tests pass per crate. Independent review (GPT Astra) blocked on 2 P0 and 6 P1. P0: with unequal owner weights a third party can strip a signature and mint a second transaction hash (a flaw in the spec's rule, not only the code); the precompile's owner-weight sum can overflow and panic. P1: simulation ignores configuration state; payer RPC forwards unchecked claims; the pool still verifies before some cheap rejections; pool watchers evict valid follow-ups and can miss a rotation; block import recovers before the shape check; the first-use storage write is unpriced. Fixes are Part 0 of X2 |
 | FIX-C4 | Review fixes for PQ block signing (7 findings) | builder (Opus 5.5) | complete | `8cbcdd5b45` |
-| FIX2-C4 | Second-round fixes for PQ block signing (3 findings) | builder (Opus 5.5) | running | |
-| V1 | Workspace-wide validation on Linux | orchestrator | running for `08d114b03b` | Passed at `6919f7b8e1`. Now running check plus the PQ-related test suites on the devbox. It cannot run on the Mac: the `sqlx_macros` proc-macro library fails to load there in every checkout |
+| FIX2-C4 | Second-round fixes for PQ block signing (3 findings) | builder (Opus 5.5) | complete | `737dde0bf9`. The secp256k1 key flag had the same leak and got the same fix |
+| V1 | Workspace-wide validation on Linux | orchestrator | complete for `08d114b03b` | Workspace check passes; every PQ suite run on the devbox passes, including the in-memory end-to-end tests. `base-common-precompiles` tests need `--all-features` and were not re-run with it |
 | T1A | End-to-end action tests (in-memory sequencer, batcher, L1, verifier) for PQ transactions, payer, precompiles, 2-of-2 contract, PQ-signed unsafe blocks; L1 DA measurements | builder (GPT Sol 6.2) | complete | Committed `4443e7d202`. Builder reports 11 PQ cases pass, fail with Zenith off, and the verifier rejects an injected pre-Zenith batch. Not yet re-run by the orchestrator. [DA report](reports/da-measurements.md) |
 | W1 | PQ playground website: in-browser keys (WebAssembly from the node crates), faucet, PQ transactions, precompiles, 2-of-2, recovery tab | builder (Opus 5.5) | complete, untested in a browser | `5a41ec93e8`, under `etc/tools/pq-playground*`. 16 Rust tests and a `node` smoke test pass. The page has never been opened in a browser and nothing has run against a PQ devnet. In `node`: leanSPHINCS signs in 123 ms and Falcon-512 in 4 ms |
-| T1B | `base-pq` CLI and an end-to-end devnet runner; configurable accounts in the shared crate and the playground | builder (GPT Sol 6.2) | running | |
-| C7 | Load-test workloads for named secp256k1, Falcon-512, leanSPHINCS and 2-of-2 senders | builder (GPT Sol 6.2) | running | |
+| T1B | `base-pq` CLI and an end-to-end devnet runner; configurable accounts in the shared crate and the playground | builder (GPT Sol 6.2) | complete | `11a0db1638`. The runner passed 42 of 42 steps on two devnets |
+| C7 | Load-test workloads for named secp256k1, Falcon-512, leanSPHINCS and 2-of-2 senders | builder (GPT Sol 6.2) | complete | `dd63e6efd2`, per-scheme gas ceilings in `f8308d91c9`. Runs against the devnet |
 
 ## Phase 2: stretch
 
@@ -45,7 +45,8 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 |---|---|---|---|---|
 | X1a | Measure leanVM leanSPHINCS aggregation (prove time, proof size, memory, verify) | builder (GPT Sol 6.2) | complete | [Report](reports/leanvm-aggregation.md). Orchestrator spot-checked the N=500 row against the raw log. All timings taken at load average 13 to 42 on 14 cores, so they are upper-ish bounds, not capacity |
 | X1b | leanVM aggregation scaling on the quiet 16-core devbox | builder (GPT Sol 6.2) writes the script, orchestrator runs it | running | Rounds 1 and 2 done: size sweep, thread scaling, most of concurrent provers. Recursion and verification detail not yet run. Report being written |
-| X1 | Signature segregation and STARK aggregation of leanSPHINCS Base transaction signatures | builder | planned | Design in Stretch findings; needs X1b |
+| X1c | Off-path aggregation service `base-pq-aggregator`: follows a chain, proves each window of leanSPHINCS signatures, reports lag and byte savings | builder (GPT Sol 6.2) | complete, devnet run pending | `9896302028`. Own workspace (leanVM needs a newer Rust). Builder's tests pass |
+| X1 | Signature segregation in consensus (signatures out of the transaction hash, sidecar in gossip, proof in the L1 batch) | none | not started | Design in SPEC section 8.1. Touches transaction encoding, the pool, the engine API, gossip, the batcher and derivation; not attempted in this prototype |
 | X2a | Spike: leanVM proof of BIP-32 derivation (SHA-512 in zkDSL, Schnorr link, zero-knowledge check) | builder (Opus 5.5) | complete | [Report](reports/seed-recovery-spike.md). The circuit works and is cheap; leanVM does not hide the witness. Owner decision needed, see Open decisions |
 | X2b | Choose a witness-hiding, hash-based prover for seed ownership and prove the BIP-32 statement end to end | builder (Opus 5.5) | complete on the Mac, devbox run in progress | [Report](reports/seed-recovery-zk.md). RISC Zero 3.1.0 succinct receipt: hiding is implemented and documented as a target but **unproven**, with an open upstream advisory. None of SP1, OpenVM 2, ZisK, Airbender, Pico or Stwo documents hiding before an elliptic-curve wrap. Seed-to-address proof: 938 k cycles, 223 KB, verifies in 13 ms; proving took about 3 minutes on the loaded Mac. Mnemonic proof: 63.7 M cycles, estimated 2.5 to 3 hours on the Mac, not run. The prover does not build for the browser |
 | X2 | secp256k1 account recovery transaction verified by the node (authenticator `0x…aa04`, one-time, retires the secp256k1 key) | builder (Opus 5.5) | running | Starts with the C6 review fixes |
@@ -54,9 +55,9 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 
 | ID | Task | Owner | Status | Notes |
 |---|---|---|---|---|
-| E1 | Full devnet run exercising every feature | orchestrator | running | Podman (local) and the devbox are both reachable now. First run: unmodified `zenith` single-sequencer devnet, release images, building on the devbox |
+| E1 | Full devnet run exercising every feature | orchestrator | running | Done: [secp256k1 sequencer](reports/devnet-e2e-k1-sequencer.md) and [Falcon-512 sequencer with PQ system addresses](reports/devnet-e2e-falcon-sequencer.md), 42 of 42 steps each. To do: leanSPHINCS sequencer, account recovery, playground in a browser |
 | M1 | Per-operation measurements and suggested gas prices | orchestrator | running | First devbox numbers below |
-| M2 | Scaling impact vs classical (block building, 200ms viability, p2p, storage) | builder | planned | |
+| M2 | Scaling impact vs classical (block building, 200ms viability, p2p, storage) | orchestrator | running | Load matrix on the devnet. First finding below: the batcher's DA throttle starves PQ transactions |
 | M3 | L1 impact: DA pre/post aggregation, batch timing | builder | planned | |
 | D1 | Recommendations and "other areas to modify" report | orchestrator | planned | |
 
@@ -192,6 +193,34 @@ median of 5, load average 2.3 to 12 from the live mainnet node. Full tables, fit
   (memory bandwidth is a guess) and do not show how throughput scales across machines.
 - **One prover on this machine sustains about 800 signatures per second**, and a block's worth of up to 128
   leanSPHINCS signatures is proven in 200 ms, one block time after the block exists.
+
+## Load on the devnet: first finding (M2)
+
+Falcon-512 sequencer devnet, release build, 200 ms blocks, 30 s runs from the devbox itself. Another
+session's benchmark was running on the same machine, so absolute latencies are indicative.
+
+| Workload | Offered | Confirmed | Block latency p50 / p99 | Note |
+|---|---|---|---|---|
+| Named secp256k1 | 1,000 TPS | 100% of 30,002 | 129 ms / 202 ms | clean |
+| Falcon-512 | 1,000 TPS | 70% of 9,880; 132 TPS achieved | 4.8 s / 30 s | DA throttle engaged within seconds |
+| Named secp256k1, afterwards | 3,000 TPS | 113 TPS achieved | 35 s / 82 s | still throttled |
+| leanSPHINCS, 2-of-2, Falcon-512 again | n/a | did not start | n/a | calibration transaction never included |
+
+**The batcher's data-availability throttle starves PQ transactions.** The batcher tells the block builder to
+cap block and transaction data size once the data it has not yet posted to L1 exceeds 3.2 MB, tightening to
+a floor at 12.8 MB. Falcon-512 at 1,000 TPS produces 1.6 MB of incompressible data per second, so the cap
+engaged in about two seconds and reached a per-transaction limit of about 1.1 KB, below the size of **any**
+PQ transaction (Falcon-512 1,662 bytes, leanSPHINCS 7,872). From then on no PQ transaction could be
+included, while 112-byte secp256k1 transactions still could. The devnet posts one blob per L1 block, so
+the backlog would have taken tens of minutes to drain.
+
+Even with no backlog the same mechanism's defaults cap a block at 130,000 bytes of data and a transaction
+at 20,000: at most about 81 Falcon-512 or 16 leanSPHINCS transactions per 200 ms block, and an
+account-recovery transaction (about 225 KB) could never be included.
+
+This is a real scaling limit, not a devnet quirk: L1 data, not signature verification, is the first thing
+PQ transactions exhaust. The load matrix is being repeated with the throttle disabled to measure the
+sequencer's own limits.
 
 ## L1 data per transaction (T1A)
 
