@@ -1,6 +1,7 @@
 use std::{fmt::Debug, sync::Arc};
 
-use alloy_genesis::ChainConfig;
+use alloy_genesis::{ChainConfig, Genesis};
+use alloy_primitives::{Address, U256};
 use alloy_signer_local::PrivateKeySigner;
 use base_common_consensus::{BaseBlock, BaseTxEnvelope};
 use base_common_genesis::RollupConfig;
@@ -8,6 +9,7 @@ use base_consensus_derive::{
     DataAvailabilityProvider, EthereumDataSource, PipelineBuilder, StatefulAttributesBuilder,
 };
 use base_consensus_node::GossipTransport;
+use base_execution_chainspec::BaseChainSpec;
 use base_protocol::{BlockInfo, L1BlockInfoTx, L2BlockInfo};
 
 use crate::{
@@ -44,6 +46,7 @@ pub struct ActionTestHarness {
     pub l1: L1Miner,
     /// The rollup configuration shared by all actors.
     pub rollup_config: RollupConfig,
+    funded_accounts: Vec<(Address, U256)>,
 }
 
 impl ActionTestHarness {
@@ -53,9 +56,29 @@ impl ActionTestHarness {
     /// the pipeline's `l2_safe_head.hash` matches the `parent_hash` encoded in batches.
     /// Without this, `check_batch` drops every first batch with `ParentHashMismatch`
     /// because `build_and_commit` substitutes `B256::ZERO` with the real genesis hash.
-    pub fn new(l1_config: L1MinerConfig, mut rollup_config: RollupConfig) -> Self {
-        rollup_config.genesis.l2.hash = ActionEngineClient::compute_l2_genesis_hash(&rollup_config);
-        Self { l1: L1Miner::new(l1_config), rollup_config }
+    pub fn new(l1_config: L1MinerConfig, rollup_config: RollupConfig) -> Self {
+        Self::with_funded_accounts(l1_config, rollup_config, [])
+    }
+
+    /// Fund custom L2 accounts identically in the sequencer and verifier genesis.
+    pub fn with_funded_accounts(
+        l1_config: L1MinerConfig,
+        mut rollup_config: RollupConfig,
+        accounts: impl IntoIterator<Item = (Address, U256)>,
+    ) -> Self {
+        let funded_accounts: Vec<_> = accounts.into_iter().collect();
+        let genesis = Self::funded_genesis(&rollup_config, &funded_accounts);
+        rollup_config.genesis.l2.hash =
+            BaseChainSpec::from_genesis(genesis).genesis_header().hash_slow();
+        Self { l1: L1Miner::new(l1_config), rollup_config, funded_accounts }
+    }
+
+    fn funded_genesis(rollup_config: &RollupConfig, accounts: &[(Address, U256)]) -> Genesis {
+        let mut genesis = ActionEngineClient::build_genesis_for_rollup(rollup_config);
+        for &(address, balance) in accounts {
+            genesis.alloc.entry(address).or_default().balance = balance;
+        }
+        genesis
     }
 
     /// Mine `n` L1 blocks and return the latest block number after mining.
@@ -199,11 +222,12 @@ impl ActionTestHarness {
         // Share the sequencer's block-hash registry so that state-root comparisons in
         // `execute_from_attrs` work: when the sequencer pre-builds a block its state root
         // is registered, and the derivation node asserts the re-derived root matches.
-        let engine = ActionEngineClient::new(
+        let engine = ActionEngineClient::with_genesis(
             Arc::clone(&rollup_config),
             safe_head,
             sequencer.block_hash_registry(),
             l1_chain,
+            Self::funded_genesis(&self.rollup_config, &self.funded_accounts),
         );
 
         TestRollupNode::new(pipeline, engine, p2p, safe_head, rollup_config, l2_provider)
@@ -271,11 +295,12 @@ impl ActionTestHarness {
 
         let l2_provider = ActionL2ChainProvider::from_genesis(&self.rollup_config);
 
-        let engine_client = Arc::new(ActionEngineClient::new(
+        let engine_client = Arc::new(ActionEngineClient::with_genesis(
             Arc::clone(&rollup_config),
             genesis_head,
             crate::SharedBlockHashRegistry::new(),
             l1_chain.clone(),
+            Self::funded_genesis(&self.rollup_config, &self.funded_accounts),
         ));
 
         L2Sequencer::new(
@@ -306,7 +331,12 @@ impl ActionTestHarness {
         let l2_provider = ActionL2ChainProvider::from_genesis(&self.rollup_config);
 
         let engine_client = Arc::new(
-            BuilderBackedEngineClient::new(Arc::clone(&rollup_config), genesis_head).await?,
+            BuilderBackedEngineClient::with_genesis(
+                Arc::clone(&rollup_config),
+                genesis_head,
+                Self::funded_genesis(&self.rollup_config, &self.funded_accounts),
+            )
+            .await?,
         );
 
         Ok(L2Sequencer::new(

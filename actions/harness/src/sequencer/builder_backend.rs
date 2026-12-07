@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use alloy_consensus::transaction::SignerRecoverable;
 use alloy_eips::{eip2718::Encodable2718, eip7685::Requests};
+use alloy_genesis::Genesis;
 use alloy_primitives::B256;
 use alloy_provider::{Identity, ProviderBuilder};
 use alloy_rpc_types_engine::PayloadId;
@@ -74,6 +75,15 @@ impl BuilderBackedEngineClient {
         genesis_head: L2BlockInfo,
     ) -> eyre::Result<Self> {
         let genesis = ActionEngineClient::build_genesis_for_rollup(&rollup_config);
+        Self::with_genesis(rollup_config, genesis_head, genesis).await
+    }
+
+    /// Launch the builder with the same custom genesis allocations as the verifier.
+    pub async fn with_genesis(
+        rollup_config: Arc<RollupConfig>,
+        genesis_head: L2BlockInfo,
+        genesis: Genesis,
+    ) -> eyre::Result<Self> {
         let chain_spec = Arc::new(BaseChainSpec::from_genesis(genesis));
         let node_config = node_config_with_chain_spec(chain_spec);
         let instance = LocalInstanceBuilder::new(BuilderConfig::for_tests())

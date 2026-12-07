@@ -4,6 +4,7 @@ use alloy_eips::BlockNumHash;
 use alloy_primitives::{B256, Bytes};
 use alloy_rlp::Decodable;
 use alloy_rpc_types_engine::ForkchoiceState;
+use alloy_transport::TransportError;
 use base_batcher_core::DerivationStatus;
 use base_common_consensus::{BaseBlock, BaseTxEnvelope, TxDeposit};
 use base_common_genesis::RollupConfig;
@@ -55,6 +56,9 @@ pub enum VerifierError {
     /// The pipeline returned a critical error.
     #[error("pipeline error: {0}")]
     Pipeline(Box<PipelineErrorKind>),
+    /// The engine could not execute attributes prepared by derivation.
+    #[error("derived payload execution failed: {0}")]
+    Execution(#[source] TransportError),
     /// A pipeline signal failed.
     #[error("signal error: {0}")]
     Signal(Box<PipelineErrorKind>),
@@ -379,12 +383,7 @@ impl<P: Pipeline + SignalReceiver + Debug + Send> TestRollupNode<P> {
             // Replace the engine with a fresh instance when resetting all the way
             // to genesis: the stateful EVM must restart from genesis to correctly
             // re-execute the new fork's blocks.
-            self.engine = ActionEngineClient::new(
-                Arc::clone(&self.rollup_config),
-                l2_safe_head,
-                self.engine.block_hash_registry(),
-                self.engine.l1_chain(),
-            );
+            self.engine = self.engine.restart_from_genesis(l2_safe_head);
         }
     }
 
@@ -444,7 +443,9 @@ impl<P: Pipeline + SignalReceiver + Debug + Send> TestRollupNode<P> {
                 let Some(attrs) = self.pipeline.next() else {
                     return NodeStepResult::AdvancedOrigin;
                 };
-                self.execute_and_advance(attrs).await;
+                self.execute_and_advance(attrs)
+                    .await
+                    .expect("TestRollupNode: execute_from_attrs failed");
                 NodeStepResult::DerivationProgress
             }
             StepResult::AdvancedOrigin => NodeStepResult::AdvancedOrigin,
@@ -479,14 +480,15 @@ impl<P: Pipeline + SignalReceiver + Debug + Send> TestRollupNode<P> {
     /// (`Eof`, `NotEnoughData`) are returned as-is so the caller can decide how
     /// to handle them.
     ///
-    /// Returns [`VerifierError::Pipeline`] on any non-transient pipeline error.
+    /// Returns [`VerifierError::Pipeline`] on any non-transient pipeline error or
+    /// [`VerifierError::Execution`] if the engine rejects the derived attributes.
     pub async fn act_l2_pipeline_step(&mut self) -> Result<StepResult, VerifierError> {
         self.drain_gossip();
         let result = self.pipeline.step(self.safe_head).await;
         if matches!(result, StepResult::PreparedAttributes)
             && let Some(attrs) = self.pipeline.next()
         {
-            self.execute_and_advance(attrs).await;
+            self.execute_and_advance(attrs).await?;
         }
         match result {
             StepResult::PreparedAttributes | StepResult::AdvancedOrigin => Ok(result),
@@ -512,7 +514,8 @@ impl<P: Pipeline + SignalReceiver + Debug + Send> TestRollupNode<P> {
     /// the pipeline reached EOF or `max_steps` before the predicate fired.
     ///
     /// Returns [`VerifierError::Pipeline`] on any non-transient pipeline error,
-    /// or when `NotEnoughData` fires more than 1 000 consecutive times.
+    /// or when `NotEnoughData` fires more than 1 000 consecutive times, and
+    /// [`VerifierError::Execution`] if the engine rejects the derived attributes.
     pub async fn act_l2_pipeline_until(
         &mut self,
         condition: impl Fn(&StepResult) -> bool,
@@ -530,7 +533,7 @@ impl<P: Pipeline + SignalReceiver + Debug + Send> TestRollupNode<P> {
             if matches!(result, StepResult::PreparedAttributes)
                 && let Some(attrs) = self.pipeline.next()
             {
-                self.execute_and_advance(attrs).await;
+                self.execute_and_advance(attrs).await?;
             }
             if condition(&result) {
                 return Ok((steps, true));
@@ -640,20 +643,14 @@ impl<P: Pipeline + SignalReceiver + Debug + Send> TestRollupNode<P> {
     /// the call returns.
     ///
     /// [`derived_block`]: TestRollupNode::derived_block
-    async fn execute_and_advance(&mut self, attrs: AttributesWithParent) {
+    async fn execute_and_advance(
+        &mut self,
+        attrs: AttributesWithParent,
+    ) -> Result<(), VerifierError> {
         let block_number = attrs.block_number();
         let parent_hash = self.safe_head.block_info.hash;
         let timestamp = attrs.attributes.payload_attributes.timestamp;
         let raw_txs: Vec<Bytes> = attrs.attributes.transactions.as_deref().unwrap_or(&[]).to_vec();
-
-        // Record per-block metadata before submitting to the engine.
-        let tx_count = raw_txs.len();
-        let user_tx_count = raw_txs.iter().filter(|tx| !tx.starts_with(&[0x7E])).count();
-        self.derived_tx_counts.push((block_number, tx_count));
-        self.derived_user_tx_counts.push((block_number, user_tx_count));
-        if let Some(l1_info) = self.l1_info_from_attrs(&attrs) {
-            self.derived_l1_info_txs.push((block_number, l1_info));
-        }
 
         // Execute via the engine, passing the full attributes to preserve
         // Holocene/Jovian-specific parameters (eip_1559_params, min_base_fee)
@@ -661,7 +658,16 @@ impl<P: Pipeline + SignalReceiver + Debug + Send> TestRollupNode<P> {
         let block_hash = self
             .engine
             .execute_from_attrs(parent_hash, block_number, attrs.attributes.clone())
-            .expect("TestRollupNode: execute_from_attrs failed");
+            .map_err(VerifierError::Execution)?;
+
+        // Record per-block metadata only for blocks accepted by the engine.
+        let tx_count = raw_txs.len();
+        let user_tx_count = raw_txs.iter().filter(|tx| !tx.starts_with(&[0x7E])).count();
+        self.derived_tx_counts.push((block_number, tx_count));
+        self.derived_user_tx_counts.push((block_number, user_tx_count));
+        if let Some(l1_info) = self.l1_info_from_attrs(&attrs) {
+            self.derived_l1_info_txs.push((block_number, l1_info));
+        }
 
         // Advance the safe head using the block hash returned by the engine.
         let derived_from = attrs.derived_from;
@@ -727,6 +733,7 @@ impl<P: Pipeline + SignalReceiver + Debug + Send> TestRollupNode<P> {
                     .expect("TestRollupNode: fork_choice_updated_v3 failed");
             }
         }
+        Ok(())
     }
 
     /// Decode the L1 epoch from the first L1 info deposit in a raw transaction list.

@@ -9,8 +9,9 @@ use alloy_primitives::{Address, B256, Signature, U256};
 use alloy_signer::SignerSync;
 use alloy_signer_local::PrivateKeySigner;
 use async_trait::async_trait;
+use base_common_genesis::{BaseFeature, RollupConfig};
 use base_common_rpc_types_engine::{
-    BaseExecutionPayloadEnvelope, NetworkPayloadEnvelope, PayloadHash,
+    BaseExecutionPayloadEnvelope, BlockSignature, NetworkPayloadEnvelope, PayloadHash,
 };
 use base_consensus_gossip::P2pRpcRequest;
 use base_consensus_node::GossipTransport;
@@ -89,6 +90,7 @@ pub struct TestGossipTransport {
     ///
     /// [`set_chain_id`]: TestGossipTransport::set_chain_id
     chain_id: Option<u64>,
+    pq_rollup_config: Option<RollupConfig>,
     /// Signing key used by [`GossipTransport::publish`] to sign outbound
     /// envelopes. Required when signature validation is active; set via
     /// [`set_signing_key`].
@@ -104,7 +106,14 @@ impl TestGossipTransport {
         let (tx, rx) = mpsc::unbounded_channel();
         (
             SupervisedP2P { tx: tx.clone() },
-            Self { tx, rx, expected_signer: None, chain_id: None, signing_key: None },
+            Self {
+                tx,
+                rx,
+                expected_signer: None,
+                chain_id: None,
+                pq_rollup_config: None,
+                signing_key: None,
+            },
         )
     }
 
@@ -114,6 +123,11 @@ impl TestGossipTransport {
     /// signature validation to activate.
     pub const fn set_chain_id(&mut self, chain_id: u64) {
         self.chain_id = Some(chain_id);
+    }
+
+    /// Enable validation of post-quantum signatures at the configured Zenith timestamp.
+    pub fn enable_pq_signing(&mut self, config: &RollupConfig) {
+        self.pq_rollup_config = Some(config.clone());
     }
 
     /// Set the signing key used by [`GossipTransport::publish`].
@@ -137,10 +151,20 @@ impl TestGossipTransport {
             return true;
         };
         let msg = envelope.payload_hash.signature_message(chain_id);
-        envelope
-            .signature
-            .as_secp256k1()
-            .is_some_and(|sig| sig.recover_address_from_prehash(&msg).is_ok_and(|s| s == signer))
+        match &envelope.signature {
+            BlockSignature::Secp256k1(signature) => {
+                signature.recover_address_from_prehash(&msg).is_ok_and(|address| address == signer)
+            }
+            BlockSignature::Pq { scheme, public_key, signature } => {
+                self.pq_rollup_config.as_ref().is_some_and(|config| {
+                    config.is_feature_active_cascading(
+                        BaseFeature::PqBlockSigning,
+                        envelope.payload.timestamp(),
+                    )
+                }) && scheme.address(public_key) == signer
+                    && scheme.verify(public_key, &msg, signature)
+            }
+        }
     }
 
     /// Try to receive the next unsafe block without blocking.

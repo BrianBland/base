@@ -274,11 +274,19 @@ impl ActionEngineClient {
         block_registry: SharedBlockHashRegistry,
         l1_chain: SharedL1Chain,
     ) -> Self {
-        // Build a genesis whose chain ID and upgrade schedule matches the rollup config.
-        // build_test_genesis() provides the genesis accounts and sets all forks through
-        // Jovian at timestamp 0; we override per-fork times and the chain ID here.
-        let chain_spec =
-            Arc::new(BaseChainSpec::from_genesis(Self::build_genesis_for_rollup(&rollup_config)));
+        let genesis = Self::build_genesis_for_rollup(&rollup_config);
+        Self::with_genesis(rollup_config, canonical_head, block_registry, l1_chain, genesis)
+    }
+
+    /// Create an engine from a shared harness genesis, including test-specific allocations.
+    pub fn with_genesis(
+        rollup_config: Arc<RollupConfig>,
+        canonical_head: L2BlockInfo,
+        block_registry: SharedBlockHashRegistry,
+        l1_chain: SharedL1Chain,
+        genesis: Genesis,
+    ) -> Self {
+        let chain_spec = Arc::new(BaseChainSpec::from_genesis(genesis));
         let provider_factory =
             create_test_provider_factory_with_node_types::<BaseNode>(Arc::clone(&chain_spec));
         init_genesis(&provider_factory).expect("failed to initialize genesis in action engine");
@@ -302,6 +310,18 @@ impl ActionEngineClient {
         Self { inner, rollup_config, block_registry, l1_chain }
     }
 
+    /// Start a fresh engine at genesis, preserving the initialized chain spec and allocations.
+    pub fn restart_from_genesis(&self, canonical_head: L2BlockInfo) -> Self {
+        let genesis = self.inner.lock().expect("engine client lock").chain_spec.genesis.clone();
+        Self::with_genesis(
+            Arc::clone(&self.rollup_config),
+            canonical_head,
+            self.block_registry.clone(),
+            self.l1_chain.clone(),
+            genesis,
+        )
+    }
+
     /// Return a clone of the shared block-hash registry.
     pub fn block_hash_registry(&self) -> SharedBlockHashRegistry {
         self.block_registry.clone()
@@ -310,6 +330,18 @@ impl ActionEngineClient {
     /// Return a clone of the shared L1 chain.
     pub fn l1_chain(&self) -> SharedL1Chain {
         self.l1_chain.clone()
+    }
+
+    /// Read an account balance from the latest committed state.
+    pub fn balance(&self, address: Address) -> U256 {
+        let inner = self.inner.lock().expect("engine client lock");
+        inner
+            .blockchain_provider
+            .latest()
+            .expect("latest state provider")
+            .basic_account(&address)
+            .expect("account state")
+            .map_or(U256::ZERO, |account| account.balance)
     }
 
     /// Read a storage value from the latest committed state.

@@ -8,12 +8,14 @@ use alloy_primitives::{Address, B256, U256};
 use alloy_signer_local::PrivateKeySigner;
 use base_common_consensus::{BaseBlock, BaseReceipt, BaseTxEnvelope};
 use base_common_genesis::RollupConfig;
+use base_common_rpc_types_engine::{BaseExecutionPayloadEnvelope, NetworkPayloadEnvelope};
 use base_consensus_derive::StatefulAttributesBuilder;
 use base_consensus_node::{
     Conductor, L1OriginSelector, NodeActor, PayloadBuilder, RecoveryModeGuard, SequencerActor,
     SequencerActorError, SequencerAdminQuery, SequencerEngineClient,
 };
 use base_consensus_rpc::SequencerAdminAPIError;
+use base_consensus_sources::{BlockSignerError, BlockSignerHandler};
 use base_protocol::{BlockInfo, L2BlockInfo};
 use tokio::{
     sync::{mpsc, oneshot},
@@ -149,6 +151,35 @@ impl<E: SequencerEngineBackend> L2Sequencer<E> {
             self.unsafe_block_signer.as_ref(),
             self.rollup_config.l2_chain_id.id(),
         ));
+    }
+
+    /// Sign an unsafe block with a production block signer and send it to the in-memory follower.
+    pub async fn broadcast_signed_unsafe_block(
+        &self,
+        block: &BaseBlock,
+        signer: &BlockSignerHandler,
+        address: Address,
+    ) -> Result<(), BlockSignerError> {
+        let Some(p2p) = &self.supervised_p2p else { return Ok(()) };
+        let unsigned = ExecutionPayloadConverter::network_envelope(
+            block,
+            None,
+            self.rollup_config.l2_chain_id.id(),
+        );
+        let payload = BaseExecutionPayloadEnvelope {
+            execution_payload: unsigned.payload,
+            parent_beacon_block_root: unsigned.parent_beacon_block_root,
+        };
+        let payload_hash = payload.payload_hash();
+        let signature =
+            signer.sign_block(payload_hash, self.rollup_config.l2_chain_id.id(), address).await?;
+        p2p.send(NetworkPayloadEnvelope {
+            payload: payload.execution_payload,
+            parent_beacon_block_root: payload.parent_beacon_block_root,
+            payload_hash,
+            signature,
+        });
+        Ok(())
     }
 
     /// Build the next L2 block containing no user transactions.
