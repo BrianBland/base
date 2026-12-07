@@ -1,0 +1,219 @@
+# Post-quantum Base prototype: findings and recommendations
+
+This is the summary of a one-day prototype. The design is in [SPEC.md](SPEC.md), the numbers in
+[MEASUREMENTS.md](MEASUREMENTS.md), and the task history, including every review finding, in
+[TASKS.md](TASKS.md). Nothing here has been audited. Section 6 lists what is unfinished or unverified.
+
+## 1. What exists
+
+| Area | State | Evidence |
+|---|---|---|
+| Falcon-512 and leanSPHINCS as Base transaction (type `0x79`) signature schemes, for named senders and named payers | Works on a devnet | End-to-end runner, 42 of 42 steps on two devnets; in-memory sequencer, batcher, L1 and verifier tests |
+| Verify precompiles at `0x…0201` and `0x…0202` | Works on a devnet | Same runs; independent review passed with notes |
+| Sequencer signing unsafe blocks with a PQ key (gossip envelope `v5`) | Works on a devnet with either scheme | Followers import every block; load tests under both |
+| Privileged L2 addresses held by PQ keys | Works on a devnet as an opt-in mode | Former secp256k1 owner rejected, leanSPHINCS owner accepted |
+| 2-of-2 accounts, secp256k1 plus PQ: native (configuration hash onchain) and as a Solidity contract | Both work on a devnet | Same runs. **The native one has open review findings (section 6)** |
+| Aggregating leanSPHINCS signatures into a STARK | Measured, and run as a service against real devnet blocks. **Not part of consensus** | Scaling report; `base-pq-aggregator` |
+| Recovering a secp256k1 account with a proof of seed ownership | Prover and verifier work standalone. **The transaction is still being built** | Prover report |
+| Playground website | Works in headless Chrome against the devnet, except the recovery proof | Driven through every tab |
+| Load-test workloads, CLI, devnet modes | Work | Used for everything above |
+
+## 2. Recommendations
+
+### Sequencer p2p signing key: Falcon-512
+
+| | Falcon-512 | leanSPHINCS |
+|---|---|---|
+| Signing one block | 0.13 ms | 127 ms, 64% of a 200 ms slot on one thread |
+| Extra bytes per gossiped block | about 1.5 KB | about 7.7 KB |
+| When followers see a block | unchanged from secp256k1 | about 130 ms later |
+| Under CPU contention on the sequencer | follower delay p99 0.56 s | follower delay p50 1.1 s, p99 7.0 s |
+
+Both keep the chain at 200 ms blocks when the sequencer has the CPU to itself. leanSPHINCS has no slack:
+once signing takes longer than the block interval the backlog only grows. Its advantage is that it rests on
+hash security alone, where Falcon-512 rests on lattice assumptions and needs careful floating-point
+signing. That trade favours leanSPHINCS only where signing is rare. If leanSPHINCS were ever required here,
+signing would first have to move off the network event loop.
+
+### User accounts: offer both, default to Falcon-512
+
+Falcon-512 costs 18 times the L1 data of a secp256k1 transfer and about twice the gas; leanSPHINCS costs 89
+times the data and about six times the gas, and takes 127 ms to sign. leanSPHINCS is the conservative choice
+for keys that sign rarely, and is the only one of the two that can be aggregated today.
+
+### Privileged addresses: leanSPHINCS, then 2-of-2
+
+Owners and admins sign rarely, so size and signing time do not matter and hash-only security is worth
+having. Move them to 2-of-2 configurable accounts once that code has cleared review.
+
+### 2-of-2 accounts: native, not a contract
+
+The native account cost 60,128 gas for a Falcon-512 2-of-2 transfer against 116,199 for the Solidity
+contract, and 162,472 against 410,122 for leanSPHINCS. Keep the contract as the reference for what the
+precompiles cost to use from Solidity.
+
+### Gas
+
+| Operation | Suggested | Now in code |
+|---|---|---|
+| Falcon-512 verification (precompile and transaction auth) | 3,000 | 3,000 |
+| leanSPHINCS verification | 17,000 | 6,000 |
+| Each byte of a PQ auth blob | 16 | 16 |
+| First use of a configurable account (new storage slot) | 20,000 | not charged |
+| Recovery proof verification | 1,800,000 | not merged |
+
+Verification is priced by time against `ECRECOVER`. Data is the larger cost for both schemes: the per-byte
+charge is 83% of Falcon-512's authentication gas and 87% of leanSPHINCS's.
+
+### Aggregation: off the block path, leanSPHINCS only, and not yet
+
+- Keep signatures in unsafe blocks. Followers verify them natively in about 0.13 ms each, and nothing
+  waits for a prover. Use a proof only where bytes are expensive: the L1 batch and stored history.
+- It pays for leanSPHINCS above about 38 signatures per proof. At 1,000 per proof a transaction costs about
+  420 bytes of L1 data instead of 7,876.
+- One 16-core machine proved up to about 970 signatures per second, and a block's worth of up to 128
+  signatures in 200 ms. Memory, about 11 MB per signature, limits batch size before time does.
+- It cannot be switched on without a consensus change: the transaction hash covers the signature today.
+  That change (signatures as a sidecar, as blobs are) was designed but not attempted.
+- Falcon-512 cannot be aggregated with leanVM. Registering Falcon public keys onchain once would cut its
+  L1 data by about half and needs no prover.
+
+### Recovery prover: RISC Zero for the prototype, a purpose-built circuit for production
+
+The proof must hide the seed. Of the provers surveyed, RISC Zero's STARK receipt is the only zkVM where
+hiding is both implemented and documented, but the property is unproven and its own advisory saying so is
+open. OpenVM 2, SP1, ZisK, Airbender, Pico and Stwo document no hiding before an elliptic-curve wrap.
+The statement is small and fixed, which suits a hand-written circuit on a hiding hash-based scheme; the
+estimate for that is 2 to 4 engineer-months plus audit. The node's verifier is keyed by proof system and
+program, so the prover can be replaced.
+
+The witness must be the wallet seed, not a derived key: wallets export account-level extended public keys,
+and a quantum attacker turns those into valid witnesses for any statement that starts lower.
+
+## 3. Scaling against classical cryptography
+
+**200 ms blocks remain viable for the sequencer.** With a Falcon-512 sequencer the devnet held 200 ms
+blocks at 2,000 Falcon-512 transfers per second with every transaction confirmed; building a block took
+15 ms. At equal rates Falcon-512 blocks built faster than secp256k1 blocks.
+
+| Resource | Against secp256k1 | Observation |
+|---|---|---|
+| Signature verification CPU | Falcon-512 lower, leanSPHINCS about 6 times higher | 7.6 µs, 131 µs, against 23 µs |
+| Block building | no worse | 8.5 ms (Falcon-512) against 11.5 ms (secp256k1) at 1,000 TPS |
+| Block and gossip size | 10 to 70 times larger | 458 KB mean, 801 KB max per 200 ms block at 2,000 Falcon-512 TPS |
+| L1 data | 18 times (Falcon-512), 89 times (leanSPHINCS) | the first limit reached |
+| History storage | 14 GB per day (Falcon-512) or 68 GB (leanSPHINCS) per 100 TPS | against 1 GB |
+| Client signing | leanSPHINCS 127 ms | the load generator, not the chain, capped leanSPHINCS at about 95 TPS |
+
+**New bottlenecks, in the order they bite:**
+
+1. **L1 data.** At 14 blobs per L1 block, data alone caps Falcon-512 at about 95 transactions per second
+   and leanSPHINCS at about 19, against about 1,700 for secp256k1.
+2. **The batcher's data throttle.** It caps the size of a transaction the builder may include as its
+   backlog grows, down to a floor below the size of any PQ transaction. In the test, PQ transactions stopped
+   being included within seconds while secp256k1 transactions still flowed.
+3. **Proving throughput**, if aggregation is used: about 600 to 970 leanSPHINCS signatures per second per
+   16-core machine. How it scales across machines was not measured.
+4. **leanSPHINCS block signing**, if that key were chosen for the sequencer.
+
+**What should be asynchronous.** Block production does not need to change. Aggregation proving has to sit
+beside the batcher, off the block path, with raw signatures as the fallback so liveness never depends on a
+prover. Sequencer signing runs on the network event loop today and should not.
+
+## 4. Impact on L1
+
+Data, before and after aggregation, per transaction posted:
+
+| | Bytes | Per blob |
+|---|---|---|
+| secp256k1 (EIP-1559) | 89 | 1,467 |
+| Falcon-512 | 1,600 | 81 |
+| leanSPHINCS | 7,876 | 16.5 |
+| leanSPHINCS, signatures replaced by one proof per 1,000 (computed) | 419 | 310 |
+| Falcon-512, keys registered once (computed) | 766 | 170 |
+
+Timing:
+
+- PQ data does not compress, so batches fill by raw size. The devnet's batcher fell behind immediately
+  under PQ load: it posts one blob per L1 block, and 2,000 Falcon-512 transfers per second produce about
+  295 blobs' worth every 12 seconds (1,000 per second: about 148).
+- With aggregation the batch for a span cannot be posted until its proof exists. Proving 512 signatures took
+  0.67 s and 4,096 took 4.9 s, small against a 12-second L1 slot. If the prover falls behind, the batcher
+  must post raw signatures instead.
+- Derivation would verify one proof per batch in about 8 to 9 ms instead of each signature.
+
+Not examined, as out of scope: KZG, bridge and security council operations, and the elliptic-curve parts of
+the ZK and TEE proofs.
+
+## 5. Other areas that need to change
+
+Found while building and running this, beyond the features themselves.
+
+**Data path**
+
+- **Batcher data throttle.** Its per-transaction limit must never fall below the largest valid PQ
+  transaction, or throttling should account for PQ data separately. As configured it starves PQ
+  transactions under backlog, and whenever it is active it excludes anything over 20,000 bytes, which
+  includes a recovery transaction (about 225 KB). By its documented defaults it also caps a block at
+  130,000 bytes of data even when idle, which is about 81 Falcon-512 or 16 leanSPHINCS transfers per 200 ms
+  block; that cap was raised for the unthrottled load tests and was not observed separately.
+- **Transaction pool size limit.** The default maximum transaction size is below a recovery transaction.
+  Being addressed with the recovery work.
+- **No pruning of signatures.** History grows by the full signature size.
+
+**Sequencer and p2p**
+
+- **Activation gap.** A PQ sequencer cannot publish before PQ block signing activates, so followers advance
+  only through L1 until then (about a minute on the devnet). A real rollout needs the secp256k1 key to keep
+  signing until activation.
+- **Signing on the event loop.** Block signing is synchronous on the network actor.
+- **Remote signer and high availability.** The remote signer is secp256k1 only, and only the
+  single-sequencer devnet was run; the conductor path is untested with a PQ key.
+- **Peer scoring is off by default**, so a peer replaying the sequencer's public key with a bad signature
+  costs a verification and pays no penalty.
+- **Node identity and transport** (libp2p, discv5 and devp2p keys, Noise and RLPx key exchange) are
+  classical and were not touched.
+
+**Accounts and transactions**
+
+- **secp256k1 remains valid everywhere.** Legacy, EIP-1559 and EIP-7702 transactions, the bare
+  Base-transaction paths, and the validity-predicate sidecar accept only secp256k1. There is no chain-wide
+  switch to retire it, which Buterin's recovery proposal also calls for.
+- **Gas-limit billing** charges the declared limit, and PQ authentication gas is large, so wallets must
+  estimate tightly or overpay several times over.
+- **Wallet support.** No hardware wallet path; Falcon-512 signing needs side-channel care; deriving PQ keys
+  from a seed is not standardized (this prototype uses its own derivation).
+
+**Proofs and deployment**
+
+- **Proof programs.** The PQ libraries are now dependencies of code the ZK and TEE proof clients compile;
+  they were not built for those targets. Blocks containing recovery transactions cannot be proven. The
+  proof program takes the devnet's activation admin from a built-in constant.
+- **Second EVM implementation (`evm2`)** has the stateless verify precompiles but not Base transaction
+  execution or the configurable-account precompile.
+- **Deployer.** It assigns every privileged L2 role to one owner that also holds L1 roles, so PQ owners
+  cannot be set at genesis; the devnet mode hands them over right after start.
+- **leanVM** needs a newer Rust than this repository pins, serializes proofs within a process, and its
+  proofs are not zero knowledge.
+- **RISC Zero**: unproven zero knowledge, its proving network is retired, and the program identifiers used
+  here come from a non-reproducible build.
+
+## 6. Unfinished and unverified
+
+- **Configurable accounts have open review findings.** The most serious is in the specification itself:
+  with unequal owner weights a third party can remove a signature and produce a second valid transaction
+  hash. Another lets a malformed call panic the precompile in overflow-checked builds. Six lesser findings
+  cover simulation, the payer RPC, pool ordering and unpriced first-use storage. Fixes are in progress and
+  will need re-review.
+- **The second round of block-signing fixes has not been re-reviewed.**
+- **Account recovery is not merged.** The prover's zero-knowledge claim rests on the builder's reading of
+  RISC Zero's source and documentation; it was not checked independently.
+- **Gas constants in the code are still provisional** for leanSPHINCS.
+- **Signature aggregation is not in consensus**, and recursive merging of proofs was not measured.
+- **The aggregation service's live-following mode has not been run.**
+- **Load tests ran with the load generator, another benchmark and a mainnet node on the same machine.**
+  Latencies are indicative. The devnet's L1 posts one blob per block, far less than mainnet.
+- **No cryptographic review** of `fn-dsa`, `lean_sphincs`, leanVM or RISC Zero was done; Falcon-512 signing
+  here derives its randomness deterministically from the key and message.
+- **Not run:** a multi-sequencer devnet, the local Podman devnet, the browser playground by a person, and
+  workspace-wide tests (only the suites that touch this work).

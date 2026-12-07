@@ -35,7 +35,7 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 | FIX2-C4 | Second-round fixes for PQ block signing (3 findings) | builder (Opus 5.5) | complete | `737dde0bf9`. The secp256k1 key flag had the same leak and got the same fix |
 | V1 | Workspace-wide validation on Linux | orchestrator | complete for `08d114b03b` | Workspace check passes; every PQ suite run on the devbox passes, including the in-memory end-to-end tests. `base-common-precompiles` tests need `--all-features` and were not re-run with it |
 | T1A | End-to-end action tests (in-memory sequencer, batcher, L1, verifier) for PQ transactions, payer, precompiles, 2-of-2 contract, PQ-signed unsafe blocks; L1 DA measurements | builder (GPT Sol 6.2) | complete | Committed `4443e7d202`. Builder reports 11 PQ cases pass, fail with Zenith off, and the verifier rejects an injected pre-Zenith batch. Not yet re-run by the orchestrator. [DA report](reports/da-measurements.md) |
-| W1 | PQ playground website: in-browser keys (WebAssembly from the node crates), faucet, PQ transactions, precompiles, 2-of-2, recovery tab | builder (Opus 5.5) | complete, untested in a browser | `5a41ec93e8`, under `etc/tools/pq-playground*`. 16 Rust tests and a `node` smoke test pass. The page has never been opened in a browser and nothing has run against a PQ devnet. In `node`: leanSPHINCS signs in 123 ms and Falcon-512 in 4 ms |
+| W1 | PQ playground website: in-browser keys (WebAssembly from the node crates), faucet, PQ transactions, precompiles, 2-of-2, recovery tab | builder (Opus 5.5) | complete | `5a41ec93e8`, under `etc/tools/pq-playground*`. Driven through every tab in headless Chrome against the devnet: keys, faucet, PQ send, precompiles, Solidity and native 2-of-2 all worked; the recovery tab stops at "prover not configured". In the browser leanSPHINCS signs in 127 ms |
 | T1B | `base-pq` CLI and an end-to-end devnet runner; configurable accounts in the shared crate and the playground | builder (GPT Sol 6.2) | complete | `11a0db1638`. The runner passed 42 of 42 steps on two devnets |
 | C7 | Load-test workloads for named secp256k1, Falcon-512, leanSPHINCS and 2-of-2 senders | builder (GPT Sol 6.2) | complete | `dd63e6efd2`, per-scheme gas ceilings in `f8308d91c9`. Runs against the devnet |
 
@@ -55,11 +55,11 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 
 | ID | Task | Owner | Status | Notes |
 |---|---|---|---|---|
-| E1 | Full devnet run exercising every feature | orchestrator | running | Done: [secp256k1 sequencer](reports/devnet-e2e-k1-sequencer.md) and [Falcon-512 sequencer with PQ system addresses](reports/devnet-e2e-falcon-sequencer.md), 42 of 42 steps each. To do: leanSPHINCS sequencer, account recovery, playground in a browser |
-| M1 | Per-operation measurements and suggested gas prices | orchestrator | running | First devbox numbers below |
-| M2 | Scaling impact vs classical (block building, 200ms viability, p2p, storage) | orchestrator | running | Load matrix on the devnet. First finding below: the batcher's DA throttle starves PQ transactions |
-| M3 | L1 impact: DA pre/post aggregation, batch timing | builder | planned | |
-| D1 | Recommendations and "other areas to modify" report | orchestrator | planned | |
+| E1 | Full devnet run exercising every feature | orchestrator | complete except account recovery | [secp256k1 sequencer](reports/devnet-e2e-k1-sequencer.md) and [Falcon-512 sequencer with PQ system addresses](reports/devnet-e2e-falcon-sequencer.md), 42 of 42 steps each; leanSPHINCS sequencer under load; playground in a browser. Account recovery waits on X2 |
+| M1 | Per-operation measurements and suggested gas prices | orchestrator | complete, constants not yet changed | [MEASUREMENTS.md](MEASUREMENTS.md). Suggested: Falcon-512 verification 3,000, leanSPHINCS 17,000. The code still has 3,000 and 6,000 |
+| M2 | Scaling impact vs classical (block building, 200ms viability, p2p, storage) | orchestrator | complete | Load matrix with and without the batcher's data throttle, under Falcon-512 and leanSPHINCS sequencers. [MEASUREMENTS.md](MEASUREMENTS.md) sections 5, 6 and 9 |
+| M3 | L1 impact: DA pre/post aggregation, batch timing | orchestrator | complete | [MEASUREMENTS.md](MEASUREMENTS.md) section 4, [REPORT.md](REPORT.md) section 4. Post-aggregation figures are computed, not run |
+| D1 | Recommendations and "other areas to modify" report | orchestrator | first version written | [REPORT.md](REPORT.md). To update when account recovery and the review fixes land |
 
 ## Decisions
 
@@ -214,9 +214,10 @@ PQ transaction (Falcon-512 1,662 bytes, leanSPHINCS 7,872). From then on no PQ t
 included, while 112-byte secp256k1 transactions still could. The devnet posts one blob per L1 block, so
 the backlog would have taken tens of minutes to drain.
 
-Even with no backlog the same mechanism's defaults cap a block at 130,000 bytes of data and a transaction
-at 20,000: at most about 81 Falcon-512 or 16 leanSPHINCS transactions per 200 ms block, and an
-account-recovery transaction (about 225 KB) could never be included.
+By its documented defaults the same mechanism caps a block at 130,000 bytes of data even with no backlog
+(at most about 81 Falcon-512 or 16 leanSPHINCS transactions per 200 ms block; not observed separately), and
+once any throttling is active it caps a transaction at 20,000 bytes, so an account-recovery transaction
+(about 225 KB) could not be included.
 
 This is a real scaling limit, not a devnet quirk: L1 data, not signature verification, is the first thing
 PQ transactions exhaust. The load matrix is being repeated with the throttle disabled to measure the
