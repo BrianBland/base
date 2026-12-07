@@ -26,6 +26,9 @@ base-common-consensus = { workspace = true, default-features = false, features =
 # revm
 revm.workspace = true
 
+# Optional: links risc0-zkvm, so it stays out of no_std builds and proof clients.
+base-common-pq-recovery = { workspace = true, optional = true }
+
 # misc
 thiserror.workspace = true
 
@@ -33,8 +36,11 @@ thiserror.workspace = true
 k256 = { workspace = true, features = ["ecdsa"] }
 base-common-pq = { workspace = true, features = ["std"] }
 base-precompile-storage = { workspace = true, features = ["test-utils"] }
+base-common-pq-recovery = { workspace = true, features = ["test-utils"] }
 
 [features]
+# Verify seed-ownership recovery proofs. Node binaries enable it; without it a recovery is unsupported.
+pq-recovery = [ "dep:base-common-pq-recovery" ]
 test-utils = [
 	"base-common-precompiles/test-utils",
 	"base-precompile-storage/test-utils",

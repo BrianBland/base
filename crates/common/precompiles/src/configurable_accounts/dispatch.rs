@@ -129,6 +129,25 @@ mod tests {
         assert_eq!(output, IConfigurableAccounts::InvalidConfig {}.abi_encode());
     }
 
+    /// An owner array longer than the limit reverts with `InvalidConfig`, even
+    /// with weights whose sum would overflow 16 bits.
+    #[test]
+    fn derive_account_rejects_too_many_owners_without_panicking() {
+        let mut storage = HashMapStorageProvider::new(1);
+        let many = (1..=258u16)
+            .map(|i| (Address::left_padding_from(&i.to_be_bytes()), u8::MAX))
+            .collect::<Vec<_>>();
+        let calldata = IConfigurableAccounts::deriveAccountCall {
+            salt: genesis().salt,
+            threshold: 1,
+            owners: owners(&many),
+        }
+        .abi_encode();
+        let (reverted, output) = call(&mut storage, &calldata);
+        assert!(reverted);
+        assert_eq!(output, IConfigurableAccounts::InvalidConfig {}.abi_encode());
+    }
+
     /// `updateConfig` stores the hash of the next version, emits
     /// `ConfigUpdated`, and is refused to any other caller or for a stale
     /// configuration.

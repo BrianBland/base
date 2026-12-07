@@ -86,6 +86,12 @@ impl TxBaseConstants {
     pub const CONFIGURABLE_ACCOUNT_AUTHENTICATOR: Address =
         address!("0x813000000000000000000000000000000000aa03");
 
+    /// The seed-ownership recovery authenticator selector. A named sender
+    /// authenticates with `RECOVERY_AUTHENTICATOR || rlp([hash_id, new_config,
+    /// proof])`; see [`TxBaseRecoveryAuth`](super::TxBaseRecoveryAuth).
+    pub const RECOVERY_AUTHENTICATOR: Address =
+        address!("0x813000000000000000000000000000000000aa04");
+
     /// In-memory `payer` value for open payer mode, encoded on the wire as the
     /// single byte `0x00`. The payer is recovered from a raw 65-byte
     /// `payer_auth` over the payer signature hash. A 20-byte zero address is

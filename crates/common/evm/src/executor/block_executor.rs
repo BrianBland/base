@@ -1157,11 +1157,12 @@ mod tests {
     /// A block with a 2-of-2 (secp256k1 + Falcon-512) transfer and a 2-of-2
     /// (secp256k1 + leanSPHINCS) transfer executes: each moves its value, is
     /// charged its `gas_limit`, whose authentication term is the spec's 38,408
-    /// and 140,752 gas, and records its configuration hash on first use.
+    /// and 140,752 gas plus the 20,000-gas creation of the configuration hash a
+    /// version-0 configuration may store, and records that hash on first use.
     #[test]
     fn block_with_configurable_account_transfers_executes() {
         let value = 1_000_000u64;
-        let accounts = [(PqScheme::Falcon512, 38_408), (PqScheme::LeanSphincs, 140_752)].map(
+        let accounts = [(PqScheme::Falcon512, 58_408), (PqScheme::LeanSphincs, 160_752)].map(
             |(scheme, auth_cost)| {
                 let k1 = Owner::K1(SigningKey::from_slice(&[0x81; 32]).unwrap());
                 let pq = Owner::Pq(PqSigner::from_seed(scheme, [0x82; 32]));
@@ -1307,6 +1308,85 @@ mod tests {
         executor.execute_transaction(&fresh).expect("the new owner authorizes under version 1");
         drop(executor);
         assert_eq!(stored_config_hash(&mut db, account), rotated.hash());
+    }
+
+    /// Runs `tx` (signed or with dummy signatures) from `account` on the
+    /// simulation path against `db` under `Zenith`.
+    fn simulate_in(
+        db: &mut revm::database::State<InMemoryDB>,
+        tx: &Recovered<BaseTxEnvelope>,
+        account: Address,
+    ) -> Result<bool, String> {
+        let mut evm = Context::base()
+            .with_db(db)
+            .with_block(BlockEnv {
+                number: U256::from(1u64),
+                timestamp: U256::from(1_000u64),
+                gas_limit: 30_000_000,
+                basefee: CONFIG_BASE_FEE,
+                ..Default::default()
+            })
+            .modify_cfg_chained(|cfg| {
+                cfg.spec = BaseSpecId::new(BaseUpgrade::Zenith);
+                cfg.chain_id = CONFIG_CHAIN_ID;
+            })
+            .build_with_inspector(NoOpInspector {});
+        let mut sim: crate::BaseTransaction<revm::context::TxEnv> = tx.to_tx_env();
+        sim.base.caller = account;
+        sim.base_tx.as_mut().unwrap().mode = crate::TxBaseExecutionMode::Simulate;
+        evm.ctx_mut().tx = sim;
+        crate::TxBaseExecutor::simulate(&mut evm)
+            .map(|result| result.is_success())
+            .map_err(|err| err.to_string())
+    }
+
+    /// Simulation checks the configuration claim against state and applies a
+    /// first use: a transaction under a configuration the account no longer
+    /// has is rejected, and an account's first transaction that calls
+    /// `updateConfig` succeeds as it does when included.
+    #[test]
+    fn simulation_follows_the_stored_configuration() {
+        let k1 = Owner::K1(SigningKey::from_slice(&[0x8d; 32]).unwrap());
+        let pq = Owner::Pq(PqSigner::from_seed(PqScheme::Falcon512, [0x8e; 32]));
+        let config = account_config(&[&k1, &pq], 2, 0);
+        let account = config.account();
+        let unsigned = |calls, call_gas| {
+            let signed = config_tx(account, &config, &[&k1, &pq], 0, calls, call_gas);
+            let mut base = signed.as_base_tx().unwrap().clone();
+            base = TxBaseSigned::new(
+                base.tx().clone(),
+                config_auth(&config, &[&k1, &pq], None),
+                Bytes::new(),
+            );
+            Recovered::new_unchecked(BaseTxEnvelope::Base(base), account)
+        };
+
+        let mut rotated = config_db(&[account]);
+        let stub = Bytecode::new_legacy(bytes!("ef"));
+        rotated.insert_account_with_storage(
+            ConfigurableAccountsStorage::ADDRESS,
+            AccountInfo { code_hash: stub.hash_slow(), code: Some(stub), ..Default::default() },
+            HashMap::from_iter([(
+                ConfigurableAccountsStorage::config_hash_slot(account),
+                U256::from_be_bytes(B256::repeat_byte(0xdd).0),
+            )]),
+        );
+        let err = simulate_in(&mut rotated, &unsigned(transfer(1), 0), account).unwrap_err();
+        assert!(err.contains("stored configuration hash"), "got {err}");
+
+        let update = Call {
+            to: ConfigurableAccountsStorage::ADDRESS,
+            value: U256::ZERO,
+            data: IConfigurableAccounts::updateConfigCall {
+                currentConfig: config.encoded().into(),
+                threshold: 1,
+                owners: vec![IConfigurableAccounts::Owner { owner: k1.address(), weight: 1 }],
+            }
+            .abi_encode()
+            .into(),
+        };
+        let mut fresh = config_db(&[account]);
+        assert_eq!(simulate_in(&mut fresh, &unsigned(vec![update], 200_000), account), Ok(true));
     }
 
     /// Before `PqTransactionAuth` block execution rejects the
@@ -1493,5 +1573,319 @@ mod tests {
                 last_transfer_fits: false,
             }
         );
+    }
+
+    /// Seed-ownership recovery against the real proof of [`RecoveryFixture`].
+    mod recovery {
+        use alloy_consensus::{TxEip1559, TxEip2930, TxEip7702};
+        use alloy_eips::eip7702::Authorization;
+        use base_common_consensus::TxBaseRecoveryAuth;
+        use base_common_pq_recovery::test_utils::RecoveryFixture;
+
+        use super::*;
+
+        fn account_key() -> SigningKey {
+            SigningKey::from_slice(RecoveryFixture::ACCOUNT_KEY.as_slice()).unwrap()
+        }
+
+        fn new_owners() -> (Owner, Owner) {
+            (
+                Owner::K1(
+                    SigningKey::from_slice(&[RecoveryFixture::K1_OWNER_KEY_BYTE; 32]).unwrap(),
+                ),
+                Owner::Pq(PqSigner::from_seed(
+                    PqScheme::Falcon512,
+                    [RecoveryFixture::FALCON_OWNER_SEED_BYTE; 32],
+                )),
+            )
+        }
+
+        /// The fixture's 2-of-2 secp256k1 + Falcon-512 configuration.
+        fn new_config() -> TxBaseAccountConfig {
+            let (k1, falcon) = new_owners();
+            TxBaseAccountConfig {
+                salt: RecoveryFixture::SALT,
+                ..account_config(&[&k1, &falcon], 2, 0)
+            }
+        }
+
+        /// A recovery of the fixture account at protocol nonce `nonce` with
+        /// `calls`, and a gas limit of its intrinsic gas plus `call_gas`.
+        fn recovery_tx(nonce: u64, calls: Vec<Call>, call_gas: u64) -> Recovered<BaseTxEnvelope> {
+            let auth = Bytes::from(TxBaseRecoveryAuth::encode(
+                RecoveryFixture::HASH_ID,
+                &new_config(),
+                RecoveryFixture::PROOF,
+            ));
+            let mut tx = TxBase {
+                chain_id: CONFIG_CHAIN_ID,
+                sender: Some(RecoveryFixture::ACCOUNT),
+                nonce_sequence: nonce,
+                max_priority_fee_per_gas: CONFIG_PRIORITY_FEE,
+                max_fee_per_gas: CONFIG_MAX_FEE,
+                calls: vec![calls],
+                ..Default::default()
+            };
+            let unsigned = TxBaseSigned::new(tx.clone(), auth.clone(), Bytes::new());
+            let intrinsic = IntrinsicGas::compute(&unsigned, RecoveryFixture::ACCOUNT);
+            tx.gas_limit = intrinsic.sender_floor().max(intrinsic.sender_intrinsic()) + call_gas;
+            let signed = TxBaseSigned::new(tx, auth, Bytes::new());
+            Recovered::new_unchecked(BaseTxEnvelope::Base(signed), RecoveryFixture::ACCOUNT)
+        }
+
+        fn execute(
+            db: &mut revm::database::State<InMemoryDB>,
+            txs: &[Recovered<BaseTxEnvelope>],
+        ) -> Vec<Result<bool, String>> {
+            let receipt_builder = AlloyReceiptBuilder::default();
+            let chain_upgrades = ChainUpgrades::mainnet();
+            let mut executor =
+                build_upgrade_executor(db, &receipt_builder, &chain_upgrades, BaseUpgrade::Zenith);
+            txs.iter()
+                .map(|tx| match executor.execute_transaction(tx) {
+                    Ok(_) => Ok(executor.receipts().last().unwrap().status()),
+                    Err(err) => Err(err.to_string()),
+                })
+                .collect()
+        }
+
+        /// The recovery's authentication gas is `RECOVERY_VERIFY_GAS + 2,100 +
+        /// 20,000 + 16 * len(auth blob)`, and its whole intrinsic gas fits the
+        /// per-transaction cap.
+        #[test]
+        fn recovery_gas_follows_the_spec_formula() {
+            let tx = recovery_tx(0, transfer(1), 0);
+            let signed = tx.as_base_tx().unwrap();
+            let len = signed.sender_auth().len() as u64;
+            let intrinsic = IntrinsicGas::compute(signed, RecoveryFixture::ACCOUNT);
+            assert_eq!(intrinsic.sender_auth, 1_800_000 + 2_100 + 20_000 + 16 * len);
+            assert!(intrinsic.sender_intrinsic() < 1 << 24, "{}", intrinsic.sender_intrinsic());
+        }
+
+        /// A block with a recovery followed by a transfer authorized by the new
+        /// owners executes: the recovery stores `config_hash(new_config)`, and
+        /// the 2-of-2 owners then authorize the account, whose address their
+        /// configuration does not derive. A second recovery (a replay of the
+        /// public proof) is invalid.
+        #[test]
+        fn block_with_recovery_then_new_owner_transfer_executes() {
+            let account = RecoveryFixture::ACCOUNT;
+            let config = new_config();
+            assert_eq!(config.hash(), RecoveryFixture::NEW_OWNER);
+            let (k1, falcon) = new_owners();
+            let transfer_tx = config_tx(account, &config, &[&k1, &falcon], 1, transfer(7), 0);
+
+            let mut db = config_db(&[account]);
+            let results = execute(
+                &mut db,
+                &[recovery_tx(0, transfer(5), 0), transfer_tx, recovery_tx(2, vec![], 0)],
+            );
+            assert_eq!(results[0], Ok(true), "recovery");
+            assert_eq!(results[1], Ok(true), "new owners' transfer");
+            assert!(
+                results[2].as_ref().unwrap_err().contains("already has a configuration"),
+                "{results:?}"
+            );
+            assert_eq!(stored_config_hash(&mut db, account), RecoveryFixture::NEW_OWNER);
+            assert_eq!(db.basic(CONFIG_RECIPIENT).unwrap().unwrap().balance, U256::from(1 + 5 + 7));
+        }
+
+        /// The recovery's write persists when its calls revert.
+        #[test]
+        fn recovery_survives_reverting_calls() {
+            let call = vec![Call { to: REVERTER, value: U256::ZERO, data: Bytes::new() }];
+            let mut db = config_db(&[RecoveryFixture::ACCOUNT]);
+            assert_eq!(execute(&mut db, &[recovery_tx(0, call, 50_000)]), [Ok(false)]);
+            assert_eq!(
+                stored_config_hash(&mut db, RecoveryFixture::ACCOUNT),
+                RecoveryFixture::NEW_OWNER
+            );
+        }
+
+        /// One transaction of each type whose sender (or payer, or EIP-7702
+        /// authority) is authorized by the fixture account's secp256k1 key.
+        fn secp256k1_signed_txs() -> Vec<(&'static str, Recovered<BaseTxEnvelope>)> {
+            let key = account_key();
+            let account = RecoveryFixture::ACCOUNT;
+            let sign = |hash: B256| {
+                let (signature, recid) = key.sign_prehash_recoverable(hash.as_slice()).unwrap();
+                Signature::from_signature_and_parity(signature, recid.is_y_odd())
+            };
+            let raw = |hash: B256| {
+                let signature = sign(hash);
+                Bytes::from(signature.as_bytes().to_vec())
+            };
+            let to = TxKind::Call(CONFIG_RECIPIENT);
+            let gas_price = CONFIG_MAX_FEE;
+            let legacy = TxLegacy {
+                chain_id: Some(CONFIG_CHAIN_ID),
+                gas_price,
+                gas_limit: 50_000,
+                to,
+                value: U256::from(1),
+                ..Default::default()
+            };
+            let eip2930 = TxEip2930 {
+                chain_id: CONFIG_CHAIN_ID,
+                gas_price,
+                gas_limit: 50_000,
+                to,
+                value: U256::from(1),
+                ..Default::default()
+            };
+            let eip1559 = TxEip1559 {
+                chain_id: CONFIG_CHAIN_ID,
+                max_fee_per_gas: CONFIG_MAX_FEE,
+                max_priority_fee_per_gas: CONFIG_PRIORITY_FEE,
+                gas_limit: 50_000,
+                to,
+                value: U256::from(1),
+                ..Default::default()
+            };
+            let mut txs = vec![
+                (
+                    "legacy",
+                    Recovered::new_unchecked(
+                        BaseTxEnvelope::Legacy(
+                            legacy.clone().into_signed(sign(legacy.signature_hash())),
+                        ),
+                        account,
+                    ),
+                ),
+                (
+                    "eip-2930",
+                    Recovered::new_unchecked(
+                        BaseTxEnvelope::Eip2930(
+                            eip2930.clone().into_signed(sign(eip2930.signature_hash())),
+                        ),
+                        account,
+                    ),
+                ),
+                (
+                    "eip-1559",
+                    Recovered::new_unchecked(
+                        BaseTxEnvelope::Eip1559(
+                            eip1559.clone().into_signed(sign(eip1559.signature_hash())),
+                        ),
+                        account,
+                    ),
+                ),
+            ];
+
+            // An EIP-7702 transaction from another sender carrying an
+            // authorization signed by the account.
+            let relayer = SigningKey::from_slice(&[0x9a; 32]).unwrap();
+            let relayer_address = Owner::K1(relayer.clone()).address();
+            let authorization = Authorization {
+                chain_id: U256::from(CONFIG_CHAIN_ID),
+                address: REVERTER,
+                nonce: 0,
+            };
+            let auth_signature = sign(authorization.signature_hash());
+            let eip7702 = TxEip7702 {
+                chain_id: CONFIG_CHAIN_ID,
+                max_fee_per_gas: CONFIG_MAX_FEE,
+                max_priority_fee_per_gas: CONFIG_PRIORITY_FEE,
+                gas_limit: 100_000,
+                to: CONFIG_RECIPIENT,
+                authorization_list: vec![authorization.into_signed(auth_signature)],
+                ..Default::default()
+            };
+            let (signature, recid) =
+                relayer.sign_prehash_recoverable(eip7702.signature_hash().as_slice()).unwrap();
+            let relayer_signature =
+                Signature::from_signature_and_parity(signature, recid.is_y_odd());
+            txs.push((
+                "eip-7702 authority",
+                Recovered::new_unchecked(
+                    BaseTxEnvelope::Eip7702(eip7702.into_signed(relayer_signature)),
+                    relayer_address,
+                ),
+            ));
+
+            let base = |sender: Option<Address>, payer: Option<Address>| TxBase {
+                chain_id: CONFIG_CHAIN_ID,
+                sender,
+                payer,
+                max_priority_fee_per_gas: CONFIG_PRIORITY_FEE,
+                max_fee_per_gas: CONFIG_MAX_FEE,
+                gas_limit: 100_000,
+                calls: vec![transfer(1)],
+                ..Default::default()
+            };
+            let k1_auth = |hash: B256| {
+                Bytes::from([TxBaseConstants::K1_AUTHENTICATOR.as_slice(), &raw(hash)].concat())
+            };
+            let bare = base(None, None);
+            let bare_auth = raw(bare.sender_signature_hash());
+            txs.push((
+                "base bare sender",
+                Recovered::new_unchecked(
+                    BaseTxEnvelope::Base(TxBaseSigned::new(bare, bare_auth, Bytes::new())),
+                    account,
+                ),
+            ));
+            let named = base(Some(account), None);
+            let named_auth = k1_auth(named.sender_signature_hash());
+            txs.push((
+                "base named sender",
+                Recovered::new_unchecked(
+                    BaseTxEnvelope::Base(TxBaseSigned::new(named, named_auth, Bytes::new())),
+                    account,
+                ),
+            ));
+
+            let sponsored = |payer: Address, payer_auth: &dyn Fn(B256) -> Bytes| {
+                let tx = base(None, Some(payer));
+                let (signature, recid) = relayer
+                    .sign_prehash_recoverable(tx.sender_signature_hash().as_slice())
+                    .unwrap();
+                let sender_auth = Bytes::from(
+                    [signature.to_bytes().as_slice(), &[recid.to_byte() + 27]].concat(),
+                );
+                let payer_auth = payer_auth(tx.payer_signature_hash(relayer_address));
+                Recovered::new_unchecked(
+                    BaseTxEnvelope::Base(TxBaseSigned::new(tx, sender_auth, payer_auth)),
+                    relayer_address,
+                )
+            };
+            txs.push(("base named payer", sponsored(account, &k1_auth)));
+            txs.push(("base open payer", sponsored(TxBaseConstants::OPEN_PAYER, &raw)));
+            txs
+        }
+
+        /// Before recovery each secp256k1-signed transaction is valid; once the
+        /// account has a stored configuration hash, each is invalid.
+        #[test]
+        fn a_recovered_accounts_secp256k1_key_authorizes_nothing() {
+            let relayer = Owner::K1(SigningKey::from_slice(&[0x9a; 32]).unwrap()).address();
+            for (case, tx) in secp256k1_signed_txs() {
+                let mut db = config_db(&[RecoveryFixture::ACCOUNT, relayer]);
+                assert!(
+                    execute(&mut db, core::slice::from_ref(&tx))[0].is_ok(),
+                    "{case} before recovery"
+                );
+
+                let mut db = config_db(&[RecoveryFixture::ACCOUNT, relayer]);
+                // As a recovery leaves it: the precompile's code stub and the
+                // stored hash.
+                let stub = Bytecode::new_legacy(bytes!("ef"));
+                db.insert_account_with_storage(
+                    ConfigurableAccountsStorage::ADDRESS,
+                    AccountInfo {
+                        code_hash: stub.hash_slow(),
+                        code: Some(stub),
+                        ..Default::default()
+                    },
+                    HashMap::from_iter([(
+                        ConfigurableAccountsStorage::config_hash_slot(RecoveryFixture::ACCOUNT),
+                        U256::from_be_bytes(RecoveryFixture::NEW_OWNER.0),
+                    )]),
+                );
+                let result = execute(&mut db, core::slice::from_ref(&tx))[0].clone();
+                let err = result.expect_err(case);
+                assert!(err.contains("secp256k1 key is retired"), "{case}: {err}");
+            }
+        }
     }
 }

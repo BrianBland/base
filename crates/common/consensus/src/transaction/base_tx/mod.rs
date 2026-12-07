@@ -36,5 +36,8 @@ pub use config_auth::{
     TxBaseAccountConfig, TxBaseAccountOwner, TxBaseConfigAuth, TxBaseOwnerSignature,
 };
 
+mod recovery_auth;
+pub use recovery_auth::TxBaseRecoveryAuth;
+
 mod structure;
 pub use structure::{TxBaseStructuralError, TxBaseStructure};

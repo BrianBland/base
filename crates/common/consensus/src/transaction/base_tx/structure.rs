@@ -3,7 +3,7 @@
 //! Shared by pool admission and RPC simulation, so a request the pool would
 //! reject as malformed is not priced or simulated either.
 
-use super::{TxBaseConfigAuth, TxBaseConstants, TxBasePqAuth, TxBaseSigned};
+use super::{TxBaseConfigAuth, TxBaseConstants, TxBasePqAuth, TxBaseRecoveryAuth, TxBaseSigned};
 
 /// Why a Base transaction fails the stateless structural rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -44,13 +44,14 @@ impl TxBaseStructure {
     }
 
     /// Checks `sender_auth` is a raw 65-byte signature when the sender is
-    /// recovered, and a well-formed named auth blob when it is named.
+    /// recovered, and a well-formed named auth blob or a well-formed
+    /// [`TxBaseRecoveryAuth`] (valid for a sender only) when it is named.
     pub fn validate_sender_auth(signed: &TxBaseSigned) -> Result<(), TxBaseStructuralError> {
         let auth = signed.sender_auth();
         let well_formed = if signed.explicit_sender().is_none() {
             auth.len() == Self::K1_SIGNATURE_LEN
         } else {
-            Self::is_named_auth(auth)
+            Self::is_named_auth(auth) || TxBaseRecoveryAuth::parse(auth).is_some()
         };
         if well_formed { Ok(()) } else { Err(TxBaseStructuralError::MalformedSenderAuth) }
     }
@@ -205,6 +206,28 @@ mod tests {
         let garbage = auth(TxBaseConstants::CONFIGURABLE_ACCOUNT_AUTHENTICATOR, 100);
         assert_eq!(
             TxBaseStructure::validate(&named_sender(garbage)),
+            Err(TxBaseStructuralError::MalformedSenderAuth)
+        );
+    }
+
+    /// A recovery blob is well formed for a named sender only: never for a
+    /// payer or a bare sender.
+    #[test]
+    fn recovery_auth_is_named_sender_only() {
+        let config = crate::TxBaseAccountConfig {
+            salt: alloy_primitives::B256::ZERO,
+            version: 0,
+            threshold: 1,
+            owners: alloc::vec![crate::TxBaseAccountOwner { owner: ACCOUNT, weight: 1 }],
+        };
+        let blob = Bytes::from(TxBaseRecoveryAuth::encode(1, &config, &[1, 2, 3]));
+        assert_eq!(TxBaseStructure::validate(&named_sender(blob.clone())), Ok(()));
+        assert_eq!(
+            TxBaseStructure::validate(&payer(ACCOUNT, blob.clone())),
+            Err(TxBaseStructuralError::MalformedPayerAuth)
+        );
+        assert_eq!(
+            TxBaseStructure::validate(&TxBaseSigned::new(TxBase::default(), blob, Bytes::new())),
             Err(TxBaseStructuralError::MalformedSenderAuth)
         );
     }

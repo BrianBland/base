@@ -20,6 +20,7 @@ variants. `Zenith` already implies `Everest` (Base transactions). Run a devnet w
 | `PqTransactionAuth` | PQ and configurable-account authenticators in Base transactions (sections 3, 4, 6) |
 | `PqVerifyPrecompiles` | Verify precompiles at `0x0201` and `0x0202` (section 5) |
 | `PqBlockSigning` | PQ-signed unsafe block gossip (section 7) |
+| `PqAccountRecovery` | Seed-ownership recovery of secp256k1 accounts and retirement of a recovered account's secp256k1 key (section 8.2) |
 
 Before `Zenith`, every rule in this document is inactive and existing behavior is unchanged.
 
@@ -62,6 +63,7 @@ sender_auth = authenticator(20) || payload
 | `0x…0201` (Falcon-512) | `public_key(897) || signature(666)` | `address(public_key) == account` and the signature verifies over the signature hash |
 | `0x…0202` (leanSPHINCS) | `public_key(32) || signature(7740)` | same |
 | `0x…aa03` (configurable account) | `rlp([config, signatures])` | section 4 |
+| `0x…aa04` (recovery, named sender only) | `rlp([hash_id, new_config, proof])` | section 8.2 |
 
 Rules:
 
@@ -72,8 +74,10 @@ Rules:
   `payer_signature_hash(sender)` for the payer.
 - The payload length must be exact for its scheme. Any other length is a structural error, rejected
   before any signature work.
-- An authenticator other than the four above is rejected with `UnsupportedAuthenticator`, as today.
-- Before `PqTransactionAuth` is active, only `0x…0001` is accepted.
+- An authenticator other than the five above is rejected with `UnsupportedAuthenticator`, as today. The
+  recovery authenticator is `UnsupportedAuthenticator` for a payer.
+- Before `PqTransactionAuth` is active, only `0x…0001` is accepted. The recovery authenticator also needs
+  `PqAccountRecovery` (section 8.2).
 - The transaction hash still covers both auth blobs, as today.
 
 Examples (sender named, self-paid):
@@ -96,6 +100,8 @@ auth_cost(k1)      = 3,000 + 2,100                                   (unchanged:
 auth_cost(pq)      = AUTH_EXEC[scheme] + 2,100 + AUTH_BYTE_COST * len(auth blob)
 auth_cost(config)  = 2,100 + CONFIG_SLOAD_COST + AUTH_BYTE_COST * len(auth blob)
                      + sum over owner signatures of AUTH_EXEC[scheme of that signature]
+                     + (CONFIG_STORE_COST if config.version == 0)
+auth_cost(recovery) = RECOVERY_VERIFY_GAS + 2,100 + CONFIG_STORE_COST + AUTH_BYTE_COST * len(auth blob)
 ```
 
 | Constant | Provisional value | Basis |
@@ -105,10 +111,17 @@ auth_cost(config)  = 2,100 + CONFIG_SLOAD_COST + AUTH_BYTE_COST * len(auth blob)
 | `AUTH_EXEC[leansphincs]` | 6,000 | same |
 | `AUTH_BYTE_COST` | 16 | EIP-2028 non-zero calldata byte; PQ auth bytes are high-entropy |
 | `CONFIG_SLOAD_COST` | 2,100 | one cold storage read of the configuration hash |
+| `CONFIG_STORE_COST` | 20,000 | creating the stored configuration hash (`SSTORE` of a zero slot) |
+| `RECOVERY_VERIFY_GAS` | 1,800,000 | about 13 ms of recovery-proof verification priced like `ECRECOVER` (3,000 gas for about 22 µs) |
 
 A secp256k1 auth blob stays unmetered per byte (its 85 bytes are covered by the 5,100). PQ auth bytes
 are metered because they are 18 to 92 times larger and would otherwise be free data availability.
 `auth_cost` is part of `sender_floor`, as `sender_auth` is today.
+
+`auth_cost` is priced from the blob alone, so admission, block gas reservation and settlement agree. Only a
+version-0 configuration can store an account's first configuration hash, so every version-0 blob pays
+`CONFIG_STORE_COST`, including the later transactions of an account that never changed its configuration
+(an overcharge accepted to keep pricing stateless). A recovery always stores the hash.
 
 ## 4. Configurable accounts
 
@@ -157,22 +170,26 @@ owner_digest = keccak256("base:configurable-account:signature" || signature_hash
 where `signature_hash` is the transaction's sender (or payer) signature hash. Validation, in order:
 
 1. `config` is well formed (limits above), `signatures` has 1 to 8 entries and each is exactly 65
-   bytes or an exact-length PQ blob. A malformed blob is rejected before any signature work. A
-   version-0 `config` must derive the named account (`ConfigAccountMismatch` otherwise).
-2. If `config_hash_of[account]` is zero: `version == 0` and `account == config_hash(config)[12..]`.
-   Otherwise `config_hash(config) == config_hash_of[account]`.
+   bytes or an exact-length PQ blob. A malformed blob is rejected before any signature work.
+2. If `config_hash_of[account]` is zero: `version == 0` (`StaleAccountConfig` otherwise) and
+   `account == config_hash(config)[12..]` (`ConfigAccountMismatch` otherwise). Otherwise
+   `config_hash(config) == config_hash_of[account]`. A recovered account (section 8.2) has a stored
+   hash, so its configuration need not derive its address.
 3. `signatures` has 1 to 8 entries, each resolves to an owner in `owners`, in strictly ascending owner
    address order (so no owner signs twice).
 4. Every signature verifies over `owner_digest`.
-5. The signers' weights sum to at least `threshold`, and the threshold is **not** already met before
-   the last signature. A superfluous signature is rejected, so a third party cannot strip one to mint
-   a second transaction hash.
+5. The signers' weights sum to at least `threshold`, and the signer set is **minimal**: removing any
+   one signer leaves the sum below `threshold`. It suffices that `sum − (smallest signer weight) <
+   threshold`. Otherwise a third party could strip a signature and mint a second valid transaction hash
+   for the same signed body; checking only that the threshold is not met before the *last* signature is
+   not enough, since with weights `[1, 2]` in ascending order and threshold 2 the weight-1 signature can
+   be stripped.
 
 Steps 1 and 3 to 5 read no state. Each signature's owner is resolved and checked for membership, order
 and the threshold rules before any PQ signature is verified (a secp256k1 owner is known only by
 recovery). Rejections are distinct: malformed (`MalformedConfigAuth`), owner not in `owners`
 (`NotAnOwner`), owner repeated (`DuplicateSigner`), descending order (`SignersNotAscending`),
-threshold met before the last signature (`SuperfluousSignature`), threshold not met
+signer set not minimal (`SuperfluousSignature`), threshold not met
 (`ThresholdNotMet`), a PQ signature that does not verify (`SignatureRecovery`), and step 2
 (`StaleAccountConfig`). A secp256k1 signature over the wrong digest (plain signature hash, or another
 `version`) recovers to a non-owner and is `NotAnOwner`.
@@ -181,18 +198,28 @@ On the account's first included transaction the execution layer writes `config_h
 write persists even if the transaction's calls revert. It applies to a configurable payer as to a
 configurable sender.
 
-Unlike single-key authentication, step 2 reads state. The pool validates against the latest state;
-block execution re-validates and a transaction whose configuration is stale is not includable (it is
-an invalid transaction, like one with a stale nonce: the builder skips it, and a block containing it
-is invalid).
+Unlike single-key authentication, step 2 reads state. Step 2 reads only what the blobs declare, so the
+pool and block execution run it, with the nonce, the gas floor and (for a payer known without
+verification) affordability including the L1 fee, **before** any signature is verified. The pool
+validates against the latest state; block execution re-validates and a transaction whose configuration
+is stale is not includable (it is an invalid transaction, like one with a stale nonce: the builder skips
+it, and a block containing it is invalid). Gas estimation (`eth_estimateGas`, `eth_call` of a Base
+transaction) checks step 2 against state without signatures and applies a first use to its simulated
+state, so a first transaction that calls `updateConfig` estimates as it executes.
+
+A pooled transaction watches the stored hash of every account it claims. A write to that hash is checked
+against the claim: an account's queued transactions survive its first transaction storing the hash they
+expect, and are dropped when the configuration is changed away. A write that lands between a
+transaction's validation and its admission makes the admission stale, and it is re-validated.
 
 Configurable-account authorization is gated on `PqTransactionAuth`. Before it, the authenticator is
 `UnsupportedAuthenticator` and the precompile address is an empty account.
 
 Example (2-of-2 with one secp256k1 owner and one PQ owner, both weight 1, threshold 2, signatures in
-ascending owner order): the Falcon-512 blob is 1,763 bytes and costs
+ascending owner order, version 1): the Falcon-512 blob is 1,763 bytes and costs
 `2,100 + 2,100 + 16 × 1,763 + 3,000 + 3,000 = 38,408` gas; the leanSPHINCS blob is 7,972 bytes and
-costs `2,100 + 2,100 + 16 × 7,972 + 3,000 + 6,000 = 140,752` gas.
+costs `2,100 + 2,100 + 16 × 7,972 + 3,000 + 6,000 = 140,752` gas. At version 0 each costs
+`CONFIG_STORE_COST` more: 58,408 and 160,752.
 
 ### Changing the configuration
 
@@ -210,7 +237,8 @@ interface IConfigurableAccounts {
 ```
 
 `updateConfig` requires `msg.sender` to be the account, `config_hash(currentConfig)` to equal the stored
-hash, and the new owner set to be well formed. It stores the hash of
+hash, and the new owner set to be well formed (at most 48 owners, checked before the owner array is
+copied or summed). It stores the hash of
 `[salt, version + 1, threshold, owners]` and emits `ConfigUpdated`. Because owners sign over `version`,
 signatures made for an old configuration do not authorize under the new one. `deriveAccount` reverts
 for a malformed owner set or threshold. All three functions are nonpayable.
@@ -240,7 +268,8 @@ configurable accounts.
   7,792 bytes (15,584 for a leanSPHINCS sender and payer). A configurable-account blob is at most
   63,541 bytes (48 owners, 8 leanSPHINCS signatures), so two maximal ones (127,082 bytes) come close
   to the pool's default 128 KiB input limit; a transaction over the limit is rejected by the pool as
-  today. No limit changes.
+  today. A recovery's auth blob (section 8.2, about 223 KB) does not count towards that limit; the rest
+  of a recovery transaction does.
 - Signature verification cost moves from about one secp256k1 recovery to one PQ verification per auth
   blob. The pool verifies at admission; block execution verifies again. Measured in `MEASUREMENTS.md`.
 
@@ -326,8 +355,9 @@ encryption. They are classical and are listed in `REPORT.md` as follow-up work.
 
 ## 8. Stretch: signature aggregation and seed-ownership recovery
 
-Status: design only. Nothing in this section is implemented. Numbers marked "measured" come from
-`reports/leanvm-aggregation.md`; they were taken on a loaded machine and are being re-measured.
+Status: 8.1 is design only. 8.2 is implemented as a prototype behind `PqAccountRecovery`. Numbers marked
+"measured" in 8.1 come from `reports/leanvm-aggregation.md`; they were taken on a loaded machine and are
+being re-measured.
 
 ### 8.1 Segregated signatures and aggregate proofs
 
@@ -390,12 +420,14 @@ verification is unchanged.
 
 This follows Buterin's recovery-fork proposal (ethresear.ch/t/18901): prove knowledge of a private
 preimage `x` and a hash function `hashes[i]` from an approved list such that
-`keccak(priv_to_pub(hashes[i](x)))[12:] = A`, with the new validation rule as a public input.
+`keccak(priv_to_pub(hashes[i](x)))[12:] = A`, with the new validation rule as a public input. The prover
+is `etc/tools/pq-recovery-prover`; the verifier is the `base-common-pq-recovery` crate.
 
 **The proof must hide `x`.** `x` controls the same accounts on every other chain, and the proposal keeps
-it private even from an aggregator. leanVM proofs are not zero knowledge, so recovery uses a different
-prover (being selected; requirements: hash-based soundness, a documented hiding property, native
-verification in milliseconds, proving on one machine in minutes).
+it private even from an aggregator. leanVM proofs are not zero knowledge, so recovery uses a RISC Zero 3.1
+succinct receipt (a STARK over the recursion circuit, Poseidon2 FRI), which RISC Zero randomises to hide
+the witness. Its zero-knowledge property is a documented design target, not a proof; composite and
+Groth16 receipts are never accepted.
 
 **`x` must be the BIP-32 seed or the mnemonic, not a parent key.** Wallets export account-level extended
 public keys (key and chain code, typically at `m/44'/60'/0'`). A quantum attacker turns an exposed
@@ -407,23 +439,78 @@ starts at or below that level. Only a statement that starts from the seed exclud
 | 1 | BIP-32 seed (16 to 64 bytes) and a path of at most 10 indices | `HMAC-SHA512("Bitcoin seed", seed)`, then `CKDpriv` per index |
 | 2 | BIP-39 mnemonic, optional passphrase, and a path | `PBKDF2-HMAC-SHA512` (2,048 iterations) to the seed, then as 1 |
 
-Public values: `account` (20 bytes), `new_owner` (32 bytes, the configuration hash of the configurable
-account that takes over), `chain_id`, `hash_id`.
+A BIP-39 seed is a BIP-32 seed, so the holder of a mnemonic can also prove `hash_id = 1` from the seed it
+derives, at about 1/68 of the proving cost.
+
+Public values, committed as 61 bytes: `account(20) || new_owner(32) || be64(chain_id) || hash_id(1)`, where
+`new_owner` is `config_hash(new_config)` of the configurable account (section 4) that takes over.
 
 **Transaction.** A Base transaction whose named sender is the account being recovered, with
 
 ```text
 sender_auth = 0x813000000000000000000000000000000000aa04 || rlp([hash_id, new_config, proof])
+proof       = system(1) || proof bytes
 ```
 
-It is authorized if the proof verifies for `(sender, config_hash(new_config), chain_id, hash_id)`. On
-inclusion the node stores `config_hash_of[sender] = config_hash(new_config)`; from then on the account
-transacts as a configurable account (section 4), and secp256k1 signatures from it are rejected in every
-transaction type. The transaction pays its own gas from the recovered account, or names a payer.
+Rules, in the order they are checked:
 
-- Binding `new_owner` in the proof stops a mempool observer from redirecting a recovery. Replaying the
-  same proof is harmless: it sets the same configuration.
-- Gas is the measured verification time priced like `ECRECOVER`, plus the per-byte charge of section 3.
+1. Shape: `hash_id` is 1 or 2, `new_config` is a well-formed configuration (section 4 limits; any
+   version), `proof` is 1 to 262,144 bytes, canonical RLP, no trailing bytes
+   (`MalformedRecoveryAuth`). The authenticator is valid for a named sender only; as a payer it is
+   `UnsupportedAuthenticator`. Before `PqAccountRecovery` it is `UnsupportedAuthenticator`.
+2. State, before the proof is verified: the sender has **no** stored configuration hash
+   (`AccountAlreadyConfigured` otherwise). Recovery is one-time: anyone can replay the public proof, and
+   without this rule a replay would reset the account to the first recovery's owners after the real
+   owner rotated them. The nonce, the gas floor and the payer's affordability are checked here too.
+3. Proof: the node keeps a table of allowed `(system, program_id)` pairs. Only `system = 1` (RISC Zero
+   3.1 succinct, `program_id` = the guest image ID) is registered. The proof must verify for
+   `(account = sender, new_owner = config_hash(new_config), chain_id = tx.chain_id, hash_id)` under the
+   pinned program (`InvalidRecoveryProof` otherwise, including an unknown `system`). The pinned image ID
+   comes from a local, non-reproducible guest build and must be regenerated by a reproducible build
+   (`cargo risczero build`) before any real use; rebuilding the guest or upgrading `risc0-zkvm` changes it.
+
+**Effect.** On inclusion the node stores `config_hash_of[sender] = config_hash(new_config)`, even if the
+transaction's calls revert. The account then authenticates like any configurable account whose stored
+hash is set (section 4, step 2): the version-0 "configuration derives the address" rule does not apply,
+since the hash is stored. The transaction pays its own gas from the recovered account, or names a payer.
+
+**The secp256k1 key is retired.** Once `PqAccountRecovery` is active, a secp256k1 signature by an
+account that has a stored configuration hash authorizes nothing:
+
+- Base transactions: the bare sender, a named `0x…0001` sender, an open payer and a named `0x…0001`
+  payer each carry a claim that the account has no stored hash, checked with the other state claims
+  (`RetiredSecp256k1Key`).
+- Legacy, EIP-2930, EIP-1559 and EIP-7702 transactions: the sender, and every EIP-7702 authorization
+  authority, must have no stored hash; otherwise the transaction is invalid (not just the
+  authorization skipped). Unsigned simulations (`eth_call`, `eth_estimateGas` with the nonce check
+  disabled) are not affected.
+- A configurable account's address is a hash, so no secp256k1 key controls it; for accounts that never
+  recovered, nothing changes.
+
+These reads (one storage read per secp256k1 signer) are **not charged** in this prototype. The pool also
+drops pooled Base transactions whose claims a recovery makes stale; pooled transactions of other types
+from a just-recovered account are dropped only when the builder fails them.
+
+**Gas.** `auth_cost(recovery) = RECOVERY_VERIFY_GAS + 2,100 + CONFIG_STORE_COST + AUTH_BYTE_COST ×
+len(auth blob)`, priced from the blob alone (section 3). With a 223,047-byte proof the blob is about
+223 KB and costs about 5.4 million gas, within the 16,777,216-gas per-transaction cap.
+
+**Size.** A recovery transaction is about 223 KB (223,210 bytes encoded for the test fixture). The pool exempts the recovery auth blob from its input
+limit (section 6). Other limits on the path: JSON-RPC request bodies (15 MB), transaction forwarding to
+the sequencer (10 MB), execution-layer transaction gossip (transactions over 128 KiB are announced by
+hash and fetched, responses up to 2 MiB) and channels (100,000,000 RLP bytes per channel, frames split
+across L1 transactions) do not bind. The Jovian DA footprint (`estimated DA size × da_footprint_gas_scalar`,
+default scalar 400) of the fixture recovery is 191,853 × 400 = 76.7 million and must fit the block gas limit; the batcher's
+throttle lowers its per-transaction DA limit from 390,000 bytes to 3,500 under backlog, during which
+recoveries are not included.
+
+**Builds and proofs.** Verification links `risc0-zkvm` (about 140 crates). It sits behind the
+`pq-recovery` cargo feature of `base-execution-base-tx`, which the node binaries enable through
+`base-execution-cli`; `no_std` builds and the zkVM proof clients do not, and there a recovery is
+rejected as unsupported. **Proving blocks that contain recovery transactions is unsupported in this
+prototype.**
+
+- Binding `new_owner` in the proof stops a mempool observer from redirecting a recovery.
 - Not covered: keys that were not derived through BIP-32; accounts whose public key was never revealed
   and that never migrate (they stay safe only until they sign); and a chain-wide switch that disables
   secp256k1 for accounts that have not migrated, which the proposal also calls for and which is a
@@ -436,6 +523,7 @@ transaction type. The transaction pays its own gas from the recovered account, o
   EVM today and is the weakest link of the design; a production design should consider 32-byte account
   identifiers.
 - Existing secp256k1 accounts remain forgeable by a quantum attacker once their public key is known.
-  This prototype adds PQ accounts; it does not disable secp256k1. See seed-ownership recovery.
+  This prototype adds PQ accounts and lets a seed holder recover an account (section 8.2), which retires
+  that account's secp256k1 key; it does not disable secp256k1 for accounts that have not recovered.
 - `fn-dsa` signing uses floating-point arithmetic; the crate documents its constant-time posture.
   leanSPHINCS relies only on Keccak.

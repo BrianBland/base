@@ -1,0 +1,14 @@
+# The seed-ownership recovery prover (docs/pq/SPEC.md section 8.2). It needs the RISC Zero toolchain,
+# so it is its own workspace, excluded from the repository's root workspace.
+[workspace]
+resolver = "2"
+members = ["core", "methods", "host"]
+# The guest is built by risc0-build for the zkVM target, in its own workspace.
+exclude = ["methods/guest"]
+
+[profile.release]
+lto = "thin"
+
+# The prover is unusably slow without optimisation.
+[profile.dev]
+opt-level = 3

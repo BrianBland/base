@@ -389,8 +389,14 @@ impl TxBaseSigned {
     /// running checked EOA ecrecover. Flattens the [`Self::recover_eoa_sender`]
     /// `Option` so call sites in the pooled and envelope `SignerRecoverable`
     /// implementations stay one-liners and cannot drift.
+    ///
+    /// A transaction that fails [`TxBaseStructure::validate`](super::TxBaseStructure::validate)
+    /// does not recover, so block import and the pool reject a malformed
+    /// payer or sender blob before any signature work.
     #[cfg(feature = "k256")]
     pub fn recover_sender(&self) -> Result<Address, alloy_consensus::crypto::RecoveryError> {
+        super::TxBaseStructure::validate(self)
+            .map_err(alloy_consensus::crypto::RecoveryError::from_source)?;
         if let Some(addr) = self.explicit_sender() {
             return Ok(addr);
         }
@@ -404,6 +410,8 @@ impl TxBaseSigned {
     pub fn recover_sender_unchecked(
         &self,
     ) -> Result<Address, alloy_consensus::crypto::RecoveryError> {
+        super::TxBaseStructure::validate(self)
+            .map_err(alloy_consensus::crypto::RecoveryError::from_source)?;
         if let Some(addr) = self.explicit_sender() {
             return Ok(addr);
         }

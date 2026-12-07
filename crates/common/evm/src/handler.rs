@@ -1,9 +1,12 @@
 //! Handler related to Base chain
 use alloc::{boxed::Box, vec::Vec};
 
+use alloy_primitives::Address;
 use base_common_consensus::Predeploys;
 use base_common_genesis::BaseFeature;
+use base_common_precompiles::ConfigurableAccountsStorage;
 use revm::{
+    Database,
     context::{
         LocalContextTr,
         journaled_state::{JournalCheckpoint, account::JournaledAccountTr},
@@ -14,6 +17,7 @@ use revm::{
         cfg::gas::InitialAndFloorGas,
         context::take_error,
         result::{EVMError, ExecutionResult, FromStringError, ResultGas},
+        transaction::AuthorizationTr,
     },
     handler::{
         EthFrame, EvmTr, FrameResult, Handler, MainnetHandler,
@@ -42,9 +46,25 @@ pub struct BaseHandler<EVM, ERROR, FRAME> {
 }
 
 impl<EVM, ERROR, FRAME> BaseHandler<EVM, ERROR, FRAME> {
+    /// Rejection of a transaction signed, or carrying an EIP-7702 authorization
+    /// signed, by the secp256k1 key of an account that has a stored
+    /// configuration hash.
+    pub const RETIRED_SECP256K1_KEY: &'static str = "the account's secp256k1 key is retired";
+
     /// Create a new Base handler.
     pub fn new() -> Self {
         Self { mainnet: MainnetHandler::default() }
+    }
+
+    /// Whether `account` has a stored configurable-account configuration hash,
+    /// read from the database without warming the slot. Earlier transactions
+    /// of the block are already committed to it.
+    fn has_stored_config<J: JournalTr>(
+        journal: &mut J,
+        account: Address,
+    ) -> Result<bool, <J::Database as Database>::Error> {
+        let slot = ConfigurableAccountsStorage::config_hash_slot(account);
+        Ok(!journal.db_mut().storage(ConfigurableAccountsStorage::ADDRESS, slot)?.is_zero())
     }
 }
 
@@ -163,6 +183,21 @@ where
         // and it will be reloaded from the database if it is not for the current block.
         if chain.l2_block != Some(block.number()) {
             *chain = L1BlockInfo::try_fetch(journal.db_mut(), block.number(), spec)?;
+        }
+
+        // A secp256k1 signature by an account with a stored configuration hash (a
+        // recovered account) authorizes nothing: neither the transaction nor an
+        // EIP-7702 authorization. Unsigned simulations (nonce check disabled)
+        // carry no signature to retire.
+        if spec.is_feature_enabled(BaseFeature::PqAccountRecovery) && !cfg.is_nonce_check_disabled()
+        {
+            let mut retired = Self::has_stored_config(journal, tx.caller())?;
+            for authority in tx.authorization_list().filter_map(|auth| auth.authority()) {
+                retired = retired || Self::has_stored_config(journal, authority)?;
+            }
+            if retired {
+                return Err(BaseTransactionError::base_tx(Self::RETIRED_SECP256K1_KEY).into());
+            }
         }
 
         let mut caller_account = journal.load_account_with_code_mut(tx.caller())?.data;

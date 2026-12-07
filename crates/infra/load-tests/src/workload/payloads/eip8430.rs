@@ -80,7 +80,9 @@ mod tests {
     use alloy_eips::eip2718::Decodable2718;
     use alloy_primitives::{Bytes, U256};
     use base_common_consensus::BaseTxEnvelope;
-    use base_execution_base_tx::{IntrinsicGas, ResolvedSender, TransactionAuthorizer};
+    use base_execution_base_tx::{
+        IntrinsicGas, ResolvedSender, TransactionAuthorizer, TxAuthFeatures,
+    };
 
     use super::*;
     use crate::{
@@ -181,7 +183,13 @@ mod tests {
             assert!(native.sender_auth().starts_with(authenticator.as_slice()));
             let sender = ResolvedSender::resolve(&native).unwrap();
             assert_eq!(
-                TransactionAuthorizer::authorize(&native, sender, true).unwrap().sender,
+                TransactionAuthorizer::authorize(
+                    &native,
+                    sender,
+                    TxAuthFeatures { pq_auth: true, account_recovery: false }
+                )
+                .unwrap()
+                .sender,
                 from
             );
             let intrinsic = IntrinsicGas::compute(&native, from);

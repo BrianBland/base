@@ -174,7 +174,9 @@ mod tests {
     use alloy_eips::Decodable2718;
     use alloy_primitives::address;
     use base_common_consensus::TxBaseConfigAuth;
-    use base_execution_base_tx::{ResolvedSender, TransactionAuthorizer, TxAuthError};
+    use base_execution_base_tx::{
+        ResolvedSender, TransactionAuthorizer, TxAuthError, TxAuthFeatures,
+    };
 
     use super::*;
     use crate::PlaygroundScheme;
@@ -198,8 +200,12 @@ mod tests {
 
     fn authorize(signed: &TxBaseSigned, pq_auth: bool) -> Result<Address, TxAuthError> {
         let sender = ResolvedSender::resolve(signed)?;
-        TransactionAuthorizer::authorize(signed, sender, pq_auth)
-            .map(|authorized| authorized.sender)
+        TransactionAuthorizer::authorize(
+            signed,
+            sender,
+            TxAuthFeatures { pq_auth, account_recovery: false },
+        )
+        .map(|authorized| authorized.sender)
     }
 
     #[test]
@@ -247,7 +253,12 @@ mod tests {
                 let out = transfer().sign_with(sender, payer).unwrap();
                 let signed = TxBaseSigned::decode_2718(&mut out.raw.as_ref()).unwrap();
                 let resolved = ResolvedSender::resolve(&signed).unwrap();
-                let auth = TransactionAuthorizer::authorize(&signed, resolved, true).unwrap();
+                let auth = TransactionAuthorizer::authorize(
+                    &signed,
+                    resolved,
+                    TxAuthFeatures { pq_auth: true, account_recovery: false },
+                )
+                .unwrap();
                 assert_eq!((auth.sender, auth.payer), (expected_sender, expected_payer));
                 assert_eq!(
                     auth.account_configs().next().unwrap().config_hash,

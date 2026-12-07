@@ -56,6 +56,8 @@ alloy-sol-types = { workspace = true, default-features = false }
 alloy-primitives = { workspace = true, default-features = false }
 revm = { workspace = true, features = ["optional_fee_charge"] }
 base-precompile-storage = { workspace = true, features = ["test-utils"] }
+base-common-pq-recovery = { workspace = true, features = ["test-utils"] }
+base-execution-base-tx = { workspace = true, features = ["pq-recovery"] }
 serde_json = { workspace = true, default-features = false, features = ["alloc", "preserve_order"] }
 
 [features]

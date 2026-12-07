@@ -703,7 +703,8 @@ mod tests {
                 | BaseFeature::GasLimitBilling => BaseUpgrade::Everest,
                 BaseFeature::PqTransactionAuth
                 | BaseFeature::PqVerifyPrecompiles
-                | BaseFeature::PqBlockSigning => BaseUpgrade::Zenith,
+                | BaseFeature::PqBlockSigning
+                | BaseFeature::PqAccountRecovery => BaseUpgrade::Zenith,
             };
             assert_eq!(feature.activation_upgrade(), upgrade, "{feature:?}");
             let mut cfg = RollupConfig::default();

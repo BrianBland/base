@@ -10,6 +10,10 @@ repository.workspace = true
 [lints]
 workspace = true
 
+# Depended on only to enable its `pq-recovery` feature for the node binaries.
+[package.metadata.cargo-udeps.ignore]
+normal = ["base-execution-base-tx"]
+
 [dependencies]
 # reth
 reth-cli.workspace = true
@@ -58,6 +62,8 @@ base-observability-events.workspace = true
 base-execution-payload-builder.workspace = true
 base-execution-base-tx-rpc-node.workspace = true
 base-upgrade-signal = { workspace = true, features = ["metrics"] }
+# Verifies seed-ownership recovery proofs in every node binary (links risc0-zkvm).
+base-execution-base-tx = { workspace = true, features = ["pq-recovery"] }
 
 # misc
 tar.workspace = true

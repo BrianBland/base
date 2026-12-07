@@ -1084,10 +1084,13 @@ mod tests {
 
         let explicit = Address::repeat_byte(0xab);
         let tx = TxBase { sender: Some(explicit), ..Default::default() };
-        // sender_auth is irrelevant on the named-sender path; supply 65
-        // zero bytes so the structural shape stays well-formed.
+        // The signature is irrelevant on the named-sender path, but recovery
+        // checks the shape first: a named sender carries `K1_AUTHENTICATOR ||
+        // r || s || v`.
+        let sender_auth =
+            [crate::TxBaseConstants::K1_AUTHENTICATOR.as_slice(), &[0u8; 65]].concat();
         let envelope =
-            BaseTxEnvelope::Base(TxBaseSigned::new(tx, Bytes::from(vec![0u8; 65]), Bytes::new()));
+            BaseTxEnvelope::Base(TxBaseSigned::new(tx, Bytes::from(sender_auth), Bytes::new()));
 
         assert_eq!(envelope.recover_signer().unwrap(), explicit);
         assert_eq!(envelope.recover_signer_unchecked().unwrap(), explicit);

@@ -22,10 +22,16 @@ This crate owns the reusable Base transaction validation pipeline:
   recover to the named address. In open payer mode the payer is whoever the
   bare `payer_auth` signature recovers to. Once `PqTransactionAuth` is active a
   named sender or payer may also use a post-quantum key or a configurable
-  (weighted multi-owner) account ([`docs/pq/SPEC.md`](../../../docs/pq/SPEC.md),
-  sections 3 and 4). Authorization reads no state; for a configurable account it
-  returns an `AccountConfigClaim` that the caller checks against the stored
-  configuration hash.
+  (weighted multi-owner) account, and once `PqAccountRecovery` is active a
+  named sender may present a seed-ownership recovery proof
+  ([`docs/pq/SPEC.md`](../../../docs/pq/SPEC.md), sections 3, 4 and 8.2).
+  Authorization reads no state. What it depends on in state is returned as
+  `AccountConfigClaim`s (a configurable account's configuration, a recovery,
+  or, once recovery is active, a secp256k1 signer's unretired key), which
+  `TransactionAuthorizer::declared_claims` also yields before any
+  verification so callers check them first. Proof verification links
+  `risc0-zkvm` and is behind the `pq-recovery` cargo feature, which node
+  binaries enable; without it a recovery is unsupported.
 - **Delegation** allows at most one account change, a delegation, which sets or
   clears the sender's EIP-7702-style delegation indicator. It only replaces
   empty code or an existing indicator, never deployed contract code.

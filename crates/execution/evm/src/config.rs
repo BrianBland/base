@@ -288,6 +288,40 @@ mod tests {
         BaseEvmConfig::base(Arc::new(BaseChainSpec::mainnet()))
     }
 
+    /// Block import checks a Base transaction's shape before recovering its
+    /// sender: a bare sender whose signature would recover, carrying a
+    /// `payer_auth` on a self-paid transaction, is rejected while the payload's
+    /// transactions are converted, before any signature work.
+    #[test]
+    fn payload_conversion_rejects_a_malformed_base_tx_before_recovery() {
+        use alloy_primitives::{B256, Bytes, Signature};
+        use base_common_consensus::{BaseTxEnvelope, TxBase, TxBaseSigned};
+        use base_common_rpc_types_engine::ExecutionData;
+        use reth_evm::{ConfigureEngineEvm, ConvertTx, ExecutableTxTuple};
+
+        let sender_auth = Bytes::copy_from_slice(&Signature::test_signature().as_bytes());
+        let base_tx = |payer_auth: Bytes| {
+            BaseTxEnvelope::Base(TxBaseSigned::new(
+                TxBase::default(),
+                sender_auth.clone(),
+                payer_auth,
+            ))
+        };
+        let block = alloy_consensus::Block::<BaseTxEnvelope> {
+            body: alloy_consensus::BlockBody {
+                transactions: vec![base_tx(Bytes::new()), base_tx(Bytes::from_static(&[0xab; 65]))],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let payload = ExecutionData::from_block_unchecked(B256::ZERO, &block);
+        let config = test_evm_config();
+        let (raw, convert) = config.tx_iterator_for_payload(&payload).unwrap().into_parts();
+        let converted: Vec<bool> =
+            raw.into_iter().map(|raw| convert.convert(raw).is_ok()).collect();
+        assert_eq!(converted, [true, false], "only the well-formed twin recovers");
+    }
+
     #[cfg(feature = "rpc")]
     #[test]
     fn pending_timestamp_override_selects_matching_fork_and_base_fee() {

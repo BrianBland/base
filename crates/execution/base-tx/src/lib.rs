@@ -18,10 +18,12 @@ mod validate;
 pub use validate::{NonceMode, NonceStatus, NonceValidator};
 
 mod config_claim;
-pub use config_claim::AccountConfigClaim;
+pub use config_claim::{AccountClaimKind, AccountConfigClaim};
 
 mod transaction;
-pub use transaction::{AuthorizedTransaction, ResolvedSender, TransactionAuthorizer};
+pub use transaction::{
+    AuthorizedTransaction, ResolvedSender, TransactionAuthorizer, TxAuthFeatures,
+};
 
 mod fee;
 pub use fee::{FeeCheck, FeeError};

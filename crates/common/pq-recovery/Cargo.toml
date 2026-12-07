@@ -1,0 +1,23 @@
+[package]
+name = "base-common-pq-recovery"
+description = "Verifies seed-ownership proofs for recovering a secp256k1 account"
+
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+exclude.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+alloy-primitives.workspace = true
+borsh = { workspace = true, features = ["std"] }
+thiserror = { workspace = true, features = ["std"] }
+risc0-zkvm = { workspace = true, features = ["std", "disable-dev-mode"] }
+
+[features]
+test-utils = []

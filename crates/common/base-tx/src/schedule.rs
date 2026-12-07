@@ -119,6 +119,14 @@ impl TxBaseGasSchedule {
     /// One cold read of a configurable account's stored configuration hash,
     /// charged once per configurable-account auth blob.
     pub const CONFIG_SLOAD_COST: u64 = Self::COLD_SLOAD;
+    /// Creation of a configurable account's stored configuration hash (an
+    /// `SSTORE` of a zero slot), charged for every auth blob that may store
+    /// it: a version-0 configuration and a recovery.
+    pub const CONFIG_STORE_COST: u64 = Self::SSTORE_SET;
+    /// Verification gas of a seed-ownership recovery proof. Provisional: about
+    /// 13 ms of RISC Zero succinct verification priced like `ECRECOVER`
+    /// (3,000 gas for about 22 µs).
+    pub const RECOVERY_VERIFY_GAS: u64 = 1_800_000;
 
     /// Verification gas of `scheme`, `AUTH_EXEC[scheme]`.
     pub const fn auth_exec(scheme: PqScheme) -> u64 {

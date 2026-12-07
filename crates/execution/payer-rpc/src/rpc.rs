@@ -3,7 +3,10 @@
 use std::fmt;
 
 use alloy_consensus::BlockHeader;
+use alloy_primitives::{Address, B256};
 use base_common_chains::{BaseFeature, Upgrades};
+use base_common_precompiles::ConfigurableAccountsStorage;
+use base_execution_base_tx::TxAuthFeatures;
 use base_execution_rpc::SequencerClient;
 use jsonrpsee::{
     core::{RpcResult, async_trait},
@@ -11,7 +14,7 @@ use jsonrpsee::{
     types::{ErrorCode, ErrorObjectOwned},
 };
 use reth_chainspec::{ChainSpecProvider, EthChainSpec};
-use reth_storage_api::BlockReaderIdExt;
+use reth_storage_api::{BlockReaderIdExt, StateProviderFactory};
 use serde_json::Value;
 use tracing::{debug, warn};
 
@@ -62,7 +65,7 @@ impl<Provider, State> PayerApiImpl<Provider, State> {
 
 impl<Provider, State> PayerApiImpl<Provider, State>
 where
-    Provider: BlockReaderIdExt + ChainSpecProvider + Clone,
+    Provider: BlockReaderIdExt + ChainSpecProvider + StateProviderFactory + Clone,
     Provider::ChainSpec: Upgrades + EthChainSpec,
     State: PayerChainState,
 {
@@ -98,17 +101,29 @@ where
     ///
     /// The sender is authenticated as at `timestamp`, the latest block's, so a
     /// post-quantum or configurable-account sender is accepted once
-    /// `PqTransactionAuth` is active there.
+    /// `PqTransactionAuth` is active there, and the claim its authorization
+    /// makes on its stored configuration hash is checked against the latest
+    /// state.
     async fn check_transaction(&self, raw: &[u8], timestamp: u64) -> RpcResult<()> {
-        let pq_auth = self
-            .provider
-            .chain_spec()
-            .is_feature_active_at_timestamp(BaseFeature::PqTransactionAuth, timestamp);
+        let chain_spec = self.provider.chain_spec();
+        let features = TxAuthFeatures {
+            pq_auth: chain_spec
+                .is_feature_active_at_timestamp(BaseFeature::PqTransactionAuth, timestamp),
+            account_recovery: chain_spec
+                .is_feature_active_at_timestamp(BaseFeature::PqAccountRecovery, timestamp),
+        };
         let transaction =
-            PayerTransaction::decode(raw, self.chain_id(), pq_auth).map_err(|error| {
+            PayerTransaction::decode(raw, self.chain_id(), features).map_err(|error| {
                 debug!(error = %error, "rejected payer_sendTransaction transaction before forward");
                 PayerRejection::invalid_transaction(error)
             })?;
+        if let Some(account) = transaction.claimed_account() {
+            let stored = self.stored_config_hash(account)?;
+            transaction.check_sender_claim(stored).map_err(|error| {
+                debug!(error = %error, "rejected payer_sendTransaction configuration before forward");
+                PayerRejection::invalid_transaction(error)
+            })?;
+        }
         let Some((sender, nonce_key)) = transaction.nonce_channel() else {
             return Ok(());
         };
@@ -122,6 +137,20 @@ where
                 Ok(())
             }
         }
+    }
+
+    /// `account`'s configuration hash in the latest state, zero when none is
+    /// stored.
+    fn stored_config_hash(&self, account: Address) -> RpcResult<B256> {
+        let slot = B256::from(ConfigurableAccountsStorage::config_hash_slot(account));
+        self.provider
+            .latest()
+            .and_then(|state| state.storage(ConfigurableAccountsStorage::ADDRESS, slot))
+            .map(|stored| B256::from(stored.unwrap_or_default()))
+            .map_err(|error| {
+                warn!(error = %error, "failed to read the configuration hash for payer_sendTransaction");
+                PayerRejection::temporarily_unavailable("failed to read the configuration hash")
+            })
     }
 
     /// Forwards `method`, rejecting it as `TEMPORARILY_UNAVAILABLE` when the payer does not
@@ -139,7 +168,8 @@ where
 #[async_trait]
 impl<Provider, State> PayerApiServer for PayerApiImpl<Provider, State>
 where
-    Provider: BlockReaderIdExt + ChainSpecProvider + Clone + Send + Sync + 'static,
+    Provider:
+        BlockReaderIdExt + ChainSpecProvider + StateProviderFactory + Clone + Send + Sync + 'static,
     Provider::ChainSpec: Upgrades + EthChainSpec,
     State: PayerChainState,
 {
@@ -172,15 +202,18 @@ mod tests {
     use std::sync::Arc;
 
     use alloy_eips::Encodable2718;
-    use alloy_primitives::{Address, Bytes, U256, hex};
+    use alloy_primitives::{Bytes, U256, hex};
     use alloy_signer::SignerSync;
     use alloy_signer_local::PrivateKeySigner;
     use base_common_chains::ChainConfig;
-    use base_common_consensus::{BasePrimitives, BaseTxEnvelope, Call, TxBase, TxBaseSigned};
+    use base_common_consensus::{
+        BasePrimitives, BaseTxEnvelope, Call, TxBase, TxBaseAccountConfig, TxBaseAccountOwner,
+        TxBaseConfigAuth, TxBaseSigned,
+    };
     use base_execution_chainspec::{BaseChainSpec, BaseChainSpecBuilder};
     use base_test_utils::build_test_genesis_everest;
     use httpmock::prelude::*;
-    use reth_provider::test_utils::MockEthProvider;
+    use reth_provider::test_utils::{ExtendedAccount, MockEthProvider};
     use serde_json::json;
 
     use super::*;
@@ -448,6 +481,75 @@ mod tests {
 
         api.send_transaction(send_request()).await.unwrap();
 
+        mock.assert_calls(1);
+    }
+
+    /// A configurable sender is checked against its stored configuration hash
+    /// before the transaction is forwarded: a configuration the account no
+    /// longer has is rejected, the stored one is forwarded.
+    #[tokio::test]
+    async fn checks_a_configurable_sender_against_its_stored_configuration() {
+        let owner = PrivateKeySigner::random();
+        let config = TxBaseAccountConfig {
+            salt: B256::repeat_byte(0x71),
+            version: 1,
+            threshold: 1,
+            owners: vec![TxBaseAccountOwner { owner: owner.address(), weight: 1 }],
+        };
+        let account = Address::repeat_byte(0x5c);
+        let tx = TxBase {
+            chain_id: ChainConfig::mainnet().chain_id,
+            sender: Some(account),
+            max_fee_per_gas: 1,
+            gas_limit: 100_000,
+            payer: Some(Address::repeat_byte(0xaa)),
+            ..Default::default()
+        };
+        let digest = config.owner_digest(tx.sender_signature_hash(), account);
+        let signature = owner.sign_hash_sync(&digest).unwrap().as_bytes();
+        let auth = TxBaseConfigAuth::encode(&config, &[&signature]);
+        let signed = TxBaseSigned::new(tx, Bytes::from(auth), Bytes::new());
+        let request = json!({ "transaction": hex::encode_prefixed(BaseTxEnvelope::Base(signed).encoded_2718()) });
+        let zenith_with_stored = |stored: B256| {
+            let mut genesis = build_test_genesis_everest();
+            genesis.config.chain_id = ChainConfig::mainnet().chain_id;
+            genesis.config.extra_fields.get_mut("base").unwrap()["zenith"] = 0.into();
+            let provider = MockEthProvider::<BasePrimitives>::new()
+                .with_chain_spec(Arc::new(BaseChainSpec::from_genesis(genesis)))
+                .with_genesis_block();
+            provider.add_account(
+                ConfigurableAccountsStorage::ADDRESS,
+                ExtendedAccount::new(0, U256::ZERO).extend_storage([(
+                    B256::from(ConfigurableAccountsStorage::config_hash_slot(account)),
+                    U256::from_be_bytes(stored.0),
+                )]),
+            );
+            provider
+        };
+        let sequencer = MockServer::start();
+        let mock = sequencer.mock(|when, then| {
+            when.method(POST).body_includes("payer_sendTransaction");
+            rpc_result(then, json!({ "transactionHash": format!("0x{}", "11".repeat(32)) }));
+        });
+
+        let rotated = PayerApiImpl::new(
+            zenith_with_stored(B256::repeat_byte(0xee)),
+            client(&sequencer),
+            passing_state(),
+        );
+        let error =
+            rotated.send_transaction(request.clone()).await.expect_err("stale configuration");
+        let data = rejection_data(&error);
+        assert_eq!(data["code"], "INVALID_TRANSACTION");
+        assert!(data["reason"].as_str().unwrap().contains("stored configuration hash"), "{data}");
+        mock.assert_calls(0);
+
+        let current = PayerApiImpl::new(
+            zenith_with_stored(config.hash()),
+            client(&sequencer),
+            passing_state(),
+        );
+        current.send_transaction(request).await.unwrap();
         mock.assert_calls(1);
     }
 

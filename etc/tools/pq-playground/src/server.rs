@@ -326,7 +326,7 @@ mod tests {
                 "index": 0,
                 "chain_id": PlaygroundArgs::DEVNET_CHAIN_ID,
                 "account": account,
-                "new_owner": "0x5B38Da6a701c568545dCfcB03FcB875f56beddC4",
+                "new_owner": "0x445936ccf5f1596b0ad31d00f33f3113034b0bc3204bf0a2f75fed89c37b8ad6",
             })
             .to_string()
         };
@@ -334,6 +334,15 @@ mod tests {
         assert_eq!(
             request(&router, "POST", "/api/recovery/prove", &other).await.0,
             StatusCode::BAD_REQUEST
+        );
+
+        let mut address_owner: serde_json::Value =
+            serde_json::from_str(&prove("0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266")).unwrap();
+        address_owner["new_owner"] = json!("0x5B38Da6a701c568545dCfcB03FcB875f56beddC4");
+        assert_eq!(
+            request(&router, "POST", "/api/recovery/prove", &address_owner.to_string()).await.0,
+            StatusCode::BAD_REQUEST,
+            "new_owner is a configuration hash, not an address"
         );
 
         let own = prove("0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266");

@@ -11,8 +11,8 @@ mod base_tx;
 pub use base_tx::TxBasePayerSerde;
 pub use base_tx::{
     AccountChange, Call, CoinbaseTip, Delegation, TxBase, TxBaseAccountConfig, TxBaseAccountOwner,
-    TxBaseConfigAuth, TxBaseConstants, TxBaseOwnerSignature, TxBasePqAuth, TxBaseSigned,
-    TxBaseStaticError, TxBaseStructuralError, TxBaseStructure, TxBaseTimestampError,
+    TxBaseConfigAuth, TxBaseConstants, TxBaseOwnerSignature, TxBasePqAuth, TxBaseRecoveryAuth,
+    TxBaseSigned, TxBaseStaticError, TxBaseStructuralError, TxBaseStructure, TxBaseTimestampError,
 };
 
 mod tx_type;

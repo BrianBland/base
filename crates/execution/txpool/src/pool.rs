@@ -14,7 +14,7 @@ use alloy_eips::{
     eip7594::{BlobCellMask, BlobTransactionSidecarVariant},
 };
 use alloy_primitives::{Address, B256, TxHash, U256, map::AddressSet};
-use base_common_precompiles::NonceManagerStorage;
+use base_common_precompiles::{ConfigurableAccountsStorage, NonceManagerStorage};
 use base_execution_base_tx::{FeeCheck, IntrinsicGas};
 use futures::StreamExt;
 use parking_lot::{Mutex, RwLock};
@@ -81,12 +81,24 @@ impl AccountStateDiff {
         if self.code_changed {
             out.push(InvalidationKey::CodeHash(self.address));
         }
-        if self.address != NonceManagerStorage::ADDRESS {
+        if self.address != NonceManagerStorage::ADDRESS
+            && self.address != ConfigurableAccountsStorage::ADDRESS
+        {
             out.extend(
                 self.changed_slots
                     .iter()
                     .map(|(slot, _)| InvalidationKey::Slot { address: self.address, slot: *slot }),
             );
+        }
+    }
+
+    /// Pushes the configuration-hash slots this diff writes, with their new
+    /// values. Each watcher is re-checked against the new value rather than
+    /// invalidated: an account's own follow-up transactions expect the hash its
+    /// first transaction stores.
+    fn push_config_writes(&self, out: &mut Vec<(B256, B256)>) {
+        if self.address == ConfigurableAccountsStorage::ADDRESS {
+            out.extend(self.changed_slots.iter().map(|(slot, value)| (*slot, B256::from(*value))));
         }
     }
 
@@ -386,20 +398,23 @@ where
     }
 
     /// Applies canonical state changes and evicts affected Base transactions.
-    pub fn apply_state_diff(
-        &self,
-        diffs: &[AccountStateDiff],
-    ) -> Vec<Arc<ValidPoolTransaction<T>>> {
+    pub fn apply_state_diff(&self, diffs: &[AccountStateDiff]) -> Vec<Arc<ValidPoolTransaction<T>>>
+    where
+        Client: reth_chainspec::ChainSpecProvider<ChainSpec: base_common_chains::Upgrades>,
+    {
         // Keep classification-generation changes atomic with protocol admission.
         let _admission_guard = self.protocol_admission_lock.lock();
         // Advance validator classification generation before dropping guard records.
         self.validator().validator().invalidate_limit_classes(diffs);
         let mut exact = Vec::new();
         let mut advances = Vec::new();
+        let mut config_writes = Vec::new();
         for diff in diffs {
             diff.push_exact_keys(&mut exact);
             diff.push_nonce_advances(&mut advances);
+            diff.push_config_writes(&mut config_writes);
         }
+        let stale_configs = self.resolve_config_writes(&config_writes);
         for store in self.lane_stores() {
             store.pool.write().apply_balance_updates(
                 diffs.iter().filter_map(|diff| Some((diff.address, diff.balance?))),
@@ -453,6 +468,7 @@ where
             let mut guard = self.guard.write();
             let mut dropped = guard.invalidate_exact(exact);
             dropped.extend(behind.into_iter().filter(|hash| guard.release(hash)));
+            dropped.extend(stale_configs.into_iter().filter(|hash| guard.release(hash)));
             for diff in diffs {
                 if let Some(balance) = diff.balance {
                     dropped.extend(guard.on_balance_changed(diff.address, balance));
@@ -483,6 +499,65 @@ where
         let removed = self.remove_from_stores(dropped, RemoveMode::Exact);
         GuardMetrics::record_bulk_invalidations(removed.len(), cause);
         removed
+    }
+
+    /// Returns the watchers of each written configuration-hash slot whose
+    /// claims on that slot no longer hold for its new value: a configuration
+    /// the account no longer has, a second recovery, or a secp256k1 key the
+    /// write retired.
+    fn resolve_config_writes(&self, writes: &[(B256, B256)]) -> Vec<TxHash>
+    where
+        Client: reth_chainspec::ChainSpecProvider<ChainSpec: base_common_chains::Upgrades>,
+    {
+        if writes.is_empty() {
+            return Vec::new();
+        }
+        let watchers: Vec<_> = {
+            let guard = self.guard.read();
+            writes
+                .iter()
+                .map(|(slot, stored)| {
+                    let key = InvalidationKey::Slot {
+                        address: ConfigurableAccountsStorage::ADDRESS,
+                        slot: *slot,
+                    };
+                    (*slot, *stored, guard.watchers(&key))
+                })
+                .collect()
+        };
+        let validator = self.validator().validator();
+        let sidecar = self.sidecar.pool.read();
+        let validity = self.validity.pool.read();
+        let mut stale = Vec::new();
+        for (slot, stored, hashes) in watchers {
+            for hash in hashes {
+                let holds = |transaction: &ValidPoolTransaction<T>| {
+                    transaction.transaction.as_base_tx().is_some_and(|signed| {
+                        validator
+                            .account_claims(signed, transaction.sender())
+                            .iter()
+                            .filter(|claim| {
+                                B256::from(ConfigurableAccountsStorage::config_hash_slot(
+                                    claim.account,
+                                )) == slot
+                            })
+                            .all(|claim| claim.check(stored).is_ok())
+                    })
+                };
+                let still_valid = sidecar
+                    .get(&hash)
+                    .map(|transaction| holds(&transaction))
+                    .or_else(|| validity.get(&hash).map(|transaction| holds(&transaction)))
+                    .or_else(|| {
+                        self.protocol_pool.get(&hash).map(|transaction| holds(&transaction))
+                    })
+                    .unwrap_or(false);
+                if !still_valid {
+                    stale.push(hash);
+                }
+            }
+        }
+        stale
     }
 
     /// Resolves the watchers of each nonce advance. A watcher survives only when
@@ -1707,7 +1782,7 @@ where
 
 impl<Client, S, Evm, T, O> StateDiffInvalidation for BaseTransactionPool<Client, S, Evm, T, O>
 where
-    Client: 'static,
+    Client: reth_chainspec::ChainSpecProvider<ChainSpec: base_common_chains::Upgrades> + 'static,
     Evm: 'static,
     BaseTransactionValidator<Client, T, Evm>: TransactionValidator<Transaction = T>,
     T: BasePooledTx + reth_transaction_pool::EthPoolTransaction + 'static,
@@ -2913,7 +2988,8 @@ mod tests {
     use base_common_consensus::{
         AccountChange, BaseBlock, BasePooledTransaction as ConsensusPooledTransaction,
         BasePrimitives, BaseTransactionSigned, BaseTxEnvelope, Call, Delegation, Predeploys,
-        TxBase, TxBaseConstants, TxBaseSigned, TxDeposit,
+        TxBase, TxBaseAccountConfig, TxBaseAccountOwner, TxBaseConfigAuth, TxBaseConstants,
+        TxBaseSigned, TxDeposit,
     };
     use base_common_evm::BaseSpecId;
     use base_execution_chainspec::BaseChainSpec;
@@ -3241,6 +3317,9 @@ mod tests {
         max_tx_gas_limit: Option<u64>,
         minimum_priority_fee: Option<u128>,
         tx_fee_cap: u128,
+        /// Activate the genesis-only Zenith upgrade (configurable accounts,
+        /// recovery).
+        zenith: bool,
     }
 
     impl Default for PoolPolicies {
@@ -3251,6 +3330,7 @@ mod tests {
                 max_tx_gas_limit: None,
                 minimum_priority_fee: None,
                 tx_fee_cap: 1_000_000_000_000_000_000,
+                zenith: false,
             }
         }
     }
@@ -3276,6 +3356,13 @@ mod tests {
     ) -> (IntegrationPool, MockEthProvider<BasePrimitives, Arc<BaseChainSpec>>) {
         let mut genesis = build_test_genesis_everest();
         genesis.config.chain_id = test_chain_id();
+        if policies.zenith {
+            genesis
+                .config
+                .extra_fields
+                .get_mut("base")
+                .expect("Everest genesis has base upgrades")["zenith"] = 0.into();
+        }
         let chain_spec = Arc::new(BaseChainSpec::from_genesis(genesis));
         let client = MockEthProvider::<BasePrimitives>::new()
             .with_chain_spec(Arc::clone(&chain_spec))
@@ -4717,6 +4804,84 @@ mod tests {
         assert_eq!(*removed[0].hash(), channel_hash);
         assert!(pool.get(&channel_hash).is_none());
         assert!(pool.guard.read().is_empty());
+    }
+
+    /// A self-paid transaction at protocol nonce `nonce` from the configurable
+    /// account of `config`, whose only owner is `owner`.
+    fn configurable_base_tx(
+        owner: &PrivateKeySigner,
+        config: &TxBaseAccountConfig,
+        nonce: u64,
+    ) -> BasePooledTransaction {
+        let account = config.account();
+        let tx = TxBase {
+            chain_id: test_chain_id(),
+            sender: Some(account),
+            nonce_sequence: nonce,
+            max_priority_fee_per_gas: 1_000,
+            max_fee_per_gas: 1_000,
+            gas_limit: 1_000_000,
+            ..Default::default()
+        };
+        let digest = config.owner_digest(tx.sender_signature_hash(), account);
+        let signature = owner.sign_hash_sync(&digest).unwrap().as_bytes();
+        let auth = TxBaseConfigAuth::encode(config, &[&signature]);
+        let signed = TxBaseSigned::new(tx, Bytes::from(auth), Bytes::new());
+        BasePooledTransaction::from_pooled(Recovered::new_unchecked(
+            ConsensusPooledTransaction::Base(signed),
+            account,
+        ))
+    }
+
+    /// A write to a watched configuration hash is checked against each
+    /// watcher's claim: an account's queued follow-up transaction survives its
+    /// first transaction storing the hash it expects, and is dropped once the
+    /// configuration is rotated away.
+    #[tokio::test]
+    async fn configuration_writes_evict_only_transactions_they_make_stale() {
+        let (pool, client) = build_integration_pool_full(
+            PoolConfig::default(),
+            false,
+            PoolPolicies { zenith: true, ..Default::default() },
+        );
+        let owner = signer();
+        let config = TxBaseAccountConfig {
+            salt: B256::repeat_byte(0x61),
+            version: 0,
+            threshold: 1,
+            owners: vec![TxBaseAccountOwner { owner: owner.address(), weight: 1 }],
+        };
+        let account = config.account();
+        fund(&client, account);
+        let first = configurable_base_tx(&owner, &config, 0);
+        let follow_up = configurable_base_tx(&owner, &config, 1);
+        let follow_up_hash = *follow_up.hash();
+        pool.add_transaction(TransactionOrigin::Local, first.clone()).await.unwrap();
+        pool.add_transaction(TransactionOrigin::Local, follow_up).await.unwrap();
+        let slot = B256::from(ConfigurableAccountsStorage::config_hash_slot(account));
+        let config_write = |hash: B256| AccountStateDiff {
+            address: ConfigurableAccountsStorage::ADDRESS,
+            changed_slots: vec![(slot, U256::from_be_bytes(hash.0))],
+            ..Default::default()
+        };
+
+        let removed = pool.apply_state_diff(&[
+            config_write(config.hash()),
+            AccountStateDiff { address: account, nonce: Some(1), ..Default::default() },
+        ]);
+        assert_eq!(
+            removed.iter().map(|transaction| *transaction.hash()).collect::<Vec<_>>(),
+            [*first.hash()],
+            "only the included first transaction leaves"
+        );
+        assert!(pool.get(&follow_up_hash).is_some(), "the follow-up expects the stored hash");
+
+        let removed = pool.apply_state_diff(&[config_write(B256::repeat_byte(0xee))]);
+        assert_eq!(
+            removed.iter().map(|transaction| *transaction.hash()).collect::<Vec<_>>(),
+            [follow_up_hash],
+            "a rotation makes the follow-up stale"
+        );
     }
 
     /// Including a lane head advances the nonce its successors watch. Canonical

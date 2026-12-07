@@ -233,6 +233,9 @@ features! {
         PqVerifyPrecompiles,
         /// Gossip unsafe blocks with scheme-tagged signatures that may be post-quantum.
         PqBlockSigning,
+        /// Accept the seed-ownership recovery authenticator, which hands a secp256k1 account to a
+        /// configurable-account configuration and retires its secp256k1 key.
+        PqAccountRecovery,
     },
 }
 

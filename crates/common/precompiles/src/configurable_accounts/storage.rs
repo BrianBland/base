@@ -66,6 +66,9 @@ impl ConfigurableAccountsStorage<'_> {
         threshold: u8,
         owners: &[IConfigurableAccounts::Owner],
     ) -> Result<TxBaseAccountConfig> {
+        if owners.len() > TxBaseAccountConfig::MAX_OWNERS {
+            return Err(BasePrecompileError::revert(IConfigurableAccounts::InvalidConfig {}));
+        }
         let owners = owners
             .iter()
             .map(|owner| TxBaseAccountOwner { owner: owner.owner, weight: owner.weight })

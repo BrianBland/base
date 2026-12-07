@@ -1,0 +1,20 @@
+[package]
+name = "seedproof-host"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Proves ownership of a secp256k1 account from its BIP-32 seed or BIP-39 mnemonic"
+
+[[bin]]
+name = "seedproof"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+hex = "0.4"
+serde_json = "1"
+borsh = { version = "1.5", features = ["std"] }
+serde = { version = "1.0", features = ["derive"] }
+seedproof-core = { path = "../core" }
+seedproof-methods = { path = "../methods" }
+risc0-zkvm = { version = "=3.1.0", default-features = false, features = ["prove", "disable-dev-mode"] }

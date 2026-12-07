@@ -5,6 +5,7 @@ import { PlaygroundWasm, randomHex } from './playground-wasm.js';
 const $ = (id) => document.getElementById(id);
 const SCHEME_NAMES = { secp256k1: 'secp256k1', falcon512: 'Falcon-512', leansphincs: 'leanSPHINCS' };
 const NONCE_SELECTOR = '0xaffed0e0'; // PqMultisigAccount.nonce()
+const GET_CONFIG_HASH_SELECTOR = 'f96e6ce9'; // IConfigurableAccounts.getConfigHash(address)
 
 const keys = [];
 let wasm;
@@ -415,20 +416,41 @@ onClick('rec-derive', 'rec-out', async () => {
   $('rec-account').textContent = `m/44'/60'/0'/0/${index} → ${recoveryKey.address} (added as key #${recoveryKey.key})`;
 });
 
+let recoveryProof;
+
+// The 1-of-1 configuration owned by the selected PQ key; its hash is the `new_owner` the proof commits to.
+function recoveryRequest(proof) {
+  const owner = selectedKey('rec-owner');
+  return { chain_id: chainId, account: recoveryKey.address, owner: owner.address, proof, nonce: 0, max_fee_per_gas: 0, max_priority_fee_per_gas: 0 };
+}
+
 onClick('rec-prove', 'rec-out', async () => {
   if (!recoveryKey) throw new Error('derive the account first');
-  const owner = selectedKey('rec-owner');
+  const { new_owner } = wasm.call('recovery_tx', { tx: recoveryRequest() });
   const started = performance.now();
   show('rec-out', 'Proving… 0 s');
   const timer = setInterval(() => show('rec-out', `Proving… ${Math.round((performance.now() - started) / 1000)} s`), 1000);
   try {
     const proof = await api('/api/recovery/prove', {
-      mnemonic: $('rec-mnemonic').value, index: recoveryKey.index, chain_id: chainId, account: recoveryKey.address, new_owner: owner.address,
+      mnemonic: $('rec-mnemonic').value, index: recoveryKey.index, chain_id: chainId, account: recoveryKey.address, new_owner,
     });
-    show('rec-out', [`Proof: ${proof.proof_len} B in ${proof.elapsed_ms} ms`, proof.proof]);
+    recoveryProof = { proof: proof.proof, owner: $('rec-owner').value };
+    show('rec-out', [`New owner configuration ${new_owner}.`, `Proof: ${proof.proof_len} B in ${proof.elapsed_ms} ms. Submit it next.`]);
   } finally {
     clearInterval(timer);
   }
+});
+
+onClick('rec-submit', 'rec-out', async () => {
+  if (!recoveryProof) throw new Error('prove ownership first');
+  if ($('rec-owner').value !== recoveryProof.owner) throw new Error('the proof is for another owner; prove again');
+  const tx = { ...recoveryRequest(recoveryProof.proof), nonce: await nonceOf(recoveryKey.address), ...(await fees()) };
+  const built = wasm.call('recovery_tx', { tx });
+  append('rec-out', `Recovery transaction ${built.hash}: ${built.raw_len} B, gas limit ${built.gas_limit}. Sending…`);
+  await rpc('eth_sendRawTransaction', built.raw);
+  const receipt = await waitForReceipt(built.hash);
+  const stored = await rpc('eth_call', { to: '0x813000000000000000000000000000000000aa03', data: `0x${GET_CONFIG_HASH_SELECTOR}${recoveryKey.address.slice(2).toLowerCase().padStart(64, '0')}` }, 'latest');
+  append('rec-out', `Included in block ${BigInt(receipt.blockNumber)}: ${receiptStatus(receipt)}, gas used ${BigInt(receipt.gasUsed)}. getConfigHash = ${stored}.`);
 });
 
 // ---------- start ----------

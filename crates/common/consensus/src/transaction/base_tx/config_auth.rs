@@ -55,8 +55,10 @@ impl TxBaseAccountConfig {
     }
 
     /// Decodes one well-formed configuration from the front of `buf`, stopping
-    /// at the owner limit instead of allocating for an oversized list.
-    fn decode_from(buf: &mut &[u8]) -> Option<Self> {
+    /// at the owner limit instead of allocating for an oversized list. Returns
+    /// `None` for a non-canonical encoding or a configuration outside the
+    /// limits.
+    pub fn decode_from(buf: &mut &[u8]) -> Option<Self> {
         let mut fields = Rlp::list_payload(buf)?;
         let salt = B256::decode(&mut fields).ok()?;
         let version = u64::decode(&mut fields).ok()?;
@@ -84,19 +86,22 @@ impl TxBaseAccountConfig {
 
     /// Whether the owners and threshold are within the limits.
     pub fn is_well_formed(&self) -> bool {
+        if self.owners.len() > Self::MAX_OWNERS {
+            return false;
+        }
         let weight_sum = self.weight_sum();
-        self.owners.len() <= Self::MAX_OWNERS
-            && self.owners.first().is_some_and(|first| !first.owner.is_zero())
+        self.owners.first().is_some_and(|first| !first.owner.is_zero())
             && self.owners.windows(2).all(|pair| pair[0].owner < pair[1].owner)
             && self.owners.iter().all(|owner| owner.weight >= 1)
-            && weight_sum <= u16::from(u8::MAX)
+            && weight_sum <= u32::from(u8::MAX)
             && self.threshold >= 1
-            && u16::from(self.threshold) <= weight_sum
+            && u32::from(self.threshold) <= weight_sum
     }
 
-    /// The sum of all owner weights.
-    fn weight_sum(&self) -> u16 {
-        self.owners.iter().map(|owner| u16::from(owner.weight)).sum()
+    /// The sum of all owner weights. A `u32` cannot overflow for any slice a
+    /// caller can build in memory.
+    fn weight_sum(&self) -> u32 {
+        self.owners.iter().map(|owner| u32::from(owner.weight)).sum()
     }
 
     /// The weight of `owner`, or `None` when it is not an owner.
@@ -408,6 +413,21 @@ mod tests {
         }
         let threshold_zero = raw_config(&rlp(0u64), &rlp(0u8), &two_of_two().owners);
         assert_eq!(TxBaseAccountConfig::decode_exact(&threshold_zero), None);
+    }
+
+    /// A configuration built in memory (as the precompile does from ABI
+    /// arrays) with more owners than the limit is rejected, and weights that
+    /// would overflow a 16-bit sum do not panic.
+    #[test]
+    fn oversized_in_memory_configuration_is_rejected_without_overflow() {
+        let owners = (1..=258u16)
+            .map(|i| TxBaseAccountOwner {
+                owner: Address::left_padding_from(&i.to_be_bytes()),
+                weight: u8::MAX,
+            })
+            .collect::<Vec<_>>();
+        let config = TxBaseAccountConfig { owners, ..two_of_two() };
+        assert!(!config.is_well_formed());
     }
 
     /// Only the canonical encoding decodes: no trailing bytes, no leading

@@ -94,11 +94,13 @@ server, and to no other host.
   "index": 0,
   "chain_id": 84538453,
   "account": "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
-  "new_owner": "0x5B38Da6a701c568545dCfcB03FcB875f56beddC4"
+  "new_owner": "0x445936ccf5f1596b0ad31d00f33f3113034b0bc3204bf0a2f75fed89c37b8ad6"
 }
 ```
 
-`account` must be the address the mnemonic derives at `m/44'/60'/0'/0/{index}` (else 400). Without
+`new_owner` is the configuration hash of the configurable account that takes over (the module's
+`recovery_tx` operation returns it). `account` must be the address the mnemonic derives at
+`m/44'/60'/0'/0/{index}` (else 400). Without
 `--recovery-prover` the response is 501 `{"error": "prover not configured", "code":
 "prover_not_configured"}`. Otherwise the server runs the command with no arguments and writes to its standard
 input
@@ -111,7 +113,10 @@ input
 }
 ```
 
-The command must print `{"proof": "0x…"}` on standard output and exit 0. The response is 200
+The command must print `{"proof": "0x…"}` on standard output and exit 0; `proof` is `system || proof bytes`,
+the `proof` field of the recovery auth blob. `etc/tools/pq-recovery-prover`'s `seedproof` binary is such a
+command: without `hash_id` in its input it proves knowledge of the BIP-39 seed (`hash_id = 1`, about 3
+minutes), not of the mnemonic itself. The response is 200
 `{"proof": "0x…", "proof_len": 1234, "elapsed_ms": 5678}`; a failing, timed-out or unparsable prover is 502
 `{"error": "prover failed: …", "code": "prover_failed"}`. The mnemonic is passed on standard input so it never
 appears in a process list.
@@ -125,7 +130,7 @@ appears in a process list.
 | Send | Sends the same transfer from a PQ key (named sender) and a secp256k1 key (bare sender) as Base transactions; shows raw size, auth-blob size, intrinsic gas, hash, receipt status and gas used side by side. |
 | Precompiles | Signs a message, calls the scheme's verify precompile with `eth_call` and `eth_estimateGas`, and lets you corrupt one byte of the input to see it fail. |
 | 2-of-2 | Deploys `PqMultisigAccount` with a secp256k1 and a PQ owner, funds it, executes a transfer with both signatures, and shows that each signature alone reverts. A marked placeholder holds the native configurable account (spec section 4). |
-| Recovery | Derives an account from a mnemonic, picks a PQ key as new owner, and calls `/api/recovery/prove`, showing progress and proof size. |
+| Recovery | Derives an account from a mnemonic, picks a PQ key as the 1-of-1 owner of the configuration that takes over, calls `/api/recovery/prove`, then builds and submits the recovery transaction and reads `getConfigHash` (spec section 8.2). |
 
 ## Tests
 

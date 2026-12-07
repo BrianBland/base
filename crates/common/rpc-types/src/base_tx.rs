@@ -394,25 +394,6 @@ mod tests {
         assert_eq!(signed(&tx).sender_auth().len(), K1_SIGNATURE_LEN);
     }
 
-    /// A named blob of the wrong length for its authenticator is malformed.
-    #[test]
-    fn oversized_named_pq_payer_auth_is_malformed() {
-        let scheme = PqScheme::LeanSphincs;
-        let mut blob = scheme.authenticator().to_vec();
-        blob.resize(20 + scheme.public_key_len() + scheme.signature_len() + 1, 0x11);
-        let request: BaseTransactionRequest = serde_json::from_value(json!({
-            "sender": SENDER,
-            "calls": [],
-            "payer": address!("00000000000000000000000000000000000000b2"),
-            "payerAuth": hex::encode_prefixed(blob),
-        }))
-        .unwrap();
-        assert_eq!(
-            request.to_base_tx_simulation_tx(CHAIN_ID, GAS_CAP).unwrap_err(),
-            TxBaseSimulationRequestError::Structural(TxBaseStructuralError::MalformedPayerAuth)
-        );
-    }
-
     /// A supplied configurable-account blob is kept as is: its configuration
     /// and signature entries price it.
     #[test]

@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use alloy_primitives::Bytes;
+use alloy_primitives::{B256, Bytes};
 use axum::http::StatusCode;
 use base_pq_playground_wasm::PlaygroundKey;
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,8 @@ pub struct RecoveryRequest {
     pub chain_id: u64,
     /// The secp256k1 account being recovered.
     pub account: String,
-    /// The PQ account that becomes its owner.
+    /// `config_hash` of the configurable-account configuration that becomes its owner (spec section
+    /// 8.2), 32-byte hex.
     pub new_owner: String,
 }
 
@@ -64,11 +65,15 @@ impl RecoveryProver {
     /// command's input and output).
     ///
     /// # Errors
-    /// 400 for invalid addresses or a mnemonic that does not derive `account`, 501 without a prover,
+    /// 400 for an invalid address or configuration hash or a mnemonic that does not derive `account`,
+    /// 501 without a prover,
     /// 502 when the prover fails, times out or prints no proof.
     pub async fn prove(&self, request: RecoveryRequest) -> Result<RecoveryProof, ApiError> {
         let account = ApiError::parse_address("account", &request.account)?;
-        let new_owner = ApiError::parse_address("new_owner", &request.new_owner)?;
+        let new_owner: B256 = request
+            .new_owner
+            .parse()
+            .map_err(|_| ApiError::bad_request("new_owner must be a 32-byte configuration hash"))?;
         let derived = PlaygroundKey::from_mnemonic(&request.mnemonic, request.index)
             .map_err(|error| ApiError::bad_request(error.to_string()))?
             .address();

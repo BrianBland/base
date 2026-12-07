@@ -28,8 +28,9 @@ pub enum TxAuthError {
 
     /// A named sender or payer selects an authenticator other than
     /// [`K1_AUTHENTICATOR`](base_common_consensus::TxBaseConstants::K1_AUTHENTICATOR),
-    /// a post-quantum one and the configurable-account one, or one of the
-    /// latter before `PqTransactionAuth` is active.
+    /// a post-quantum one, the configurable-account one and (for a sender) the
+    /// recovery one, or one of the latter before its feature is active, or the
+    /// recovery one in a build without the `pq-recovery` cargo feature.
     #[error("unsupported authenticator")]
     UnsupportedAuthenticator,
 
@@ -55,7 +56,8 @@ pub enum TxAuthError {
     #[error("malformed configurable-account authorization")]
     MalformedConfigAuth,
 
-    /// A version-0 configuration does not derive the named account.
+    /// A version-0 configuration does not derive the named account, which has
+    /// no stored configuration hash.
     #[error("configuration does not derive the named account")]
     ConfigAccountMismatch,
 
@@ -72,8 +74,9 @@ pub enum TxAuthError {
     #[error("signatures are not in ascending owner order")]
     SignersNotAscending,
 
-    /// The threshold was already met before the last signature.
-    #[error("superfluous signature after the threshold is met")]
+    /// The signer set is not minimal: without one of its signers (its lightest)
+    /// it still meets the threshold.
+    #[error("superfluous signature: the threshold is met without one signer")]
     SuperfluousSignature,
 
     /// The signers' weights do not reach the threshold.
@@ -85,6 +88,26 @@ pub enum TxAuthError {
     /// configuration is not version 0.
     #[error("configuration does not match the stored configuration hash")]
     StaleAccountConfig,
+
+    /// A recovery auth blob is malformed: bad RLP, trailing bytes, an unknown
+    /// `hash_id`, a configuration outside the limits, or an empty or oversized
+    /// proof.
+    #[error("malformed recovery authorization")]
+    MalformedRecoveryAuth,
+
+    /// A recovery proof names no allowed proof system or does not verify for
+    /// the sender, the new configuration, the chain and the `hash_id`.
+    #[error("recovery proof does not verify")]
+    InvalidRecoveryProof,
+
+    /// A recovery of an account that already has a stored configuration hash.
+    #[error("account already has a configuration")]
+    AccountAlreadyConfigured,
+
+    /// A secp256k1 signature by an account that has a stored configuration
+    /// hash: its secp256k1 key no longer authorizes anything.
+    #[error("the account's secp256k1 key is retired")]
+    RetiredSecp256k1Key,
 
     /// More than [`base_common_consensus::TxBaseConstants::MAX_ACCOUNT_CHANGES_PER_TX`]
     /// account changes in a single transaction.

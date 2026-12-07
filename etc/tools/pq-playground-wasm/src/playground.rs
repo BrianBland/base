@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::{
     BaseTxRequest, BaseTxSigner, ConfigurableAccount, Eip1559Request, MultisigSigners,
-    PlaygroundCall, PlaygroundError, PlaygroundKey, PlaygroundScheme, PqMultisig,
+    PlaygroundCall, PlaygroundError, PlaygroundKey, PlaygroundScheme, PqMultisig, RecoveryTxRequest,
 };
 
 /// One playground operation; see the crate README for each operation's result.
@@ -54,6 +54,11 @@ pub enum PlaygroundRequest {
         key: usize,
         /// The transaction.
         tx: Eip1559Request,
+    },
+    /// The configuration hash of a seed-ownership recovery and, with a proof, its transaction.
+    RecoveryTx {
+        /// The recovery.
+        tx: RecoveryTxRequest,
     },
     /// Input for the verify precompile of a PQ key's scheme.
     PrecompileInput {
@@ -173,6 +178,7 @@ impl Playground {
             }
             PlaygroundRequest::BaseTx { key, tx } => to_value(tx.sign(self.key(key)?)),
             PlaygroundRequest::Eip1559Tx { key, tx } => to_value(tx.sign(self.key(key)?)?),
+            PlaygroundRequest::RecoveryTx { tx } => to_value(tx.build()),
             PlaygroundRequest::PrecompileInput { key, hash } => {
                 let (precompile, input) = self.key(key)?.precompile_input(hash)?;
                 json!({

@@ -53,8 +53,8 @@ use alloy_primitives::{Address, B256, Bytes, U256, address};
 use base_common_consensus::{Predeploys, TxBaseConstants};
 use base_common_precompiles::{ConfigurableAccountsStorage, NonceManagerStorage, TxContextStorage};
 use base_execution_base_tx::{
-    FeeCheck, FeeError, IntrinsicGas, NonceMode, NonceValidator, ResolvedSender,
-    TransactionAuthorizer, TxBaseGasSchedule,
+    AccountConfigClaim, FeeCheck, FeeError, IntrinsicGas, NonceMode, NonceValidator,
+    ResolvedSender, TransactionAuthorizer, TxAuthFeatures, TxBaseGasSchedule,
 };
 use base_precompile_storage::{JournalStorageProvider, StorageCtx};
 use revm::{
@@ -891,8 +891,8 @@ impl TxBaseExecutor {
         // to; before a payer has signed (a stub that does not recover) the payer
         // is unknown and published as `UNSIGNED_OPEN_PAYER`, never the sender.
         let payer = signed.resolved_payer(sender).unwrap_or(Self::UNSIGNED_OPEN_PAYER);
-        let pq_auth = ctx.cfg().spec().is_feature_enabled(BaseFeature::PqTransactionAuth);
-        TransactionAuthorizer::check(signed, pq_auth).map_err(BaseTransactionError::base_tx)?;
+        let features = Self::auth_features(ctx.cfg().spec());
+        TransactionAuthorizer::check(signed, features).map_err(BaseTransactionError::base_tx)?;
 
         let internals = EvmInternals::from_context(ctx);
         let mut provider = JournalStorageProvider::new(internals, Address::ZERO);
@@ -904,6 +904,20 @@ impl TxBaseExecutor {
             //    is rejected before the delegation is installed.
             let (intrinsic, execution_gas_available) =
                 Self::resolve_execution_gas(signed, sender, gas_limit)?;
+
+            // 1b. The sender's and payer's claims on their stored configuration
+            //     hash, as execution checks them but without any signature or
+            //     proof: a stale configuration, a repeated recovery or a retired
+            //     secp256k1 key fails here, and a first use or a recovery records
+            //     its hash so the calls see the state they would on inclusion.
+            let open_payer_claim = (signed.tx().is_open_payer() && features.account_recovery)
+                .then(|| AccountConfigClaim::secp256k1_key(payer))
+                .filter(|claim| claim.account != Self::UNSIGNED_OPEN_PAYER);
+            Self::apply_account_claims(
+                sctx,
+                TransactionAuthorizer::declared_claims(signed, sender, features)
+                    .chain(open_payer_claim),
+            )?;
 
             // 2. Install the delegation so the calls run against post-change
             //    code.
@@ -978,7 +992,7 @@ impl TxBaseExecutor {
         let fee_charge_disabled = ctx.cfg().is_fee_charge_disabled();
         // Consensus-critical: post-quantum authenticators are accepted only from
         // `PqTransactionAuth`, on every path that executes the transaction.
-        let pq_auth = ctx.cfg().spec().is_feature_enabled(BaseFeature::PqTransactionAuth);
+        let features = Self::auth_features(ctx.cfg().spec());
         // Validity bounds are normalized to Unix milliseconds (seconds bounds are
         // scaled by 1000 per EIP-8430 Timestamp Normalization); `0` stays `0`
         // (disabled). The nonce-free replay ring records this normalized upper
@@ -1019,7 +1033,8 @@ impl TxBaseExecutor {
             //    validate the nonce against the pre-transaction state, before any
             //    authentication or delegation work, so a stale transaction fails
             //    on a single read.
-            TransactionAuthorizer::check(signed, pq_auth).map_err(BaseTransactionError::base_tx)?;
+            TransactionAuthorizer::check(signed, features)
+                .map_err(BaseTransactionError::base_tx)?;
             let resolved_sender =
                 ResolvedSender::resolve(signed).map_err(BaseTransactionError::base_tx)?;
             let sender = resolved_sender.account();
@@ -1036,27 +1051,38 @@ impl TxBaseExecutor {
             )
             .map_err(BaseTransactionError::base_tx)?;
 
+            // 1b. Before any signature or proof verification: the gas floor and
+            //     the per-transaction cap, which are pure, and the claims the
+            //     auth blobs declare on the stored configuration hashes (a stale
+            //     configuration, a repeated recovery, a retired secp256k1 key).
+            let (intrinsic, execution_gas_available) =
+                Self::resolve_execution_gas(signed, sender, gas_limit)?;
+            // EIP-7825: the transaction may consume `gas_limit` plus the payer
+            // authentication metered on top of it, and that total is bounded by
+            // the per-transaction gas cap (from Azul).
+            if FeeCheck::max_chargeable_gas(gas_limit, intrinsic.payer_auth_cost) > tx_gas_limit_cap
+            {
+                return Err(BaseTransactionError::base_tx(
+                    "transaction gas exceeds the EIP-7825 per-transaction cap",
+                ));
+            }
+            for claim in TransactionAuthorizer::declared_claims(signed, sender, features) {
+                Self::check_account_claim(sctx, &claim)?;
+            }
+
             // 2. Authenticate the sender and payer by secp256k1 recovery,
-            //    post-quantum verification or configurable-account owner
-            //    signatures. This reads no state.
-            let authorized = TransactionAuthorizer::authorize(signed, resolved_sender, pq_auth)
+            //    post-quantum verification, configurable-account owner
+            //    signatures or a recovery proof. This reads no state.
+            let authorized = TransactionAuthorizer::authorize(signed, resolved_sender, features)
                 .map_err(BaseTransactionError::base_tx)?;
             let payer = authorized.payer;
 
-            // 2b. A configurable sender or payer must have authorized under the
-            //     configuration stored for it. Its first included transaction
-            //     records that configuration's hash; like the nonce advance, the
-            //     write is outside the calls' checkpoints and survives a revert.
-            for claim in authorized.account_configs() {
-                let mut accounts = ConfigurableAccountsStorage::new(sctx);
-                let stored =
-                    accounts.config_hash(claim.account).map_err(BaseTransactionError::base_tx)?;
-                if claim.check(stored).map_err(BaseTransactionError::base_tx)? {
-                    accounts
-                        .initialize_config_hash(claim.account, claim.config_hash)
-                        .map_err(BaseTransactionError::base_tx)?;
-                }
-            }
+            // 2b. Every claim, now including an open payer's, must hold against
+            //     the stored configuration hashes. A configurable account's first
+            //     included transaction and a recovery record the configuration's
+            //     hash; like the nonce advance, the write is outside the calls'
+            //     checkpoints and survives a revert.
+            Self::apply_account_claims(sctx, authorized.account_configs().copied())?;
 
             // 3. Install the delegation indicator.
             if let Some(delegation) = &authorized.delegation {
@@ -1079,19 +1105,6 @@ impl TxBaseExecutor {
                     .map_err(BaseTransactionError::base_tx)?;
                 false
             };
-
-            // 5. Intrinsic gas under the Base transaction schedule.
-            let (intrinsic, execution_gas_available) =
-                Self::resolve_execution_gas(signed, sender, gas_limit)?;
-            // EIP-7825: the transaction may consume `gas_limit` plus the payer
-            // authentication metered on top of it, and that total is bounded by
-            // the per-transaction gas cap (from Azul).
-            if FeeCheck::max_chargeable_gas(gas_limit, intrinsic.payer_auth_cost) > tx_gas_limit_cap
-            {
-                return Err(BaseTransactionError::base_tx(
-                    "transaction gas exceeds the EIP-7825 per-transaction cap",
-                ));
-            }
 
             // 6. Fee caps and, when fees will be charged, the payer's balance. A
             //    fee-free execution reads nothing from the payer here, matching
@@ -1858,6 +1871,43 @@ impl TxBaseExecutor {
                 BaseTransactionError::base_tx("Base transaction gas limit is below intrinsic gas")
             })?;
         Ok((intrinsic, execution_gas_available))
+    }
+
+    /// The authenticators active under `spec`.
+    pub const fn auth_features(spec: BaseSpecId) -> TxAuthFeatures {
+        TxAuthFeatures {
+            pq_auth: spec.is_feature_enabled(BaseFeature::PqTransactionAuth),
+            account_recovery: spec.is_feature_enabled(BaseFeature::PqAccountRecovery),
+        }
+    }
+
+    /// Checks `claim` against the stored configuration hash of its account and
+    /// returns whether it records its hash.
+    fn check_account_claim(
+        sctx: StorageCtx<'_>,
+        claim: &AccountConfigClaim,
+    ) -> Result<bool, BaseTransactionError> {
+        let stored = ConfigurableAccountsStorage::new(sctx)
+            .config_hash(claim.account)
+            .map_err(BaseTransactionError::base_tx)?;
+        claim.check(stored).map_err(BaseTransactionError::base_tx)
+    }
+
+    /// Checks every claim in order and records the hash of each one that is a
+    /// configurable account's first use or a recovery, so a later claim on the
+    /// same account sees it.
+    fn apply_account_claims(
+        sctx: StorageCtx<'_>,
+        claims: impl IntoIterator<Item = AccountConfigClaim>,
+    ) -> Result<(), BaseTransactionError> {
+        for claim in claims {
+            if Self::check_account_claim(sctx, &claim)? {
+                ConfigurableAccountsStorage::new(sctx)
+                    .initialize_config_hash(claim.account, claim.config_hash)
+                    .map_err(BaseTransactionError::base_tx)?;
+            }
+        }
+        Ok(())
     }
 
     /// The rejection for a payer whose balance cannot cover the worst-case fee.
