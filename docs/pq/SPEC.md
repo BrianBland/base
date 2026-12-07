@@ -1,0 +1,260 @@
+# Post-quantum Base prototype: specification
+
+This document specifies the post-quantum (PQ) prototype of Base: two PQ signature schemes
+(Falcon FN-DSA-512 and leanSPHINCS) for Base transactions (type `0x79`, EIP-8430), verify precompiles
+for both, configurable multi-owner accounts (for example 2-of-2 secp256k1 + PQ), and PQ signing of
+unsafe blocks on consensus p2p. It is the source of truth for the implementation packets tracked in
+[TASKS.md](TASKS.md). Gas constants marked *provisional* are replaced by the measured values in
+`MEASUREMENTS.md` once they exist.
+
+This is a prototype. Nothing here is scheduled for a production network.
+
+## 1. Activation
+
+Every behavior below is gated on the existing genesis-only `Zenith` upgrade, through new `BaseFeature`
+variants. `Zenith` already implies `Everest` (Base transactions). Run a devnet with it using
+`just devnet up-single zenith`.
+
+| `BaseFeature` | Behavior |
+|---|---|
+| `PqTransactionAuth` | PQ and configurable-account authenticators in Base transactions (sections 3, 4, 6) |
+| `PqVerifyPrecompiles` | Verify precompiles at `0x0201` and `0x0202` (section 5) |
+| `PqBlockSigning` | PQ-signed unsafe block gossip (section 7) |
+
+Before `Zenith`, every rule in this document is inactive and existing behavior is unchanged.
+
+## 2. Schemes, keys and addresses
+
+| Scheme | `id` | Authenticator and precompile address | Public key | Signature | Implementation |
+|---|---|---|---|---|---|
+| secp256k1 | `0x00` | `0x…0001` | recovered | 65 bytes | existing |
+| Falcon FN-DSA-512 | `0x01` | `0x…0201` | 897 bytes | 666 bytes | `fn-dsa` 0.4, `logn = 9`, raw message, no context |
+| leanSPHINCS | `0x02` | `0x…0202` | 32 bytes | 7740 bytes | `lean_sphincs` from leanVM at `b813e679` |
+
+The signed message is always a 32-byte hash.
+
+A PQ key controls the account at
+
+```text
+address = keccak256(authenticator || public_key)[12..]
+```
+
+The authenticator is in the preimage so key bytes cannot be reinterpreted under another scheme. A PQ
+address is an ordinary 20-byte address: it can hold balance and code, receive transfers, and be named
+anywhere an address is expected (fee recipient, contract owner, the L1 `unsafeBlockSigner` slot).
+
+Non-goals: recovering a public key from a signature (neither scheme supports it), storing public keys
+onchain (authorization stays stateless for single-key accounts), and PQ signatures on legacy, EIP-1559,
+or EIP-7702 transactions. A PQ account transacts only through Base transactions.
+
+## 3. Base transaction authentication
+
+Today a named sender or payer authenticates with `K1_AUTHENTICATOR || r || s || v` (85 bytes). This
+generalizes to a set of authenticators selected by the first 20 bytes of the auth blob:
+
+```text
+sender_auth = authenticator(20) || payload
+```
+
+| Authenticator | Payload | Accepted when |
+|---|---|---|
+| `0x…0001` (k1) | `r || s || v` (65) | recovers to the named account (unchanged) |
+| `0x…0201` (Falcon-512) | `public_key(897) || signature(666)` | `address(public_key) == account` and the signature verifies over the signature hash |
+| `0x…0202` (leanSPHINCS) | `public_key(32) || signature(7740)` | same |
+| `0x…aa03` (configurable account) | `rlp([config, signatures])` | section 4 |
+
+Rules:
+
+- PQ and configurable-account authenticators are valid only on the **named** paths: `tx.sender` is set,
+  or `tx.payer` is a named address. The bare paths (empty `sender`, open payer) stay 65-byte secp256k1
+  only, because they rely on public-key recovery.
+- The signature hash is unchanged: `sender_signature_hash()` for the sender and
+  `payer_signature_hash(sender)` for the payer.
+- The payload length must be exact for its scheme. Any other length is a structural error, rejected
+  before any signature work.
+- An authenticator other than the four above is rejected with `UnsupportedAuthenticator`, as today.
+- Before `PqTransactionAuth` is active, only `0x…0001` is accepted.
+- The transaction hash still covers both auth blobs, as today.
+
+Examples (sender named, self-paid):
+
+| Case | `sender_auth` length | Result |
+|---|---|---|
+| Falcon key `K`, `sender = address(K)`, valid signature | 1583 | accepted |
+| Same, `sender` is some other address | 1583 | `SignerMismatch` |
+| Same, one signature bit flipped | 1583 | `SignatureRecovery` |
+| Falcon authenticator with a 665-byte signature | 1582 | structural error |
+| leanSPHINCS key, valid signature | 7792 | accepted |
+| Falcon authenticator, empty `sender` | 1583 | structural error (bare path is k1 only) |
+
+### Intrinsic gas
+
+`sender_auth_cost` and `payer_auth_cost` become a function of the authenticator:
+
+```text
+auth_cost(k1)      = 3,000 + 2,100                                   (unchanged: 5,100)
+auth_cost(pq)      = AUTH_EXEC[scheme] + 2,100 + AUTH_BYTE_COST * len(auth blob)
+auth_cost(config)  = 2,100 + CONFIG_SLOAD_COST + AUTH_BYTE_COST * len(auth blob)
+                     + sum over owner signatures of AUTH_EXEC[scheme of that signature]
+```
+
+| Constant | Provisional value | Basis |
+|---|---|---|
+| `AUTH_EXEC[k1]` | 3,000 | `ECRECOVER` |
+| `AUTH_EXEC[falcon512]` | 3,000 | set to `3,000 × t_verify / t_ecrecover` after measurement |
+| `AUTH_EXEC[leansphincs]` | 6,000 | same |
+| `AUTH_BYTE_COST` | 16 | EIP-2028 non-zero calldata byte; PQ auth bytes are high-entropy |
+| `CONFIG_SLOAD_COST` | 2,100 | one cold storage read of the configuration hash |
+
+A secp256k1 auth blob stays unmetered per byte (its 85 bytes are covered by the 5,100). PQ auth bytes
+are metered because they are 18 to 92 times larger and would otherwise be free data availability.
+`auth_cost` is part of `sender_floor`, as `sender_auth` is today.
+
+## 4. Configurable accounts
+
+A configurable account is controlled by a weighted set of owner keys, following Tempo's configurable
+accounts (TIP-1107) adapted to Base transactions. Only a 32-byte configuration hash is stored onchain;
+each transaction carries the configuration preimage and the owner signatures.
+
+```text
+config     = rlp([salt(bytes32), version(uint64), threshold(uint8), owners])
+owners     = [[owner_address, weight(uint8)], ...]
+config_hash(config) = keccak256("base:configurable-account:config" || config)
+account    = config_hash(config with version = 0)[12..]
+```
+
+- `owners`: 1 to 48 entries, strictly ascending by `owner_address`, non-zero addresses, each weight at
+  least 1, weights summing to at most 255.
+- `threshold`: 1 to 255, at most the sum of all weights.
+- An owner address is a secp256k1 address or a PQ address (section 2). A 2-of-2 secp256k1 + Falcon
+  account is `threshold = 2` with two weight-1 owners.
+- The account address is fixed for the life of the account: it commits to the version-0 configuration.
+
+State lives in the configurable-account precompile at `0x813000000000000000000000000000000000aa03`:
+`config_hash_of[account]`, zero until the account's first transaction.
+
+### Authorizing a transaction
+
+`sender_auth = 0x…aa03 || rlp([config, signatures])`, where each element of `signatures` is one owner's
+proof in the single-key form of section 3:
+
+- 65 bytes `r || s || v`: the owner is the recovered address;
+- `pq_authenticator || public_key || signature`: the owner is `address(public_key)`.
+
+Every owner signs
+
+```text
+owner_digest = keccak256("base:configurable-account:signature" || signature_hash || account || uint64(version))
+```
+
+where `signature_hash` is the transaction's sender (or payer) signature hash. Validation, in order:
+
+1. `config` is well formed (limits above).
+2. If `config_hash_of[account]` is zero: `version == 0` and `account == config_hash(config)[12..]`.
+   Otherwise `config_hash(config) == config_hash_of[account]`.
+3. `signatures` has 1 to 8 entries, each resolves to an owner in `owners`, in strictly ascending owner
+   address order (so no owner signs twice).
+4. Every signature verifies over `owner_digest`.
+5. The signers' weights sum to at least `threshold`, and the threshold is **not** already met before
+   the last signature. A superfluous signature is rejected, so a third party cannot strip one to mint
+   a second transaction hash.
+
+On the account's first included transaction the execution layer writes `config_hash_of[account]`. The
+write persists even if the transaction's calls revert.
+
+Unlike single-key authentication, step 2 reads state. The pool validates against the latest state;
+block execution re-validates and a transaction whose configuration is stale is not includable.
+
+### Changing the configuration
+
+The account calls the precompile:
+
+```solidity
+interface IConfigurableAccounts {
+    struct Owner { address owner; uint8 weight; }
+    event ConfigUpdated(address indexed account, bytes32 salt, uint64 version, uint8 threshold, Owner[] owners);
+
+    function getConfigHash(address account) external view returns (bytes32);
+    function deriveAccount(bytes32 salt, uint8 threshold, Owner[] calldata owners) external pure returns (address);
+    function updateConfig(bytes calldata currentConfig, uint8 threshold, Owner[] calldata owners) external;
+}
+```
+
+`updateConfig` requires `msg.sender` to be the account, `config_hash(currentConfig)` to equal the stored
+hash, and the new owner set to be well formed. It stores the hash of
+`[salt, version + 1, threshold, owners]` and emits `ConfigUpdated`. Because owners sign over `version`,
+signatures made for an old configuration do not authorize under the new one.
+
+### Solidity account
+
+The same 2-of-2 policy is also provided as a contract, `PqMultisigAccount`, which checks a secp256k1
+signature with `ecrecover` and a PQ signature with a verify precompile (section 5), then executes a
+call. Any account can relay to it. It exists to compare contract-level cost against native
+configurable accounts.
+
+## 5. Verify precompiles
+
+| Address | Scheme | Input | Provisional gas |
+|---|---|---|---|
+| `0x…0201` | Falcon-512 | `message(32) || public_key(897) || signature(666)` = 1595 bytes | 3,000 |
+| `0x…0202` | leanSPHINCS | `message(32) || public_key(32) || signature(7740)` = 7804 bytes | 6,000 |
+
+- Output: 32 bytes with value 1 when the signature verifies; **empty** output otherwise, including for
+  any input of the wrong length. This matches `P256VERIFY` (RIP-7212).
+- Gas is flat and charged whether or not verification succeeds. Insufficient gas is out-of-gas.
+- The precompiles are stateless and identical in every execution path (revm, evm2, proofs).
+
+## 6. Transaction pool and block building
+
+- A PQ Base transaction is at most 7,792 + ordinary fields bytes, well under the pool's default
+  128 KiB input limit. No limit changes.
+- Signature verification cost moves from about one secp256k1 recovery to one PQ verification per auth
+  blob. The pool verifies at admission; block execution verifies again. Measured in `MEASUREMENTS.md`.
+
+## 7. Unsafe block signing on consensus p2p
+
+The sequencer's signature over each unsafe block may use a PQ scheme. The signer's identity stays a
+20-byte address, so the L1 `SystemConfig.unsafeBlockSigner` slot and the rollup config need no format
+change: for a PQ signer it holds the PQ address of section 2.
+
+The signed message is unchanged: `PayloadHash::signature_message(chain_id)`.
+
+When `PqBlockSigning` is active, blocks are gossiped on a new topic version (`v5`) whose envelope
+replaces the fixed 65-byte signature prefix with a tagged signature:
+
+```text
+snappy( scheme_id(1) || public_key || signature || parent_beacon_block_root(32) || ssz(payload) )
+```
+
+| `scheme_id` | `public_key` | `signature` |
+|---|---|---|
+| `0x00` secp256k1 | absent | 65 bytes |
+| `0x01` Falcon-512 | 897 bytes | 666 bytes |
+| `0x02` leanSPHINCS | 32 bytes | 7740 bytes |
+
+A receiver computes the signer address (recovery for secp256k1, `address(public_key)` otherwise),
+requires it to equal the expected unsafe block signer, and for PQ schemes verifies the signature. An
+unknown `scheme_id` or a truncated prefix is rejected. Setting the unsafe block signer to a PQ address
+therefore makes a secp256k1-signed block unacceptable: no secp256k1 key recovers to that address.
+
+The sequencer selects its key with `--p2p.sequencer.pq-scheme <falcon512|leansphincs>` and
+`--p2p.sequencer.pq-seed <32-byte hex>` in place of `--p2p.sequencer.key`.
+
+Out of scope here: the remote signer, libp2p/discv5 node identity keys, and Noise/RLPx transport
+encryption. They are classical and are listed in `REPORT.md` as follow-up work.
+
+## 8. Stretch: signature aggregation and seed-ownership recovery
+
+Specified in their own sections once the measurements in `TASKS.md` items X1a and X2a decide their
+shape.
+
+## 9. Security notes
+
+- A 20-byte address gives about 80 bits of quantum preimage resistance (Grover) for the binding
+  between a PQ public key and its account. This matches every other address-based commitment in the
+  EVM today and is the weakest link of the design; a production design should consider 32-byte account
+  identifiers.
+- Existing secp256k1 accounts remain forgeable by a quantum attacker once their public key is known.
+  This prototype adds PQ accounts; it does not disable secp256k1. See seed-ownership recovery.
+- `fn-dsa` signing uses floating-point arithmetic; the crate documents its constant-time posture.
+  leanSPHINCS relies only on Keccak.
