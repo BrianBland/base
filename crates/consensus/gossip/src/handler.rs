@@ -146,6 +146,12 @@ impl BlockHandler {
         .find_map(|(version, known)| (known.hash() == *topic).then_some(version))
     }
 
+    /// Whether a peer subscribed to `peer_topics` gossips blocks: it is subscribed to any block
+    /// topic version, including v5 alone once v4 has retired.
+    pub fn gossips_blocks<'a>(&self, peer_topics: impl IntoIterator<Item = &'a TopicHash>) -> bool {
+        peer_topics.into_iter().any(|topic| self.topic_version(topic).is_some())
+    }
+
     /// Returns the non-retired gossip topics at a local Unix timestamp.
     ///
     /// Future topics remain subscribed ahead of activation so the mesh is ready
@@ -318,6 +324,18 @@ mod tests {
         assert_eq!(handler.topics_at(0), [v4.clone(), v5.clone()]);
         assert_eq!(handler.topics_at(159), [v4, v5.clone()]);
         assert_eq!(handler.topics_at(160), [v5]);
+    }
+
+    #[test]
+    fn peers_subscribed_to_any_block_topic_gossip_blocks() {
+        let (_, signer) = tokio::sync::watch::channel(Address::ZERO);
+        let handler = BlockHandler::new(zenith_config(100), signer);
+        let unrelated = TopicHash::from_raw("/optimism/8453/0/unrelated");
+
+        assert!(handler.gossips_blocks([&handler.blocks_v5_topic.hash()]));
+        assert!(handler.gossips_blocks([&unrelated, &handler.blocks_v1_topic.hash()]));
+        assert!(!handler.gossips_blocks([&unrelated]));
+        assert!(!handler.gossips_blocks([]));
     }
 
     #[test]

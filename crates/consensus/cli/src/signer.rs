@@ -3,7 +3,7 @@
 //! This module defines argument types for configuring block signing,
 //! supporting local secp256k1 keys, local post-quantum keys, and remote signers.
 
-use std::{fmt, path::PathBuf, str::FromStr, sync::Arc};
+use std::{ffi::OsStr, fmt, path::PathBuf, str::FromStr, sync::Arc};
 
 use alloy_primitives::{Address, B256};
 use alloy_signer::{Signer, k256::ecdsa};
@@ -12,8 +12,9 @@ use base_common_pq::{PqScheme, PqSigner};
 use base_consensus_peers::SecretKeyLoader;
 use base_consensus_sources::{BlockSigner, ClientCert, RemoteSigner};
 use clap::{
-    Parser,
+    Arg, Command, Parser,
     builder::{PossibleValuesParser, TypedValueParser},
+    error::ErrorKind,
 };
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use url::Url;
@@ -25,6 +26,7 @@ pub struct SignerArgs {
     #[arg(
         long = "p2p.sequencer.key",
         env = "BASE_NODE_P2P_SEQUENCER_KEY",
+        value_parser = SecretB256Parser,
         conflicts_with = "endpoint"
     )]
     pub sequencer_key: Option<B256>,
@@ -52,6 +54,7 @@ pub struct SignerArgs {
     #[arg(
         long = "p2p.sequencer.pq-seed",
         env = "BASE_NODE_P2P_SEQUENCER_PQ_SEED",
+        value_parser = SecretB256Parser.map(PqSeed),
         requires = "sequencer_pq_scheme",
         hide_env_values = true
     )]
@@ -104,17 +107,34 @@ pub struct SignerArgs {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct PqSeed(pub B256);
 
-impl FromStr for PqSeed {
-    type Err = <B256 as FromStr>::Err;
-
-    fn from_str(seed: &str) -> Result<Self, Self::Err> {
-        seed.parse().map(Self)
-    }
-}
-
 impl fmt::Debug for PqSeed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PqSeed(<redacted>)")
+    }
+}
+
+/// Parses a secret 32-byte hex value. Unlike clap's inferred parser, its error never echoes the
+/// supplied value, so a malformed secret is not printed at startup.
+#[derive(Debug, Clone, Copy)]
+pub struct SecretB256Parser;
+
+impl TypedValueParser for SecretB256Parser {
+    type Value = B256;
+
+    fn parse_ref(
+        &self,
+        cmd: &Command,
+        arg: Option<&Arg>,
+        value: &OsStr,
+    ) -> Result<B256, clap::Error> {
+        value.to_str().and_then(|value| value.parse().ok()).ok_or_else(|| {
+            let arg = arg.map_or_else(|| "...".to_owned(), ToString::to_string);
+            clap::Error::raw(
+                ErrorKind::ValueValidation,
+                format!("invalid value for '{arg}': expected a 32-byte hex value (not shown)\n"),
+            )
+            .with_cmd(cmd)
+        })
     }
 }
 
@@ -297,6 +317,33 @@ mod tests {
 
         for debug in [format!("{args:?}"), format!("{args:#?}")] {
             assert!(!debug.contains(&SEED[2..]), "{debug}");
+        }
+    }
+
+    /// A malformed secret, such as the real one with a trailing newline from an environment
+    /// variable, must not be echoed in the startup error.
+    #[test]
+    fn malformed_secrets_are_not_echoed_in_parse_errors() {
+        let pq = |seed: &str| {
+            SignerArgs::try_parse_from([
+                "test",
+                "--p2p.sequencer.pq-scheme",
+                "falcon512",
+                "--p2p.sequencer.pq-seed",
+                seed,
+            ])
+        };
+        let key = |key: &str| SignerArgs::try_parse_from(["test", "--p2p.sequencer.key", key]);
+
+        assert_eq!(pq(SEED).unwrap().sequencer_pq_seed, Some(PqSeed(B256::repeat_byte(1))));
+        assert_eq!(key(SEED).unwrap().sequencer_key, Some(B256::repeat_byte(1)));
+        for malformed in [format!("{SEED}\n"), format!("{SEED}01"), SEED[2..65].to_string()] {
+            for error in [pq(&malformed).unwrap_err(), key(&malformed).unwrap_err()] {
+                assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+                for rendered in [error.to_string(), error.render().ansi().to_string()] {
+                    assert!(!rendered.contains(&SEED[2..65]), "{rendered}");
+                }
+            }
         }
     }
 

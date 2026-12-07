@@ -299,16 +299,27 @@ The sequencer selects its key with `--p2p.sequencer.pq-scheme <falcon512|leansph
 `BASE_NODE_P2P_SEQUENCER_PQ_SEED`) in place of `--p2p.sequencer.key`. The key is
 `PqSigner::from_seed(scheme, seed)`; the operator sets the unsafe block signer to its address. Both
 flags conflict with `--p2p.sequencer.key`, `--p2p.sequencer.key.path` and the remote signer, which
-stays secp256k1-only; combining them is a startup error. The seed is never printed: `Debug` output of the parsed arguments redacts it.
+stays secp256k1-only; combining them is a startup error. The seed is never printed: `Debug` output
+of the parsed arguments redacts it, and a malformed value (for example the seed with a trailing
+newline) fails with an error that does not echo it. `--p2p.sequencer.key` uses the same parser.
 
 Known exposure: any peer can replay the sequencer's public key with an invalid signature on `v5` and
 make a node run one PQ verification before the message is rejected; this is the same exposure as
-secp256k1 recovery today, and peer scoring penalizes the rejected message. One verification costs
-about 15 µs for Falcon-512 and 99 µs for leanSPHINCS, against 17 µs for secp256k1 recovery (criterion,
-release build, arm64 Mac at load average 19), so no rate limiting is added.
+secp256k1 recovery today. By default the rejected message is dropped and not forwarded, but the
+sender's score is not lowered: topic scoring is off by default (`--p2p.topic-scoring=false`), so the
+default `light` peer scoring has no per-topic parameters and no invalid-delivery penalty. Enabling
+`--p2p.topic-scoring` adds per-topic parameters for the block topics subscribed at startup,
+including an invalid-message-delivery penalty, so repeated invalid blocks lower the sender's score
+until gossipsub prunes it from the mesh and ignores its gossip; it is not disconnected. Measured
+verification cost per message (criterion, release build, AMD Ryzen AI Max+ 395): 7.5 to 7.7 µs for
+Falcon-512 and 130 to 135 µs for leanSPHINCS, against 22.3 to 23.1 µs for secp256k1 recovery, so no
+rate limiting is added.
 
-Known limitation: the network actor signs synchronously on its event loop, which costs about 0.2 ms
-per block for Falcon-512 and about 85 to 105 ms for leanSPHINCS.
+Known limitation: the network actor signs synchronously on its event loop, which costs about
+0.13 ms per block for Falcon-512 and about 127 ms for leanSPHINCS (same machine and build).
+
+Peers report `gossip_blocks` in the p2p peers RPC when they are subscribed to any block topic
+version, `v1` to `v5`; a peer subscribed to `v5` alone, after `v4` retires, gossips blocks.
 
 Out of scope here: the remote signer, libp2p/discv5 node identity keys, and Noise/RLPx transport
 encryption. They are classical and are listed in `REPORT.md` as follow-up work.

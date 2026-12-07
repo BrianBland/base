@@ -294,18 +294,7 @@ impl P2pRpcRequest {
             .gossipsub
             .all_peers()
             .filter_map(|(peer_id, topics)| {
-                let supported_topics = HashSet::from([
-                    gossip.handler.blocks_v1_topic.hash(),
-                    gossip.handler.blocks_v2_topic.hash(),
-                    gossip.handler.blocks_v3_topic.hash(),
-                    gossip.handler.blocks_v4_topic.hash(),
-                ]);
-
-                if topics.iter().any(|topic| supported_topics.contains(topic)) {
-                    Some(*peer_id)
-                } else {
-                    None
-                }
+                gossip.handler.gossips_blocks(topics).then_some(*peer_id)
             })
             .collect::<HashSet<_>>();
 
