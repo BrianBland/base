@@ -27,6 +27,7 @@ alloy-signer-local = { workspace = true, features = ["mnemonic"] }
 base-cli-utils.workspace = true
 base-common-network.workspace = true
 base-execution-txpool.workspace = true
+base-common-pq = { workspace = true, features = ["std"] }
 base-common-consensus = { workspace = true, features = ["k256"] }
 base-common-precompiles = { workspace = true, default-features = false }
 
@@ -39,6 +40,7 @@ tracing-subscriber = { workspace = true, features = ["fmt", "env-filter"] }
 url.workspace = true
 eyre.workspace = true
 rand.workspace = true
+rayon.workspace = true
 async-trait.workspace = true
 revm.workspace = true
 serde.workspace = true
@@ -55,6 +57,7 @@ tokio = { workspace = true, features = ["signal"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 
 [dev-dependencies]
+base-execution-base-tx.workspace = true
 alloy-node-bindings.workspace = true
 httpmock.workspace = true
 rstest.workspace = true

@@ -190,6 +190,10 @@ fn validate_real_token_pair_matches_swaps(
             TxTypeConfig::UniswapV3Liquidity(payload) => (payload.token0, payload.token1),
             TxTypeConfig::Transfer
             | TxTypeConfig::Eip8430Transfer
+            | TxTypeConfig::Eip8430TransferNamedK1
+            | TxTypeConfig::Eip8430TransferFalcon512
+            | TxTypeConfig::Eip8430TransferLeansphincs
+            | TxTypeConfig::Eip8430TransferConfig2of2Falcon512
             | TxTypeConfig::Calldata { .. }
             | TxTypeConfig::X402
             | TxTypeConfig::TokenMove { .. }

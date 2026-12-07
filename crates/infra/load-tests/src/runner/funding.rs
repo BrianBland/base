@@ -602,6 +602,7 @@ impl LoadRunner {
                 }
                 TxType::Transfer
                 | TxType::Eip8430Transfer
+                | TxType::Eip8430NamedTransfer(_)
                 | TxType::X402 { .. }
                 | TxType::TokenMove { .. }
                 | TxType::Calldata { .. }
@@ -637,6 +638,7 @@ impl LoadRunner {
                 }
                 TxType::Transfer
                 | TxType::Eip8430Transfer
+                | TxType::Eip8430NamedTransfer(_)
                 | TxType::X402 { .. }
                 | TxType::Calldata { .. }
                 | TxType::Erc20 { .. }
@@ -933,6 +935,14 @@ impl LoadRunner {
     /// Each account sends its entire balance minus gas costs back to the funder.
     /// Transactions that fail (e.g. zero balance) are skipped with a warning.
     pub async fn drain_accounts(&self, funding_key: PrivateKeySigner) -> Result<U256> {
+        if self
+            .accounts
+            .accounts()
+            .iter()
+            .any(|account| account.address != account.signer.address())
+        {
+            return Err(BaselineError::Config("automatic drain is not supported for PQ sender accounts; use skip_drain on disposable devnets".into()));
+        }
         let funder_address = funding_key.address();
         let client = self.client.clone();
         let primary_submission_rpc = self.config.primary_submission_rpc().clone();

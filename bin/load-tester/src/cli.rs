@@ -241,6 +241,20 @@ async fn run_load_test(args: LoadArgs) -> Result<()> {
 }
 
 fn present_load_test_summary(summary: &MetricsSummary) {
+    if let Some(signing) = &summary.signing {
+        if signing.capacity_shortfall {
+            eprintln!(
+                "WARNING: signing capacity below configured target ({:.2} estimated cores required, {} workers)",
+                signing.required_cores, signing.workers
+            );
+        }
+        for (scheme, rate) in &signing.by_scheme {
+            println!(
+                "Signing {scheme}: {:.1} signed tx/s (target {:.1}; startup {:.1} tx/s/core)",
+                rate.achieved_tps, rate.target_tps, rate.sampled_per_core_tps
+            );
+        }
+    }
     if summary.error.is_none() || summary.throughput.total_submitted > 0 {
         println!();
         println!("=== Results ===");

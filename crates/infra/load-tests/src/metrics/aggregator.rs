@@ -75,6 +75,7 @@ impl<'a> MetricsAggregator<'a> {
             top_failure_reasons,
             receipt_coverage,
             fresh_recipient_count,
+            signing: None,
             by_cohort: Self::compute_by_cohort(self.transactions),
             submit_offset_histogram: Self::compute_submit_offset_histogram(self.transactions),
         }
@@ -326,6 +327,9 @@ pub struct MetricsSummary {
     /// Number of fresh recipient keys generated during the run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fresh_recipient_count: Option<u64>,
+    /// Pre-signing throughput and capacity for named workloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing: Option<SigningReport>,
     /// Confirmed-transaction metrics broken down by submission cohort. Empty
     /// unless validity transactions were exercised during the run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -336,6 +340,30 @@ pub struct MetricsSummary {
     /// for a block: later submissions wait for the next one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub submit_offset_histogram: BTreeMap<i64, u64>,
+}
+
+/// Pre-signing capacity and throughput for a named transfer run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SigningReport {
+    /// Number of workers on the signing pool.
+    pub workers: usize,
+    /// Estimated signing CPU cores required for the target mix.
+    pub required_cores: f64,
+    /// The startup estimate or observed signing throughput falls below demand.
+    pub capacity_shortfall: bool,
+    /// Rates by workload (a two-owner proof counts as one signed transaction).
+    pub by_scheme: BTreeMap<String, SigningRate>,
+}
+
+/// Signed transaction rates, in transactions per second.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SigningRate {
+    /// Startup sample throughput on one worker.
+    pub sampled_per_core_tps: f64,
+    /// Demand implied by target GPS and the allocated sender mix.
+    pub target_tps: f64,
+    /// Throughput of the active producer, excluding queue backpressure.
+    pub achieved_tps: f64,
 }
 
 impl MetricsSummary {

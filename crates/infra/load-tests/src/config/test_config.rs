@@ -270,6 +270,15 @@ pub enum TxTypeConfig {
 
     /// EIP-8430 EOA self-pay ETH transfer (requires Everest activation).
     Eip8430Transfer,
+    /// Native transfer using named secp256k1 sender authentication.
+    Eip8430TransferNamedK1,
+    /// Native transfer using Falcon-512 sender authentication.
+    Eip8430TransferFalcon512,
+    /// Native transfer using leanSPHINCS sender authentication.
+    Eip8430TransferLeansphincs,
+    /// Native transfer using secp256k1 + Falcon-512 2-of-2 sender authentication.
+    #[serde(rename = "eip8430_transfer_config_2of2_falcon512")]
+    Eip8430TransferConfig2of2Falcon512,
 
     /// Facilitator-paid real USDC EIP-3009 settlement on a mainnet snapshot.
     X402,
@@ -485,6 +494,10 @@ impl TxTypeConfig {
             Self::Storage { contract, .. } => contract.is_none(),
             Self::Transfer
             | Self::Eip8430Transfer
+            | Self::Eip8430TransferNamedK1
+            | Self::Eip8430TransferFalcon512
+            | Self::Eip8430TransferLeansphincs
+            | Self::Eip8430TransferConfig2of2Falcon512
             | Self::Calldata { .. }
             | Self::Erc20 { .. }
             | Self::DoubleCounter { .. }
@@ -859,6 +872,19 @@ impl TestConfig {
         let tx_type = match tx_type {
             TxTypeConfig::Transfer => TxType::Transfer,
             TxTypeConfig::Eip8430Transfer => TxType::Eip8430Transfer,
+            TxTypeConfig::Eip8430TransferNamedK1 => {
+                TxType::Eip8430NamedTransfer(crate::NamedAuthKind::NamedK1)
+            }
+            TxTypeConfig::Eip8430TransferFalcon512 => {
+                TxType::Eip8430NamedTransfer(crate::NamedAuthKind::Falcon512)
+            }
+            TxTypeConfig::Eip8430TransferLeansphincs => {
+                TxType::Eip8430NamedTransfer(crate::NamedAuthKind::LeanSphincs)
+            }
+            TxTypeConfig::Eip8430TransferConfig2of2Falcon512 => {
+                TxType::Eip8430NamedTransfer(crate::NamedAuthKind::Config2Of2Falcon512)
+            }
+
             TxTypeConfig::X402 => {
                 if !self.real_token_setup.as_ref().is_some_and(|setup| setup.enabled) {
                     return Err(BaselineError::Config(

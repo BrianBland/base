@@ -384,7 +384,7 @@ impl<T> PipelineQueue<T> {
 #[derive(Clone)]
 pub struct SenderContext {
     /// Cached sender keys used only for sidecar authorization, never logged.
-    pub signers: Arc<HashMap<Address, PrivateKeySigner>>,
+    pub signers: Arc<HashMap<Address, crate::SenderSigner>>,
     /// Chain ID of the already-signed transaction envelopes.
     pub chain_id: u64,
     /// Explicit signing or one-way adaptive signing during migration.
@@ -444,7 +444,7 @@ impl fmt::Debug for SubmissionPipeline {
 impl SubmissionPipeline {
     /// Starts the sender workers.
     pub fn start(
-        signers: Arc<HashMap<Address, PrivateKeySigner>>,
+        signers: Arc<HashMap<Address, crate::SenderSigner>>,
         submission_batch_rpcs: Arc<Vec<BatchRpcClient>>,
         results_tracker: ResultsTracker,
         submit_event_tx: mpsc::Sender<SubmitEvent>,
@@ -637,6 +637,23 @@ impl SubmissionPipeline {
         nonce: u64,
         fees: Fees,
     ) -> Result<SignedTransaction> {
+        Self::sign_account_at_nonce(
+            &crate::SenderSigner::Legacy(signer.clone()),
+            prepared,
+            chain_id,
+            nonce,
+            fees,
+        )
+    }
+
+    /// Signs with the funded account's cached authentication scheme.
+    pub fn sign_account_at_nonce(
+        signer: &crate::SenderSigner,
+        prepared: &PreparedTransaction,
+        chain_id: u64,
+        nonce: u64,
+        fees: Fees,
+    ) -> Result<SignedTransaction> {
         if prepared.native {
             let to = prepared.to.ok_or_else(|| {
                 BaselineError::Transaction("native transfer requires a recipient".into())
@@ -646,7 +663,19 @@ impl SubmissionPipeline {
                     "native EIP-8430 workloads do not support validity submission".into(),
                 ));
             }
+            let sender = match signer {
+                crate::SenderSigner::Legacy(_) => None,
+                crate::SenderSigner::Named(named) if named.address() == prepared.from => {
+                    Some(named.address())
+                }
+                crate::SenderSigner::Named(_) => {
+                    return Err(BaselineError::Transaction(
+                        "named signer does not match transaction sender".into(),
+                    ));
+                }
+            };
             let tx = TxBase {
+                sender,
                 chain_id,
                 nonce_sequence: nonce,
                 max_fee_per_gas: fees.max_fee,
@@ -664,11 +693,19 @@ impl SubmissionPipeline {
                 }],
                 ..Default::default()
             };
-            let signature = signer.sign_hash_sync(&tx.sender_signature_hash()).map_err(|e| {
-                BaselineError::Transaction(format!("failed to sign native tx: {e}"))
-            })?;
-            let signed =
-                TxBaseSigned::new(tx, Bytes::from(signature.as_bytes().to_vec()), Bytes::new());
+            let digest = tx.sender_signature_hash();
+            let auth = match signer {
+                crate::SenderSigner::Legacy(key) => Bytes::from(
+                    key.sign_hash_sync(&digest)
+                        .map_err(|e| {
+                            BaselineError::Transaction(format!("failed to sign native tx: {e}"))
+                        })?
+                        .as_bytes()
+                        .to_vec(),
+                ),
+                crate::SenderSigner::Named(named) => named.sign(digest)?,
+            };
+            let signed = TxBaseSigned::new(tx, auth, Bytes::new());
             return Ok(SignedTransaction {
                 raw: Bytes::from(signed.encoded_2718()),
                 tx_hash: *signed.hash(),
@@ -695,6 +732,12 @@ impl SubmissionPipeline {
         };
         let sig_hash = typed_tx.signature_hash();
         let signature = signer
+            .legacy_key()
+            .ok_or_else(|| {
+                BaselineError::Transaction(
+                    "named sender requires a native EIP-8430 envelope".into(),
+                )
+            })?
             .sign_hash_sync(&sig_hash)
             .map_err(|e| BaselineError::Transaction(format!("failed to sign tx: {e}")))?;
         let signed = typed_tx.into_signed(signature);
@@ -712,6 +755,27 @@ impl SubmissionPipeline {
             validity_signature: None,
             cohort: prepared.cohort,
         })
+    }
+
+    /// Samples full-envelope signing on the calling thread, using distinct nonce digests.
+    pub fn sample_signing_rate(
+        signer: &crate::SenderSigner,
+        prepared: &PreparedTransaction,
+        chain_id: u64,
+    ) -> Result<f64> {
+        let start = std::time::Instant::now();
+        let fees = Fees { max_fee: 100, priority_fee: 1 };
+        let mut count = 0u64;
+        loop {
+            std::hint::black_box(Self::sign_account_at_nonce(
+                signer, prepared, chain_id, count, fees,
+            )?);
+            count += 1;
+            let elapsed = start.elapsed();
+            if elapsed >= Duration::from_millis(100) || count == 64 {
+                return Ok(count as f64 / elapsed.as_secs_f64().max(f64::EPSILON));
+            }
+        }
     }
 
     async fn sender_worker(
@@ -781,9 +845,13 @@ impl SubmissionPipeline {
                     if signed.validity.is_empty() || signed.validity_signature.is_some() {
                         return Ok(());
                     }
-                    let key = ctx.signers.get(&signed.from).ok_or_else(|| {
-                        BaselineError::Transaction("no key for validity sender".into())
-                    })?;
+                    let key = ctx
+                        .signers
+                        .get(&signed.from)
+                        .and_then(crate::SenderSigner::legacy_key)
+                        .ok_or_else(|| {
+                            BaselineError::Transaction("no key for validity sender".into())
+                        })?;
                     signed.authorize_validity(key, ctx.chain_id)
                 });
                 if let Err(error) = signing_result {
@@ -1530,7 +1598,10 @@ mod tests {
             BatchRpcClient::new(server.base_url().parse().unwrap()).expect("build batch client");
         let (events, mut receiver) = mpsc::channel(32);
         let mut pipeline = SubmissionPipeline::start(
-            Arc::new(std::collections::HashMap::from([(from, signer.clone())])),
+            Arc::new(std::collections::HashMap::from([(
+                from,
+                crate::SenderSigner::Legacy(signer.clone()),
+            )])),
             Arc::new(vec![client.clone()]),
             ResultsTracker::new(&[from]),
             events,

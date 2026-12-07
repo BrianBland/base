@@ -1,0 +1,17 @@
+# Requires Everest, PqTransactionAuth and a local builder producing 200 ms blocks.
+transaction_submission_rpcs:
+  - "http://127.0.0.1:7545"
+query_rpc: "http://127.0.0.1:7545"
+
+sender_count: 100
+block_time: "200ms"
+target_gps: 20000000
+in_flight_per_sender: 16
+batch_size: 20
+duration: "30s"
+seed: 12345
+funding_amount: "10000000000000000"
+
+skip_drain: true
+transactions:
+  - {weight: 100, type: eip8430_transfer_named_k1}

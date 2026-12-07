@@ -14,4 +14,6 @@ mod collector;
 pub use collector::MetricsCollector;
 
 mod aggregator;
-pub use aggregator::{MetricsAggregator, MetricsSummary, ReceiptCoverage};
+pub use aggregator::{
+    MetricsAggregator, MetricsSummary, ReceiptCoverage, SigningRate, SigningReport,
+};

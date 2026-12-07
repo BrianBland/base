@@ -35,10 +35,147 @@ impl Payload for Eip8430TransferPayload {
     }
 }
 
+/// Native value transfer with the declared ceiling for named authentication.
+#[derive(Debug)]
+pub struct Eip8430NamedTransferPayload(pub crate::NamedAuthKind);
+
+impl Eip8430NamedTransferPayload {
+    /// Ceiling for single-call value transfers, including named auth and first-use account costs.
+    pub const GAS_LIMIT: u64 = 300_000;
+}
+
+#[async_trait]
+impl Payload for Eip8430NamedTransferPayload {
+    fn name(&self) -> &'static str {
+        self.0.workload_name()
+    }
+
+    fn uses_runner_recipient(&self) -> bool {
+        true
+    }
+
+    fn generate(&self, rng: &mut SeededRng, from: Address, to: Address) -> TransactionRequest {
+        Eip8430TransferPayload.generate(rng, from, to).with_gas_limit(Self::GAS_LIMIT)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::{sync::Arc, time::Instant};
+
+    use alloy_eips::eip2718::Decodable2718;
+    use alloy_primitives::{Bytes, U256};
+    use base_common_consensus::BaseTxEnvelope;
+    use base_execution_base_tx::{IntrinsicGas, ResolvedSender, TransactionAuthorizer};
+
     use super::*;
-    use crate::{config::TestConfig, runner::TxType, workload::WorkloadGenerator};
+    use crate::{
+        AccountPool, Fees, NamedAuthKind, NamedSenderSigner, PreparedTransaction, SenderSigner,
+        SubmissionPipeline, SubmitCohort, config::TestConfig, runner::TxType,
+        workload::WorkloadGenerator,
+    };
+
+    #[test]
+    fn named_native_profiles_parse_with_the_expected_mix() {
+        use NamedAuthKind::{Config2Of2Falcon512, Falcon512, LeanSphincs, NamedK1};
+
+        for (yaml, expected) in [
+            (include_str!("../../../examples/eip8430-named-k1.yaml"), vec![(NamedK1, 100)]),
+            (include_str!("../../../examples/eip8430-falcon512.yaml"), vec![(Falcon512, 100)]),
+            (include_str!("../../../examples/eip8430-leansphincs.yaml"), vec![(LeanSphincs, 100)]),
+            (
+                include_str!("../../../examples/eip8430-config-2of2-falcon512.yaml"),
+                vec![(Config2Of2Falcon512, 100)],
+            ),
+            (
+                include_str!("../../../examples/eip8430-pq-mixed.yaml"),
+                vec![(NamedK1, 70), (Falcon512, 25), (LeanSphincs, 5)],
+            ),
+        ] {
+            let config = TestConfig::from_yaml(yaml).unwrap().to_load_config(Some(8453)).unwrap();
+            let cohorts = config.sender_workloads().unwrap().unwrap();
+            assert_eq!(config.block_time.as_millis(), 200);
+            for (index, (kind, count)) in expected.into_iter().enumerate() {
+                assert!(
+                    matches!(config.transactions[index].tx_type, TxType::Eip8430NamedTransfer(actual) if actual == kind)
+                );
+                assert_eq!(cohorts.iter().filter(|&&cohort| cohort == index).count(), count);
+            }
+        }
+    }
+
+    #[test]
+    fn named_native_workloads_authorize_and_cover_intrinsic_gas() {
+        for (index, (kind, authenticator)) in [
+            (NamedAuthKind::NamedK1, TxBaseConstants::K1_AUTHENTICATOR),
+            (NamedAuthKind::Falcon512, base_common_pq::PqScheme::Falcon512.authenticator()),
+            (NamedAuthKind::LeanSphincs, base_common_pq::PqScheme::LeanSphincs.authenticator()),
+            (
+                NamedAuthKind::Config2Of2Falcon512,
+                TxBaseConstants::CONFIGURABLE_ACCOUNT_AUTHENTICATOR,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let accounts = AccountPool::with_offset(12345, 1, index).unwrap();
+            let key = accounts.accounts()[0].signer.clone();
+            let named = NamedSenderSigner::derive(kind, key);
+            let from = named.address();
+            let signer = SenderSigner::Named(Arc::new(named));
+            let to = Address::repeat_byte(0xab);
+            let mut generator = WorkloadGenerator::from_tx_configs(
+                crate::WorkloadConfig::new("test"),
+                &[crate::TxConfig { weight: 100, tx_type: TxType::Eip8430NamedTransfer(kind) }],
+                None,
+            )
+            .unwrap();
+            assert_eq!(generator.payload_names(), [kind.workload_name()]);
+            let request = generator.calibration_requests(from, to).unwrap().remove(0).0;
+            let prepared = PreparedTransaction {
+                native: request.transaction_type == Some(TxBaseConstants::BASE_TX_TYPE),
+                from,
+                to: request.to.and_then(|kind| kind.to().copied()),
+                value: request.value.unwrap_or(U256::ZERO),
+                data: Bytes::new(),
+                gas_limit: request.gas.unwrap(),
+                estimated_gas: 0,
+                validity: Vec::new(),
+                cohort: SubmitCohort::Plain,
+            };
+            let started = Instant::now();
+            let signed = SubmissionPipeline::sign_account_at_nonce(
+                &signer,
+                &prepared,
+                8453,
+                17,
+                Fees { max_fee: 100, priority_fee: 1 },
+            )
+            .unwrap();
+            eprintln!(
+                "{}: {:.2} signed tx/s/core (one full envelope)",
+                kind.workload_name(),
+                1.0 / started.elapsed().as_secs_f64()
+            );
+            let BaseTxEnvelope::Base(native) =
+                BaseTxEnvelope::decode_2718(&mut signed.raw.as_ref()).unwrap()
+            else {
+                panic!("expected native transaction")
+            };
+            assert_eq!(native.tx().sender, Some(from));
+            assert_eq!(native.tx().nonce_sequence, 17);
+            assert!(native.sender_auth().starts_with(authenticator.as_slice()));
+            let sender = ResolvedSender::resolve(&native).unwrap();
+            assert_eq!(
+                TransactionAuthorizer::authorize(&native, sender, true).unwrap().sender,
+                from
+            );
+            let intrinsic = IntrinsicGas::compute(&native, from);
+            assert!(
+                native.tx().gas_limit >= intrinsic.sender_intrinsic().max(intrinsic.sender_floor())
+            );
+        }
+    }
 
     /// Both published profiles must map to native payloads with their exact transaction weights.
     #[test]

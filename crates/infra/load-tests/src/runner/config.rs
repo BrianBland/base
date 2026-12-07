@@ -146,6 +146,8 @@ pub enum TxType {
     Transfer,
     /// EIP-8430 EOA self-pay ETH transfer (requires Everest activation).
     Eip8430Transfer,
+    /// EIP-8430 transfer with a named sender.
+    Eip8430NamedTransfer(crate::NamedAuthKind),
     /// Facilitator-paid real USDC EIP-3009 settlement.
     X402 {
         /// Snapshot signing state shared across calibration and measured generators.
@@ -398,10 +400,76 @@ impl LoadConfig {
             .expect("LoadConfig::validate guarantees at least one submission RPC")
     }
 
+    /// Allocates one funded sender cohort per positive-weight workload for named transfer runs.
+    pub fn sender_workloads(&self) -> Result<Option<Vec<usize>>> {
+        if !self
+            .transactions
+            .iter()
+            .any(|tx| tx.weight > 0 && matches!(tx.tx_type, TxType::Eip8430NamedTransfer(_)))
+        {
+            return Ok(None);
+        }
+        let positive: Vec<_> =
+            self.transactions.iter().enumerate().filter(|(_, tx)| tx.weight > 0).collect();
+        if self.transactions.iter().any(|tx| {
+            !matches!(
+                tx.tx_type,
+                TxType::Transfer | TxType::Eip8430Transfer | TxType::Eip8430NamedTransfer(_)
+            )
+        }) {
+            return Err(BaselineError::Config(
+                "named EIP-8430 transfers can only be mixed with other ETH transfers".into(),
+            ));
+        }
+        if self.account_count < positive.len() {
+            return Err(BaselineError::Config(
+                "named EIP-8430 profiles need at least one sender per positive-weight workload"
+                    .into(),
+            ));
+        }
+        let total: i128 = positive.iter().map(|(_, tx)| i128::from(tx.weight)).sum();
+        let mut allocation: Vec<_> = positive
+            .into_iter()
+            .map(|(index, tx)| {
+                let ideal = i128::from(tx.weight) * self.account_count as i128;
+                (index, ideal, (ideal / total).max(1) as usize)
+            })
+            .collect();
+        let mut allocated: usize = allocation.iter().map(|(_, _, count)| count).sum();
+        while allocated < self.account_count {
+            let (_, _, count) = allocation
+                .iter_mut()
+                .max_by_key(|(_, ideal, count)| *ideal - *count as i128 * total)
+                .expect("named cohort exists");
+            *count += 1;
+            allocated += 1;
+        }
+        while allocated > self.account_count {
+            let (_, _, count) = allocation
+                .iter_mut()
+                .filter(|(_, _, count)| *count > 1)
+                .max_by_key(|(_, ideal, count)| *count as i128 * total - *ideal)
+                .expect("a cohort has a spare sender");
+            *count -= 1;
+            allocated -= 1;
+        }
+        Ok(Some(
+            allocation
+                .into_iter()
+                .flat_map(|(index, _, count)| std::iter::repeat_n(index, count))
+                .collect(),
+        ))
+    }
+
     /// Validates the configuration, returning an error if invalid.
     pub fn validate(&self) -> Result<()> {
         let is_native = |tx_type: &TxType| {
-            matches!(tx_type, TxType::Eip8430Transfer | TxType::UniswapV3 { native: true, .. })
+            matches!(
+                tx_type,
+                TxType::Eip8430Transfer
+                    | TxType::Eip8430NamedTransfer(_)
+                    | TxType::UniswapV3 { native: true, .. }
+            )
         };
         if self.validity_ratio > 0.0
             && self.transactions.iter().any(|tx| tx.weight > 0 && is_native(&tx.tx_type))

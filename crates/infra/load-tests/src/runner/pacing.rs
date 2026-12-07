@@ -13,10 +13,10 @@ use std::{
 use alloy_primitives::{Address, TxHash, U256};
 use alloy_provider::{Provider, RootProvider};
 use alloy_rpc_types::BlockNumberOrTag;
-use alloy_signer_local::PrivateKeySigner;
 use base_common_consensus::TxBaseConstants;
 use base_common_network::Base;
 use futures::{StreamExt, TryStreamExt, stream};
+use rayon::{ThreadPool, ThreadPoolBuilder, prelude::*};
 use tokio::{
     sync::{mpsc, watch},
     task,
@@ -32,7 +32,7 @@ use super::{
     ValidityRouter,
 };
 use crate::{
-    BaselineError, Result,
+    BaselineError, Result, SenderSigner,
     metrics::{MetricsCollector, MetricsSummary, PacingCycleObservation, PacingCycleSource},
     rpc::{BaseFeeExt, QueryProvider},
     workload::{KeyStream, SeededRng, SelectedPayload, WorkloadGenerator},
@@ -75,11 +75,13 @@ struct SenderJob {
     prepared_txs: Vec<PreparedTransaction>,
 }
 
-#[derive(Debug)]
-struct SignedSender {
-    sender_index: usize,
-    generation: u64,
-    signed_txs: Vec<SignedTransaction>,
+#[derive(Clone, Copy)]
+struct SigningParams {
+    chain_id: u64,
+    base_fee: u128,
+    gas_pricer: GasPricer,
+    validity_priority_lead_multiplier: u128,
+    validity_priority_fee_divisor: u128,
 }
 
 #[derive(Debug)]
@@ -90,6 +92,8 @@ struct PresignProducerState {
     lead_payload: Option<SelectedPayload>,
     recipient_keys: Option<KeyStream>,
     recipient_rng: SeededRng,
+    signing_elapsed: Duration,
+    signed_transactions: usize,
 }
 
 struct PresignConfig {
@@ -98,7 +102,9 @@ struct PresignConfig {
     /// Generation paired with `sender_next_nonces`; bumped when submission reports a terminal
     /// rejection so stale signed chunks cannot be enqueued after a nonce resync.
     sender_generations: Vec<u64>,
-    signers: Arc<HashMap<Address, PrivateKeySigner>>,
+    signers: Arc<HashMap<Address, SenderSigner>>,
+    named_pool: Option<Arc<ThreadPool>>,
+    fixed_payloads: Option<Vec<SelectedPayload>>,
     chain_id: u64,
     base_fee_rx: watch::Receiver<u128>,
     max_gas_price: u128,
@@ -672,6 +678,20 @@ impl LoadRunner {
             capacity as u64,
         )?;
         let initial_target_in_flight = target;
+        let (named_pool, mut signing_report) = if self.sender_workloads.is_some() {
+            let workers = std::thread::available_parallelism().map_or(1, usize::from);
+            let pool = ThreadPoolBuilder::new().num_threads(workers).build().map_err(|error| {
+                BaselineError::Transaction(format!("failed to build named signing pool: {error}"))
+            })?;
+            let target_gps = self.config.target_gps.map_or_else(
+                || block_gas_limit as f64 / self.config.block_time.as_secs_f64(),
+                |gps| gps as f64,
+            );
+            let report = self.sample_signing(workers, target_gps / initial_avg_gas as f64).await?;
+            (Some(Arc::new(pool)), Some(report))
+        } else {
+            (None, None)
+        };
 
         let replacement_generator = WorkloadGenerator::from_tx_configs(
             self.workload_config(),
@@ -695,12 +715,26 @@ impl LoadRunner {
                 lead_payload,
                 recipient_keys: producer_recipient_keys,
                 recipient_rng: producer_recipient_rng,
+                signing_elapsed: Duration::ZERO,
+                signed_transactions: 0,
             },
             PresignConfig {
                 sender_addresses,
                 sender_next_nonces: sender_start_nonces,
                 sender_generations: vec![0; sender_count],
                 signers: Arc::clone(&self.signers),
+                named_pool,
+                fixed_payloads: self.sender_workloads.as_ref().map(|workloads| {
+                    workloads
+                        .iter()
+                        .map(|&index| {
+                            SelectedPayload::from_tx_type(
+                                &self.config.transactions[index].tx_type,
+                                None,
+                            )
+                        })
+                        .collect()
+                }),
                 chain_id: self.config.chain_id,
                 base_fee_rx: base_fee_rx.clone(),
                 max_gas_price: self.config.max_gas_price,
@@ -904,6 +938,18 @@ impl LoadRunner {
         drop(signed_chunk_rx);
         match producer_task.await {
             Ok(Ok(producer_state)) => {
+                if let Some(report) = &mut signing_report {
+                    let elapsed = producer_state.signing_elapsed.as_secs_f64();
+                    let total_tps =
+                        producer_state.signed_transactions as f64 / elapsed.max(f64::EPSILON);
+                    let total_target: f64 =
+                        report.by_scheme.values().map(|rate| rate.target_tps).sum();
+                    for rate in report.by_scheme.values_mut() {
+                        rate.achieved_tps =
+                            total_tps * rate.target_tps / total_target.max(f64::EPSILON);
+                        report.capacity_shortfall |= rate.achieved_tps < rate.target_tps;
+                    }
+                }
                 self.generator = producer_state.generator;
                 self.recipient_keys = producer_state.recipient_keys;
                 self.recipient_rng = producer_state.recipient_rng;
@@ -1175,6 +1221,7 @@ impl LoadRunner {
             self.fresh_recipient_count(),
         );
         let measurement_window = results_tracker.measurement_window();
+        summary.signing = signing_report;
         summary.measurement_start_block = measurement_window.start_block;
         summary.measurement_end_block = measurement_window.end_block;
         summary.measurement_block_count = measurement_window.block_count;
@@ -1277,6 +1324,11 @@ impl LoadRunner {
                 SubmitCohort::ValidityPassPriorityLead => lead_payload,
                 SubmitCohort::Plain | SubmitCohort::ValidityPass => None,
             };
+            let fixed_payload = config
+                .fixed_payloads
+                .as_ref()
+                .map(|payloads| &payloads[sender_index])
+                .or(fixed_payload);
             let mut prepared_txs = Vec::with_capacity(txs_per_sender);
             for _ in 0..txs_per_sender {
                 let payload = match fixed_payload {
@@ -1331,16 +1383,38 @@ impl LoadRunner {
 
     async fn sign_sender_jobs(
         sender_jobs: Vec<SenderJob>,
-        signers: Arc<HashMap<Address, PrivateKeySigner>>,
-        chain_id: u64,
-        base_fee: u128,
-        max_gas_price: u128,
-        validity_priority_lead_multiplier: u128,
-        validity_priority_fee_divisor: u128,
+        signers: Arc<HashMap<Address, SenderSigner>>,
+        named_pool: Option<Arc<ThreadPool>>,
+        params: SigningParams,
     ) -> Result<Vec<PresignedSenderBatch>> {
         let sender_count = sender_jobs.len();
         if sender_count == 0 {
             return Ok(Vec::new());
+        }
+
+        if let Some(pool) = named_pool {
+            return task::spawn_blocking(move || {
+                pool.install(|| {
+                    sender_jobs
+                        .into_par_iter()
+                        .map(|job| {
+                            let signer = signers.get(&job.from).ok_or_else(|| {
+                                BaselineError::Transaction(format!(
+                                    "missing signer for sender {}",
+                                    job.from
+                                ))
+                            })?;
+                            Self::sign_sender_job(job, signer, params, true)
+                        })
+                        .collect::<Vec<Result<_>>>()
+                        .into_iter()
+                        .collect()
+                })
+            })
+            .await
+            .map_err(|error| {
+                BaselineError::Transaction(format!("named signing pool failed: {error}"))
+            })?;
         }
 
         // Signing is CPU-bound. Chunking work to the available cores avoids growing Tokio's
@@ -1370,21 +1444,13 @@ impl LoadRunner {
             signing_tasks.push(task::spawn_blocking(move || {
                 jobs.into_iter()
                     .map(|(sender_job, signer)| {
-                        Self::sign_sender_job(
-                            sender_job,
-                            signer,
-                            chain_id,
-                            base_fee,
-                            max_gas_price,
-                            validity_priority_lead_multiplier,
-                            validity_priority_fee_divisor,
-                        )
+                        Self::sign_sender_job(sender_job, &signer, params, false)
                     })
                     .collect::<Result<Vec<_>>>()
             }));
         }
 
-        let mut signed_by_sender: Vec<Option<SignedSender>> =
+        let mut signed_by_sender: Vec<Option<PresignedSenderBatch>> =
             std::iter::repeat_with(|| None).take(sender_count).collect();
 
         for signing_task in signing_tasks {
@@ -1409,11 +1475,7 @@ impl LoadRunner {
                     "missing signed transaction set for sender index {sender_index}"
                 ))
             })?;
-            ordered_signed_txs.push(PresignedSenderBatch {
-                sender_index,
-                generation: signed_sender.generation,
-                txs: signed_sender.signed_txs,
-            });
+            ordered_signed_txs.push(signed_sender);
         }
 
         Ok(ordered_signed_txs)
@@ -1448,6 +1510,7 @@ impl LoadRunner {
             } else {
                 0
             };
+            let signing_started = config.named_pool.as_ref().map(|_| Instant::now());
             let sender_jobs = Self::build_sender_jobs(
                 &mut producer_state.generator,
                 producer_state.lead_payload.as_ref(),
@@ -1462,14 +1525,22 @@ impl LoadRunner {
             let signed_by_sender = Self::sign_sender_jobs(
                 sender_jobs,
                 Arc::clone(&config.signers),
-                config.chain_id,
-                base_fee,
-                config.max_gas_price,
-                config.validity_priority_lead_multiplier,
-                config.validity_priority_fee_divisor,
+                config.named_pool.clone(),
+                SigningParams {
+                    chain_id: config.chain_id,
+                    base_fee,
+                    gas_pricer: GasPricer::new(config.max_gas_price),
+                    validity_priority_lead_multiplier: config.validity_priority_lead_multiplier,
+                    validity_priority_fee_divisor: config.validity_priority_fee_divisor,
+                },
             )
             .await?;
 
+            if let Some(started) = signing_started {
+                producer_state.signing_elapsed += started.elapsed();
+                producer_state.signed_transactions +=
+                    signed_by_sender.iter().map(|batch| batch.txs.len()).sum::<usize>();
+            }
             if config.signed_chunk_tx.send(signed_by_sender).await.is_err() {
                 break;
             }
@@ -1527,16 +1598,11 @@ impl LoadRunner {
 
     fn sign_sender_job(
         sender_job: SenderJob,
-        signer: PrivateKeySigner,
-        chain_id: u64,
-        base_fee: u128,
-        max_gas_price: u128,
-        validity_priority_lead_multiplier: u128,
-        validity_priority_fee_divisor: u128,
-    ) -> Result<SignedSender> {
-        let mut signed_txs = Vec::with_capacity(sender_job.prepared_txs.len());
-
-        for (nonce_offset, prepared) in sender_job.prepared_txs.into_iter().enumerate() {
+        signer: &SenderSigner,
+        params: SigningParams,
+        parallel: bool,
+    ) -> Result<PresignedSenderBatch> {
+        let sign = |(nonce_offset, prepared): (usize, PreparedTransaction)| {
             let nonce_offset = u64::try_from(nonce_offset).map_err(|e| {
                 BaselineError::Transaction(format!("failed to convert nonce offset to u64: {e}"))
             })?;
@@ -1547,21 +1613,37 @@ impl LoadRunner {
                 ))
             })?;
 
-            let fees = GasPricer::new(max_gas_price).fees_for_cohort(
-                base_fee,
+            let fees = params.gas_pricer.fees_for_cohort(
+                params.base_fee,
                 prepared.cohort,
-                validity_priority_fee_divisor,
-                validity_priority_lead_multiplier,
+                params.validity_priority_fee_divisor,
+                params.validity_priority_lead_multiplier,
             );
-            signed_txs.push(SubmissionPipeline::sign_at_nonce(
-                &signer, &prepared, chain_id, nonce, fees,
-            )?);
-        }
+            SubmissionPipeline::sign_account_at_nonce(
+                signer,
+                &prepared,
+                params.chain_id,
+                nonce,
+                fees,
+            )
+        };
+        let signed_txs = if parallel {
+            sender_job
+                .prepared_txs
+                .into_par_iter()
+                .enumerate()
+                .map(sign)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .collect::<Result<_>>()?
+        } else {
+            sender_job.prepared_txs.into_iter().enumerate().map(sign).collect::<Result<_>>()?
+        };
 
-        Ok(SignedSender {
+        Ok(PresignedSenderBatch {
             sender_index: sender_job.sender_index,
             generation: sender_job.generation,
-            signed_txs,
+            txs: signed_txs,
         })
     }
 
@@ -2216,6 +2298,74 @@ mod tests {
         workload::SelectedPayload,
     };
 
+    #[tokio::test]
+    async fn named_presign_pool_delivers_each_sender_in_nonce_order() {
+        let config = crate::LoadConfig {
+            account_count: 2,
+            transactions: [crate::NamedAuthKind::NamedK1, crate::NamedAuthKind::Falcon512]
+                .into_iter()
+                .map(|kind| crate::TxConfig {
+                    weight: 1,
+                    tx_type: crate::TxType::Eip8430NamedTransfer(kind),
+                })
+                .collect(),
+            ..crate::LoadConfig::devnet()
+        };
+        let runner = LoadRunner::new(config.clone()).unwrap();
+        let addresses = runner.accounts.addresses();
+        let mut buffer = PresignBuffer::new(2);
+        let pool = Arc::new(rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap());
+        for first_nonce in [7, 9] {
+            let jobs = addresses
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(index, from)| super::SenderJob {
+                    sender_index: index,
+                    generation: 0,
+                    from,
+                    start_nonce: first_nonce,
+                    prepared_txs: (0..2)
+                        .map(|_| crate::PreparedTransaction {
+                            native: true,
+                            from,
+                            to: Some(addresses[1 - index]),
+                            value: U256::from(1),
+                            data: Bytes::new(),
+                            gas_limit: 300_000,
+                            estimated_gas: 50_000,
+                            validity: Vec::new(),
+                            cohort: SubmitCohort::Plain,
+                        })
+                        .collect(),
+                })
+                .collect();
+            let batches = LoadRunner::sign_sender_jobs(
+                jobs,
+                Arc::clone(&runner.signers),
+                Some(Arc::clone(&pool)),
+                super::SigningParams {
+                    chain_id: config.chain_id,
+                    base_fee: 1,
+                    gas_pricer: super::GasPricer::new(config.max_gas_price),
+                    validity_priority_lead_multiplier: 1,
+                    validity_priority_fee_divisor: 1,
+                },
+            )
+            .await
+            .unwrap();
+            for batch in batches {
+                buffer.push_sender_batch(batch.sender_index, batch.generation, batch.txs);
+            }
+        }
+        let drained = buffer.take_gas_with_limits(u128::MAX, &mut [4, 4], 8);
+        for from in addresses {
+            let nonces =
+                drained.iter().filter(|tx| tx.from == from).map(|tx| tx.nonce).collect::<Vec<_>>();
+            assert_eq!(nonces, [7, 8, 9, 10]);
+        }
+    }
+
     /// Native envelope selection and fresh-recipient values survive preparation.
     #[tokio::test]
     async fn eip8430_preparation_preserves_envelope_and_recipient() {
@@ -2238,6 +2388,8 @@ mod tests {
             sender_next_nonces: vec![7, 9],
             sender_generations: vec![0, 0],
             signers: Arc::clone(&runner.signers),
+            named_pool: None,
+            fixed_payloads: None,
             chain_id: config.chain_id,
             base_fee_rx: rx,
             max_gas_price: config.max_gas_price,
@@ -2331,6 +2483,8 @@ mod tests {
             sender_next_nonces: vec![0; addresses.len()],
             sender_generations: vec![0; addresses.len()],
             signers: Arc::clone(&runner.signers),
+            named_pool: None,
+            fixed_payloads: None,
             chain_id: config.chain_id,
             base_fee_rx: rx,
             max_gas_price: config.max_gas_price,

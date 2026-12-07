@@ -1,0 +1,153 @@
+use std::sync::Arc;
+
+use alloy_primitives::{Address, B256, Bytes, keccak256};
+use alloy_signer::SignerSync;
+use alloy_signer_local::PrivateKeySigner;
+use base_common_consensus::{
+    TxBaseAccountConfig, TxBaseAccountOwner, TxBaseConfigAuth, TxBaseConstants,
+};
+use base_common_pq::{PqScheme, PqSigner};
+
+use crate::{BaselineError, Result};
+
+/// Named sender authentication supported by the transfer workload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedAuthKind {
+    /// Named secp256k1.
+    NamedK1,
+    /// Falcon-512.
+    Falcon512,
+    /// leanSPHINCS.
+    LeanSphincs,
+    /// Configurable account requiring both secp256k1 and Falcon-512.
+    Config2Of2Falcon512,
+}
+
+impl NamedAuthKind {
+    /// Stable YAML workload name.
+    pub const fn workload_name(self) -> &'static str {
+        match self {
+            Self::NamedK1 => "eip8430_transfer_named_k1",
+            Self::Falcon512 => "eip8430_transfer_falcon512",
+            Self::LeanSphincs => "eip8430_transfer_leansphincs",
+            Self::Config2Of2Falcon512 => "eip8430_transfer_config_2of2_falcon512",
+        }
+    }
+}
+
+/// Cached signing material for one funded sender.
+#[derive(Clone, Debug)]
+pub enum SenderSigner {
+    /// Legacy EIP-1559 or bare Base transaction key.
+    Legacy(PrivateKeySigner),
+    /// Named EIP-8430 signer.
+    Named(Arc<NamedSenderSigner>),
+}
+
+impl SenderSigner {
+    /// Key used by existing Ethereum and validity submission paths.
+    pub const fn legacy_key(&self) -> Option<&PrivateKeySigner> {
+        match self {
+            Self::Legacy(key) => Some(key),
+            Self::Named(_) => None,
+        }
+    }
+}
+
+/// Deterministically derived signer for a named EIP-8430 workload account.
+#[derive(Debug)]
+pub enum NamedSenderSigner {
+    /// Single named secp256k1 signer.
+    K1(PrivateKeySigner),
+    /// Single PQ signer and cached address.
+    Pq(PqSigner, Address),
+    /// A version-zero two-owner account and its derived address.
+    Config {
+        /// First or second signer, as determined by owner address.
+        k1: PrivateKeySigner,
+        /// First or second signer, as determined by owner address.
+        falcon: PqSigner,
+        /// Owner order and threshold embedded in the transaction.
+        config: TxBaseAccountConfig,
+        /// Address derived from the initial configuration.
+        account: Address,
+    },
+}
+
+impl NamedSenderSigner {
+    /// Derives the named signer from a deterministic sender-pool key. The PQ derivation is
+    /// domain-separated from the input key and from other named workloads.
+    pub fn derive(kind: NamedAuthKind, k1: PrivateKeySigner) -> Self {
+        if kind == NamedAuthKind::NamedK1 {
+            return Self::K1(k1);
+        }
+        let seed = keccak256(
+            [
+                b"base-load-test:sender:".as_slice(),
+                kind.workload_name().as_bytes(),
+                k1.to_bytes().as_slice(),
+            ]
+            .concat(),
+        );
+        let scheme = if kind == NamedAuthKind::LeanSphincs {
+            PqScheme::LeanSphincs
+        } else {
+            PqScheme::Falcon512
+        };
+        let pq = PqSigner::from_seed(scheme, seed.0);
+        let address = pq.address();
+        if kind == NamedAuthKind::Config2Of2Falcon512 {
+            let mut owners = [k1.address(), address];
+            owners.sort_unstable();
+            let config = TxBaseAccountConfig {
+                salt: keccak256([b"base-load-test:config:".as_slice(), seed.as_slice()].concat()),
+                version: 0,
+                threshold: 2,
+                owners: owners
+                    .into_iter()
+                    .map(|owner| TxBaseAccountOwner { owner, weight: 1 })
+                    .collect(),
+            };
+            let account = config.account();
+            Self::Config { k1, falcon: pq, config, account }
+        } else {
+            Self::Pq(pq, address)
+        }
+    }
+
+    /// Funded sender address committed to by the transaction signature.
+    pub const fn address(&self) -> Address {
+        match self {
+            Self::K1(key) => key.address(),
+            Self::Pq(_, address) | Self::Config { account: address, .. } => *address,
+        }
+    }
+
+    /// Signs a named sender digest in its on-chain auth format.
+    pub fn sign(&self, hash: B256) -> Result<Bytes> {
+        let sign_k1 = |key: &PrivateKeySigner, digest: &B256| {
+            key.sign_hash_sync(digest).map(|sig| sig.as_bytes()).map_err(|e| {
+                BaselineError::Transaction(format!("failed to sign native sender digest: {e}"))
+            })
+        };
+        let sign_pq = |key: &PqSigner, digest: &B256| {
+            [key.scheme().authenticator().as_slice(), key.public_key(), &key.sign(digest)].concat()
+        };
+        Ok(Bytes::from(match self {
+            Self::K1(key) => {
+                [TxBaseConstants::K1_AUTHENTICATOR.as_slice(), &sign_k1(key, &hash)?].concat()
+            }
+            Self::Pq(key, _) => sign_pq(key, &hash),
+            Self::Config { k1, falcon, config, account } => {
+                let digest = config.owner_digest(hash, *account);
+                let k1_sig = sign_k1(k1, &digest)?;
+                let pq_sig = sign_pq(falcon, &digest);
+                let mut signatures = [k1_sig.as_slice(), pq_sig.as_slice()];
+                if config.owners[0].owner != k1.address() {
+                    signatures.swap(0, 1);
+                }
+                TxBaseConfigAuth::encode(config, &signatures)
+            }
+        }))
+    }
+}

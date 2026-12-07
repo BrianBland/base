@@ -94,6 +94,9 @@ impl WorkloadGenerator {
         match tx_type {
             TxType::Transfer => Arc::new(TransferPayload::default()),
             TxType::Eip8430Transfer => Arc::new(super::Eip8430TransferPayload),
+            TxType::Eip8430NamedTransfer(kind) => {
+                Arc::new(crate::Eip8430NamedTransferPayload(*kind))
+            }
             TxType::Calldata { max_size, repeat_count } => {
                 Arc::new(CalldataPayload::new(*max_size).with_repeat_count(*repeat_count))
             }

@@ -93,6 +93,40 @@ FUNDER_KEY=0x... LOAD_TEST_OUTPUT=denim-results.json \
   crates/infra/load-tests/examples/denim-devnet.yaml
 ```
 
+## Post-quantum transfers on a 200 ms devnet
+
+Activate Everest and `PqTransactionAuth` on a local native builder with 200 ms blocks.
+Each profile sends one self-paid EIP-8430 ETH transfer per transaction. The named
+secp256k1 profile is the comparison baseline. The four named profiles may be
+mixed with one another and with bare EIP-8430 or ordinary ETH transfers. In a
+named run the weights allocate fixed sender cohorts (rounded to whole senders,
+with at least one per positive-weight type); the same seed and sender indices
+reproduce the keys. Validity sidecars and contract workloads are not supported
+in these profiles. Use a disposable chain: the examples leave funded balances
+in place, and automatic draining does not support the PQ accounts.
+
+Point the profiles at the builder on `http://127.0.0.1:7545`. Export the private
+key of an already funded devnet EOA (use a genesis-prefunded key, never a
+production key). The tester uses it to fund the derived sender addresses before
+calibration. Build and run the profiles in release mode, sequentially:
+
+```bash
+export FUNDER_KEY=0x...  # Genesis-prefunded devnet key with at least 1 ETH plus fees per run
+cargo build --release -p base-load-tester-bin
+for profile in named-k1 falcon512 leansphincs config-2of2-falcon512 pq-mixed; do
+  LOAD_TEST_OUTPUT="eip8430-${profile}.json" target/release/base-load-tester \
+    "crates/infra/load-tests/examples/eip8430-${profile}.yaml"
+done
+```
+
+Named runs sign in advance on a bounded CPU pool. Startup samples each signing
+scheme and warns when the requested gas/s implies more signing work than the
+available cores can provide. The final signing report retains that warning and
+shows target and achieved signed transactions per second per scheme, counting a
+2-of-2 proof as one transaction. The achieved rate includes work signed ahead
+but never submitted and excludes time waiting for room in the queue.
+Use the regular throughput and pacing report for submitted and included load.
+
 ## Configuration
 
 All configuration is done via YAML files. The runner uses a single adaptive open-loop submission

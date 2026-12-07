@@ -1,7 +1,7 @@
 //! Load runner orchestration: construction, handshake, payload prep, and lifecycle controls.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fs,
     path::Path,
     sync::Arc,
@@ -11,18 +11,18 @@ use std::{
 use alloy_network::{EthereumWallet, ReceiptResponse, TransactionBuilder};
 use alloy_primitives::{Address, B256, TxHash, U256};
 use alloy_provider::Provider;
-use alloy_signer_local::PrivateKeySigner;
 use base_common_consensus::TxBaseConstants;
 use rand::Rng;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info, instrument};
+use tracing::{debug, info, instrument, warn};
 
 use super::{
     LoadConfig, LoadTestDisplay, LoadTestStage, SubmissionPipeline, TxType, ValidityRouter,
     submission::{Fees, PreparedTransaction, SubmitCohort},
 };
 use crate::{
-    BaselineError, EIP8430_TRANSFER_GAS_LIMIT, Result,
+    BaselineError, EIP8430_TRANSFER_GAS_LIMIT, NamedSenderSigner, Result, SenderSigner,
+    SigningRate, SigningReport,
     config::WorkloadConfig,
     metrics::{ConfigSummary, MetricsCollector, MetricsSummary},
     rpc::{
@@ -49,7 +49,8 @@ pub struct LoadRunner {
     pub(super) collector: MetricsCollector,
     pub(super) stop: CancellationToken,
     pub(super) cancel_token: CancellationToken,
-    pub(super) signers: Arc<HashMap<Address, PrivateKeySigner>>,
+    pub(super) signers: Arc<HashMap<Address, SenderSigner>>,
+    pub(super) sender_workloads: Option<Vec<usize>>,
     pub(super) submission_batch_rpcs: Arc<Vec<BatchRpcClient>>,
     pub(super) validity_router: ValidityRouter,
     pub(super) base_fee: u128,
@@ -82,10 +83,11 @@ impl LoadRunner {
             );
         }
         config.validate()?;
+        let sender_workloads = config.sender_workloads()?;
 
         let client = RpcProviders::query(config.query_rpc.clone())?;
 
-        let accounts = if let Some(mnemonic) = &config.mnemonic {
+        let mut accounts = if let Some(mnemonic) = &config.mnemonic {
             info!(
                 offset = config.sender_offset,
                 count = config.account_count,
@@ -101,7 +103,8 @@ impl LoadRunner {
             AccountPool::with_offset(config.seed, config.account_count, config.sender_offset)?
         };
 
-        let signers = Arc::new(Self::build_signers(&accounts));
+        let signers =
+            Arc::new(Self::build_signers(&mut accounts, &config, sender_workloads.as_deref()));
         let submission_batch_rpcs = Arc::new(
             config
                 .transaction_submission_rpcs
@@ -173,6 +176,7 @@ impl LoadRunner {
             stop: CancellationToken::new(),
             cancel_token: CancellationToken::new(),
             signers,
+            sender_workloads,
             submission_batch_rpcs,
             validity_router,
             base_fee: 0,
@@ -209,8 +213,29 @@ impl LoadRunner {
         self.config.txpool_nodes.len()
     }
 
-    pub(super) fn build_signers(accounts: &AccountPool) -> HashMap<Address, PrivateKeySigner> {
-        accounts.accounts().iter().map(|a| (a.address, a.signer.clone())).collect()
+    fn build_signers(
+        accounts: &mut AccountPool,
+        config: &LoadConfig,
+        sender_workloads: Option<&[usize]>,
+    ) -> HashMap<Address, SenderSigner> {
+        accounts
+            .accounts_mut()
+            .iter_mut()
+            .enumerate()
+            .map(|(index, account)| {
+                let signer = match sender_workloads
+                    .map(|workloads| &config.transactions[workloads[index]].tx_type)
+                {
+                    Some(TxType::Eip8430NamedTransfer(kind)) => {
+                        let named = NamedSenderSigner::derive(*kind, account.signer.clone());
+                        account.address = named.address();
+                        SenderSigner::Named(Arc::new(named))
+                    }
+                    _ => SenderSigner::Legacy(account.signer.clone()),
+                };
+                (account.address, signer)
+            })
+            .collect()
     }
 
     /// Probes each submission endpoint for validity-transaction support.
@@ -244,9 +269,80 @@ impl LoadRunner {
         Ok(())
     }
 
+    pub(super) async fn sample_signing(
+        &self,
+        workers: usize,
+        target_tps: f64,
+    ) -> Result<SigningReport> {
+        let Some(workloads) = &self.sender_workloads else {
+            return Err(BaselineError::Config(
+                "signing sample requires named transfer cohorts".into(),
+            ));
+        };
+        let mut samples = BTreeMap::<_, (Address, bool, usize)>::new();
+        for (account, &index) in self.accounts.accounts().iter().zip(workloads) {
+            let (name, native) = match self.config.transactions[index].tx_type {
+                TxType::Eip8430NamedTransfer(kind) => (kind.workload_name(), true),
+                TxType::Eip8430Transfer => ("eip8430_transfer", true),
+                _ => ("transfer", false),
+            };
+            samples.entry(name).or_insert((account.address, native, 0)).2 += 1;
+        }
+        let chain_id = self.config.chain_id;
+        let total_senders = self.accounts.len();
+        let signers = Arc::clone(&self.signers);
+        let by_scheme = tokio::task::spawn_blocking(move || {
+            samples
+                .into_iter()
+                .map(|(name, (from, native, count))| {
+                    let prepared = PreparedTransaction {
+                        native,
+                        from,
+                        to: Some(Address::with_last_byte(42)),
+                        value: U256::from(1),
+                        data: Default::default(),
+                        gas_limit: 300_000,
+                        estimated_gas: 0,
+                        validity: Vec::new(),
+                        cohort: SubmitCohort::Plain,
+                    };
+                    let sampled_per_core_tps = SubmissionPipeline::sample_signing_rate(
+                        &signers[&from],
+                        &prepared,
+                        chain_id,
+                    )?;
+                    let target_tps = target_tps * count as f64 / total_senders as f64;
+                    info!(
+                        scheme = name,
+                        sampled_per_core_tps, target_tps, "sampled transaction signing capacity"
+                    );
+                    Ok((
+                        name.to_owned(),
+                        SigningRate { sampled_per_core_tps, target_tps, achieved_tps: 0.0 },
+                    ))
+                })
+                .collect::<Result<BTreeMap<_, _>>>()
+        })
+        .await
+        .map_err(|error| BaselineError::Transaction(format!("signing sample failed: {error}")))??;
+        let required_cores: f64 =
+            by_scheme.values().map(|rate| rate.target_tps / rate.sampled_per_core_tps).sum();
+        let capacity_shortfall = required_cores > workers as f64;
+        if capacity_shortfall {
+            warn!(
+                required_cores,
+                workers,
+                "SIGNING CAPACITY SHORTFALL: load generator cannot sustain configured target"
+            );
+        }
+        Ok(SigningReport { workers, required_cores, capacity_shortfall, by_scheme })
+    }
+
     pub(super) async fn calibrate_avg_gas(&self) -> Result<u64> {
-        let total_weight: u64 =
-            self.config.transactions.iter().map(|tx| u64::from(tx.weight)).sum();
+        let total_weight = self.sender_workloads.as_ref().map_or_else(
+            || self.config.transactions.iter().map(|tx| u64::from(tx.weight)).sum(),
+            |workloads| workloads.len() as u64,
+        );
         if total_weight == 0 {
             return Err(BaselineError::Config("total transaction weight must be > 0".into()));
         }
@@ -272,7 +368,15 @@ impl LoadRunner {
                 std::slice::from_ref(tx_config),
                 self.b20_run_salt,
             )?;
-            let sender_index = type_index % accounts.len();
+            let sender_index = self.sender_workloads.as_ref().map_or_else(
+                || type_index % accounts.len(),
+                |workloads| {
+                    workloads
+                        .iter()
+                        .position(|&index| index == type_index)
+                        .expect("positive workload has a cohort")
+                },
+            );
             let recipient_index = if matches!(tx_config.tx_type, TxType::B20) {
                 Self::b20_partner_index(sender_index, accounts.len())
             } else {
@@ -315,8 +419,8 @@ impl LoadRunner {
                             validity: Vec::new(),
                             cohort: SubmitCohort::Plain,
                         };
-                        let signed = SubmissionPipeline::sign_at_nonce(
-                            &account.signer,
+                        let signed = SubmissionPipeline::sign_account_at_nonce(
+                            &self.signers[&from],
                             &prepared,
                             self.config.chain_id,
                             nonce,
@@ -368,7 +472,11 @@ impl LoadRunner {
                 average_gas = average,
                 "calibrated transaction gas"
             );
-            weighted_gas = weighted_gas.saturating_add(average * u128::from(tx_config.weight));
+            let weight = self.sender_workloads.as_ref().map_or_else(
+                || u128::from(tx_config.weight),
+                |workloads| workloads.iter().filter(|&&index| index == type_index).count() as u128,
+            );
+            weighted_gas = weighted_gas.saturating_add(average * weight);
         }
 
         u64::try_from(weighted_gas / u128::from(total_weight))

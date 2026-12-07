@@ -31,21 +31,22 @@ mod metrics;
 pub use metrics::{
     BlockLoadMetrics, BlockRange, CohortMetrics, ConfigSummary, GasMetrics, LatencyMetrics,
     MetricsAggregator, MetricsCollector, MetricsSummary, PacingCycleObservation, PacingCycleSource,
-    PacingMetrics, ReceiptCoverage, RollingWindow, SubmissionStats, SubmitCohortLabel,
-    ThroughputMetrics, ThroughputPercentiles, ThroughputSample, TransactionMetrics,
+    PacingMetrics, ReceiptCoverage, RollingWindow, SigningRate, SigningReport, SubmissionStats,
+    SubmitCohortLabel, ThroughputMetrics, ThroughputPercentiles, ThroughputSample,
+    TransactionMetrics,
 };
 
 mod workload;
 pub use workload::{
     AaBundlePayload, AccountPool, AerodromeClPayload, B20TransferPayload, CalldataPayload,
     ChainPrepContext, ChainPrepOutputs, DEFAULT_REVERT_ARB_GAS_LIMIT, DOUBLE_COUNTER_GAS_LIMIT,
-    DoubleCounterPayload, EIP8430_TRANSFER_GAS_LIMIT, Eip8430TransferPayload, Erc20Payload,
-    FundedAccount, KeyStream, LiquidityOps, OsakaPayload, Payload, PrecompileLooper,
-    PrecompilePayload, REVERT_ARB_SELECTOR, RealTokenAcquisition, RealTokenPairTokenSetup,
-    RealTokenRecoverySummary, RealTokenSetup, RevertArbPayload, SeededRng, SenderPosition,
-    StoragePayload, TokenMoveContext, TokenMovePayload, TransferPayload, USDC, UniswapPositions,
-    UniswapV3Hop, UniswapV3LiquidityPayload, UniswapV3Payload, WorkloadGenerator, X402Context,
-    X402Payload, encode_erc20_approve, recover_real_tokens,
+    DoubleCounterPayload, EIP8430_TRANSFER_GAS_LIMIT, Eip8430NamedTransferPayload,
+    Eip8430TransferPayload, Erc20Payload, FundedAccount, KeyStream, LiquidityOps, OsakaPayload,
+    Payload, PrecompileLooper, PrecompilePayload, REVERT_ARB_SELECTOR, RealTokenAcquisition,
+    RealTokenPairTokenSetup, RealTokenRecoverySummary, RealTokenSetup, RevertArbPayload, SeededRng,
+    SenderPosition, StoragePayload, TokenMoveContext, TokenMovePayload, TransferPayload, USDC,
+    UniswapPositions, UniswapV3Hop, UniswapV3LiquidityPayload, UniswapV3Payload, WorkloadGenerator,
+    X402Context, X402Payload, encode_erc20_approve, recover_real_tokens,
 };
 
 mod runner;
@@ -56,10 +57,10 @@ pub use runner::{
     GasEstimate, GasPricer, InclusionPulse, InclusionSource, InjectLimit, InjectPlan, LoadConfig,
     LoadRunner, LoadTestDisplay, LoadTestStage, MAX_FEE_BASE_FEE_MULTIPLIER,
     MAX_SENDER_WORKER_COUNT, MIN_PRIORITY_FEE, Measurement, MeasurementWindow,
-    MempoolDepthController, OpenRefill, PipelineQueue, PipelineStartConfig, PredicateAddress,
-    PredicateValue, PreparedTransaction, PresignBuffer, QueuedSubmitFailures, RefillLedger,
-    RefillWait, ResultsTracker, SENDER_WORKERS_PER_RPC, SUBMIT_BATCH_QUEUE_BUFFER,
-    SUBMIT_MAX_ATTEMPTS, SenderContext, SentTransaction, SignedBatch, SignedTransaction,
-    SlotTemplate, SubmissionPipeline, SubmitCohort, SubmitEvent, TxConfig, TxType,
-    ValidityPredicateTemplate, ValidityRouter,
+    MempoolDepthController, NamedAuthKind, NamedSenderSigner, OpenRefill, PipelineQueue,
+    PipelineStartConfig, PredicateAddress, PredicateValue, PreparedTransaction, PresignBuffer,
+    QueuedSubmitFailures, RefillLedger, RefillWait, ResultsTracker, SENDER_WORKERS_PER_RPC,
+    SUBMIT_BATCH_QUEUE_BUFFER, SUBMIT_MAX_ATTEMPTS, SenderContext, SenderSigner, SentTransaction,
+    SignedBatch, SignedTransaction, SlotTemplate, SubmissionPipeline, SubmitCohort, SubmitEvent,
+    TxConfig, TxType, ValidityPredicateTemplate, ValidityRouter,
 };

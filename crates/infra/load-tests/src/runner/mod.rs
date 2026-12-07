@@ -27,6 +27,9 @@ pub use results_tracker::{
     SentTransaction,
 };
 
+mod sender_signer;
+pub use sender_signer::{NamedAuthKind, NamedSenderSigner, SenderSigner};
+
 mod submission;
 pub use submission::{
     BatchTxError, FUNDING_MAX_FEE_BASE_FEE_MULTIPLIER, Fees, GasPricer,
