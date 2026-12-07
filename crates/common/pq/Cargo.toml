@@ -1,6 +1,6 @@
 [package]
 name = "base-common-pq"
-description = "Post-quantum signature schemes (FN-DSA-512 and leanSPHINCS) accepted by Base"
+description = "Alternative signature schemes (FN-DSA-512, leanSPHINCS, SLH-DSA-SHA2-128s, P-521) accepted by Base"
 
 version.workspace = true
 edition.workspace = true
@@ -14,6 +14,8 @@ exclude.workspace = true
 workspace = true
 
 [dependencies]
+fips205 = { workspace = true, features = ["slh-dsa-sha2-128s"] }
+p521 = { workspace = true, features = ["ecdsa"] }
 fn-dsa.workspace = true
 lean_sphincs.workspace = true
 alloy-primitives.workspace = true
@@ -28,4 +30,4 @@ harness = false
 
 [features]
 default = [ "std" ]
-std = [ "alloy-primitives/std", "lean_sphincs/std" ]
+std = [ "alloy-primitives/std", "lean_sphincs/std", "p521/std" ]

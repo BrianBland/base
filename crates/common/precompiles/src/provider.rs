@@ -521,7 +521,7 @@ mod tests {
                 _ => TestPrecompiles::azul(),
             };
             let selected = TestPrecompiles::new_with_spec(upgrade);
-            let new_entries = if upgrade == BaseUpgrade::Zenith { 2 } else { 0 };
+            let new_entries = if upgrade == BaseUpgrade::Zenith { 4 } else { 0 };
             assert_eq!(selected.precompiles().len(), historical.len() + new_entries);
             for address in historical.addresses() {
                 let expected = historical.get(address).unwrap();
@@ -703,13 +703,18 @@ mod tests {
         assert_eq!(before, BaseUpgrade::Everest);
         assert_eq!(active, BaseUpgrade::Zenith);
 
-        for (scheme, cost) in [(PqScheme::Falcon512, 3_000), (PqScheme::LeanSphincs, 6_000)] {
+        for (scheme, cost) in [
+            (PqScheme::Falcon512, 3_000),
+            (PqScheme::LeanSphincs, 6_000),
+            (PqScheme::SlhDsaSha2128s, 103_000),
+            (PqScheme::P521, 101_000),
+        ] {
             let address = scheme.authenticator();
             assert!(!BasePrecompiles::new_with_spec(before).precompiles().contains(&address));
             let table = BasePrecompiles::new_with_spec(active).precompiles();
             let verify = table.get(&address).expect("Zenith must install PQ verify");
             let valid = match scheme {
-                PqScheme::Falcon512 => {
+                PqScheme::Falcon512 | PqScheme::P521 => {
                     let signer = PqSigner::from_seed(scheme, [42; 32]);
                     let digest = B256::repeat_byte(0xab);
                     [digest.as_slice(), signer.public_key(), &signer.sign(&digest)].concat()
@@ -723,6 +728,12 @@ mod tests {
                         input.extend(hex::decode(part).unwrap());
                     }
                     input
+                }
+                PqScheme::SlhDsaSha2128s => {
+                    include_str!("../../pq/testdata/slh_dsa_sha2_128s_known_answer.hex")
+                        .lines()
+                        .flat_map(|part| hex::decode(part).unwrap())
+                        .collect()
                 }
             };
             let mut cases = vec![(valid.clone(), B256::with_last_byte(1).to_vec())];

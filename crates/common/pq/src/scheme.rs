@@ -1,33 +1,63 @@
 use alloy_primitives::{Address, B256, Keccak256, address};
+use fips205::{
+    slh_dsa_sha2_128s,
+    traits::{SerDes, Verifier as _},
+};
 use fn_dsa::{
     DOMAIN_NONE, FN_DSA_LOGN_512, HASH_ID_RAW, VerifyingKey, VerifyingKey512, signature_size,
     vrfy_key_size,
 };
 use lean_sphincs::{LeanSphincsPublicKey, LeanSphincsSignature, PUB_KEY_SIZE, SIG_SIZE};
+use p521::ecdsa::{
+    Signature as P521Signature, VerifyingKey as P521VerifyingKey, signature::Verifier as _,
+};
 
 const FALCON512_PUBLIC_KEY_LEN: usize = vrfy_key_size(FN_DSA_LOGN_512);
 const FALCON512_SIGNATURE_LEN: usize = signature_size(FN_DSA_LOGN_512);
 const _: () = assert!(FALCON512_PUBLIC_KEY_LEN == 897 && FALCON512_SIGNATURE_LEN == 666);
 const _: () = assert!(PUB_KEY_SIZE == 32 && SIG_SIZE == 7740);
+const _: () = assert!(slh_dsa_sha2_128s::PK_LEN == 32 && slh_dsa_sha2_128s::SIG_LEN == 7856);
+/// SEC1 compressed point: a `0x02`/`0x03` tag and the 66-byte x coordinate.
+const P521_PUBLIC_KEY_LEN: usize = 67;
+/// Fixed-size `r || s`, 66 bytes each.
+const P521_SIGNATURE_LEN: usize = 132;
 
-/// A post-quantum signature scheme accepted by Base.
+/// A signature scheme accepted by Base besides secp256k1. Every variant is post-quantum except
+/// [`Self::P521`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PqScheme {
     /// FN-DSA-512 (Falcon-512), signing a raw 32-byte message.
     Falcon512,
     /// leanSPHINCS over Keccak-256.
     LeanSphincs,
+    /// SLH-DSA-SHA2-128s (FIPS 205), pure signing with an empty context.
+    SlhDsaSha2128s,
+    /// ECDSA over NIST P-521 with SHA-512, low-`s` only. Classical: **not** post-quantum.
+    P521,
 }
 
 impl PqScheme {
     /// Every supported scheme.
-    pub const ALL: [Self; 2] = [Self::Falcon512, Self::LeanSphincs];
+    pub const ALL: [Self; 4] =
+        [Self::Falcon512, Self::LeanSphincs, Self::SlhDsaSha2128s, Self::P521];
+
+    /// Whether the scheme may sign unsafe blocks on consensus p2p. Only Falcon-512 and leanSPHINCS
+    /// do: a scheme must be stateless and fast to sign to become a sequencer key, and every other
+    /// scheme is refused by the block-signature encoding and the sequencer's key selection.
+    pub const fn signs_blocks(self) -> bool {
+        match self {
+            Self::Falcon512 | Self::LeanSphincs => true,
+            Self::SlhDsaSha2128s | Self::P521 => false,
+        }
+    }
 
     /// Authenticator selector, which is also the address of the scheme's verify precompile.
     pub const fn authenticator(self) -> Address {
         match self {
             Self::Falcon512 => address!("0x0000000000000000000000000000000000000201"),
             Self::LeanSphincs => address!("0x0000000000000000000000000000000000000202"),
+            Self::SlhDsaSha2128s => address!("0x0000000000000000000000000000000000000203"),
+            Self::P521 => address!("0x0000000000000000000000000000000000000205"),
         }
     }
 
@@ -41,6 +71,8 @@ impl PqScheme {
         match self {
             Self::Falcon512 => 0x01,
             Self::LeanSphincs => 0x02,
+            Self::SlhDsaSha2128s => 0x03,
+            Self::P521 => 0x05,
         }
     }
 
@@ -49,6 +81,8 @@ impl PqScheme {
         match id {
             0x01 => Some(Self::Falcon512),
             0x02 => Some(Self::LeanSphincs),
+            0x03 => Some(Self::SlhDsaSha2128s),
+            0x05 => Some(Self::P521),
             _ => None,
         }
     }
@@ -58,6 +92,8 @@ impl PqScheme {
         match self {
             Self::Falcon512 => FALCON512_PUBLIC_KEY_LEN,
             Self::LeanSphincs => PUB_KEY_SIZE,
+            Self::SlhDsaSha2128s => slh_dsa_sha2_128s::PK_LEN,
+            Self::P521 => P521_PUBLIC_KEY_LEN,
         }
     }
 
@@ -66,6 +102,8 @@ impl PqScheme {
         match self {
             Self::Falcon512 => FALCON512_SIGNATURE_LEN,
             Self::LeanSphincs => SIG_SIZE,
+            Self::SlhDsaSha2128s => slh_dsa_sha2_128s::SIG_LEN,
+            Self::P521 => P521_SIGNATURE_LEN,
         }
     }
 
@@ -90,6 +128,26 @@ impl PqScheme {
                     &LeanSphincsSignature::from_bytes(signature),
                 )
             }
+            Self::SlhDsaSha2128s => {
+                let (Ok(public_key), Ok(signature)) = (public_key.try_into(), signature.try_into())
+                else {
+                    return false;
+                };
+                slh_dsa_sha2_128s::PublicKey::try_from_bytes(public_key)
+                    .is_ok_and(|key| key.verify(message.as_slice(), signature, &[]))
+            }
+            Self::P521 => {
+                let (Ok(public_key), Ok(signature)) = (
+                    P521VerifyingKey::from_sec1_bytes(public_key),
+                    P521Signature::from_slice(signature),
+                ) else {
+                    return false;
+                };
+                // A high-`s` twin of a valid signature also verifies; refusing it keeps a third party
+                // from minting a second valid auth blob.
+                signature.normalize_s().is_none()
+                    && public_key.verify(message.as_slice(), &signature).is_ok()
+            }
         }
     }
 
@@ -105,7 +163,8 @@ impl PqScheme {
 
 #[cfg(test)]
 mod tests {
-    use alloy_primitives::keccak256;
+    use alloy_primitives::{hex, keccak256};
+    use fips205::traits::KeyGen;
 
     use super::*;
 
@@ -123,9 +182,22 @@ mod tests {
             PqScheme::LeanSphincs.authenticator(),
             address!("0x0000000000000000000000000000000000000202")
         );
+        assert_eq!(
+            PqScheme::SlhDsaSha2128s.authenticator(),
+            address!("0x0000000000000000000000000000000000000203")
+        );
+        assert_eq!(
+            PqScheme::P521.authenticator(),
+            address!("0x0000000000000000000000000000000000000205")
+        );
         assert_eq!(PqScheme::from_authenticator(Address::ZERO), None);
+        assert_eq!(
+            PqScheme::from_authenticator(address!("0x0000000000000000000000000000000000000204")),
+            None
+        );
         assert_eq!(PqScheme::from_id(0x00), None);
-        assert_eq!(PqScheme::from_id(0x03), None);
+        assert_eq!(PqScheme::from_id(0x04), None);
+        assert_eq!(PqScheme::from_id(0x06), None);
     }
 
     #[test]
@@ -134,6 +206,134 @@ mod tests {
         assert_eq!(PqScheme::Falcon512.signature_len(), 666);
         assert_eq!(PqScheme::LeanSphincs.public_key_len(), 32);
         assert_eq!(PqScheme::LeanSphincs.signature_len(), 7740);
+        assert_eq!(PqScheme::SlhDsaSha2128s.public_key_len(), 32);
+        assert_eq!(PqScheme::SlhDsaSha2128s.signature_len(), 7856);
+        assert_eq!(PqScheme::P521.public_key_len(), 67);
+        assert_eq!(PqScheme::P521.signature_len(), 132);
+    }
+
+    #[test]
+    fn only_falcon_and_lean_sphincs_sign_blocks() {
+        let signing: Vec<_> = PqScheme::ALL.into_iter().filter(|s| s.signs_blocks()).collect();
+        assert_eq!(signing, [PqScheme::Falcon512, PqScheme::LeanSphincs]);
+    }
+
+    #[test]
+    fn every_scheme_derives_its_own_address() {
+        let key = [7u8; 67];
+        for scheme in PqScheme::ALL {
+            for other in PqScheme::ALL.into_iter().filter(|other| *other != scheme) {
+                assert_ne!(scheme.address(&key), other.address(&key), "{scheme:?} {other:?}");
+            }
+        }
+    }
+
+    /// `(message, public_key, signature)` of a committed known-answer vector.
+    type KnownAnswer = (B256, Vec<u8>, Vec<u8>);
+
+    fn known_answer(vector: &str) -> KnownAnswer {
+        let mut lines = vector.lines().map(|line| hex::decode(line).unwrap());
+        let mut next = || lines.next().unwrap();
+        (B256::from_slice(&next()), next(), next())
+    }
+
+    fn known_answers() -> [(PqScheme, KnownAnswer); 3] {
+        let mut lean = include_str!("../testdata/lean_sphincs_known_answer.hex").lines();
+        let mut next = || hex::decode(lean.next().unwrap()).unwrap();
+        let lean_message = B256::from(core::array::from_fn(|i| (7 * i + 3) as u8));
+        [
+            (PqScheme::LeanSphincs, (lean_message, next(), next())),
+            (
+                PqScheme::SlhDsaSha2128s,
+                known_answer(include_str!("../testdata/slh_dsa_sha2_128s_known_answer.hex")),
+            ),
+            (PqScheme::P521, known_answer(include_str!("../testdata/p521_known_answer.hex"))),
+        ]
+    }
+
+    #[test]
+    fn known_answers_verify_only_under_their_scheme() {
+        for (scheme, (message, public_key, signature)) in known_answers() {
+            assert!(scheme.verify(&public_key, &message, &signature), "{scheme:?}");
+            let mut other_message = message;
+            other_message[0] ^= 1;
+            assert!(!scheme.verify(&public_key, &other_message, &signature), "{scheme:?} message");
+            for other in PqScheme::ALL.into_iter().filter(|other| *other != scheme) {
+                assert!(
+                    !other.verify(&public_key, &message, &signature),
+                    "{scheme:?} as {other:?}"
+                );
+            }
+        }
+    }
+
+    /// FIPS 205 known answer: the NIST ACVP `SLH-DSA-keyGen-FIPS205` vector for SLH-DSA-SHA2-128s
+    /// (test group 1, case 1) gives the public key of three seeds. The committed signature of
+    /// `m[i] = 7 i + 3` under that key is `openssl` 4.0.3's deterministic pure SLH-DSA signature with
+    /// an empty context, an implementation independent of `fips205`.
+    #[test]
+    fn slh_dsa_known_answer() {
+        let (message, public_key, signature) =
+            known_answer(include_str!("../testdata/slh_dsa_sha2_128s_known_answer.hex"));
+        let (acvp_public_key, _) = slh_dsa_sha2_128s::KG::keygen_from_seed(
+            &hex!("1010A04FBDBBE331EF54E52B4E58BCB0"),
+            &hex!("0A7334AC5998AF386CD155D989D6246C"),
+            &hex!("50DB57E8F03F02B7C670E4611F07C8CF"),
+        );
+        let acvp_public_key = acvp_public_key.into_bytes();
+        assert_eq!(
+            acvp_public_key,
+            hex!("50DB57E8F03F02B7C670E4611F07C8CF3C91E93CD3E8586312337465D64B2056")
+        );
+        assert_eq!(public_key, acvp_public_key);
+        assert!(PqScheme::SlhDsaSha2128s.verify(&public_key, &message, &signature));
+    }
+
+    /// The RFC 6979 A.2.7 P-521 key. Its SHA-512 signature of `"sample"` from the RFC verifies, and
+    /// the committed vector is `openssl` 4.0.3's deterministic (RFC 6979) SHA-512 signature of
+    /// `m[i] = 7 i + 3` under that key, with `s` replaced by `n - s` to make it low.
+    #[test]
+    fn p521_known_answer() {
+        let (message, public_key, signature) =
+            known_answer(include_str!("../testdata/p521_known_answer.hex"));
+        let key = P521VerifyingKey::from_sec1_bytes(&public_key).unwrap();
+        let uncompressed = key.to_encoded_point(false);
+        assert_eq!(
+            uncompressed.x().unwrap().as_slice(),
+            hex!(
+                "01894550D0785932E00EAA23B694F213F8C3121F86DC97A04E5A7167DB4E5BCD371123D46E45DB6B5D5370A7F20FB633155D38FFA16D2BD761DCAC474B9A2F5023A4"
+            )
+        );
+        let sample = P521Signature::from_slice(&hex!(
+            "00C328FAFCBD79DD77850370C46325D987CB525569FB63C5D3BC53950E6D4C5F174E25A1EE9017B5D450606ADD152B534931D7D4E8455CC91F9B15BF05EC36E377FA"
+            "00617CCE7CF5064806C467F678D3B4080D6F1CC50AF26CA209417308281B68AF282623EAA63E5B5C0723D8B8C37FF0777B1A20F8CCB1DCCC43997F1EE0E44DA4A67A"
+        ))
+        .unwrap();
+        assert!(key.verify(b"sample", &sample).is_ok());
+        assert!(PqScheme::P521.verify(&public_key, &message, &signature));
+    }
+
+    #[test]
+    fn p521_rejects_the_high_s_twin() {
+        let (message, public_key, signature) =
+            known_answer(include_str!("../testdata/p521_known_answer.hex"));
+        let low = P521Signature::from_slice(&signature).unwrap();
+        let twin = P521Signature::from_scalars(low.r(), -*low.s()).unwrap();
+        let key = P521VerifyingKey::from_sec1_bytes(&public_key).unwrap();
+        assert!(
+            key.verify(message.as_slice(), &twin).is_ok(),
+            "the twin is a valid ECDSA signature"
+        );
+        assert!(!PqScheme::P521.verify(&public_key, &message, &twin.to_bytes()));
+    }
+
+    #[test]
+    fn p521_rejects_an_uncompressed_key() {
+        let (message, public_key, signature) =
+            known_answer(include_str!("../testdata/p521_known_answer.hex"));
+        let uncompressed =
+            P521VerifyingKey::from_sec1_bytes(&public_key).unwrap().to_encoded_point(false);
+        assert!(!PqScheme::P521.verify(uncompressed.as_bytes(), &message, &signature));
     }
 
     #[test]

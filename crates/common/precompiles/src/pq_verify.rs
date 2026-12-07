@@ -1,6 +1,6 @@
 use base_common_pq::PqScheme;
 use revm::precompile::{
-    Precompile, PrecompileHalt, PrecompileId, PrecompileOutput, PrecompileResult,
+    Precompile, PrecompileFn, PrecompileHalt, PrecompileId, PrecompileOutput, PrecompileResult,
 };
 
 /// Stateless post-quantum verification precompiles.
@@ -9,21 +9,20 @@ pub struct PqVerifyPrecompiles;
 
 impl PqVerifyPrecompiles {
     /// Entries to install when post-quantum verification is enabled.
-    pub fn entries() -> [Precompile; 2] {
-        let falcon = PqScheme::Falcon512;
-        let sphincs = PqScheme::LeanSphincs;
+    pub fn entries() -> [Precompile; 4] {
         [
-            Precompile::new(
-                PrecompileId::custom(falcon.verify_precompile_name()),
-                falcon.authenticator(),
-                Self::run_falcon512,
-            ),
-            Precompile::new(
-                PrecompileId::custom(sphincs.verify_precompile_name()),
-                sphincs.authenticator(),
-                Self::run_leansphincs,
-            ),
+            (PqScheme::Falcon512, Self::run_falcon512 as PrecompileFn),
+            (PqScheme::LeanSphincs, Self::run_leansphincs),
+            (PqScheme::SlhDsaSha2128s, Self::run_slh_dsa_sha2_128s),
+            (PqScheme::P521, Self::run_p521),
         ]
+        .map(|(scheme, run)| {
+            Precompile::new(
+                PrecompileId::custom(scheme.verify_precompile_name()),
+                scheme.authenticator(),
+                run,
+            )
+        })
     }
 
     fn run_falcon512(input: &[u8], gas_limit: u64, reservoir: u64) -> PrecompileResult {
@@ -32,6 +31,14 @@ impl PqVerifyPrecompiles {
 
     fn run_leansphincs(input: &[u8], gas_limit: u64, reservoir: u64) -> PrecompileResult {
         Self::run(PqScheme::LeanSphincs, input, gas_limit, reservoir)
+    }
+
+    fn run_slh_dsa_sha2_128s(input: &[u8], gas_limit: u64, reservoir: u64) -> PrecompileResult {
+        Self::run(PqScheme::SlhDsaSha2128s, input, gas_limit, reservoir)
+    }
+
+    fn run_p521(input: &[u8], gas_limit: u64, reservoir: u64) -> PrecompileResult {
+        Self::run(PqScheme::P521, input, gas_limit, reservoir)
     }
 
     fn run(scheme: PqScheme, input: &[u8], gas_limit: u64, reservoir: u64) -> PrecompileResult {

@@ -1,22 +1,33 @@
 use std::fmt;
 
 use alloy_primitives::{Address, B256};
+use fips205::{
+    slh_dsa_sha2_128s,
+    traits::{KeyGen, SerDes, Signer},
+};
 use fn_dsa::{
     CryptoRng, DOMAIN_NONE, FN_DSA_LOGN_512, HASH_ID_RAW, KeyPairGenerator, KeyPairGenerator512,
     RngCore, RngError, SHAKE256, SigningKey, SigningKey512, sign_key_size,
+};
+use p521::ecdsa::{
+    SigningKey as P521SigningKey, VerifyingKey as P521VerifyingKey, signature::RandomizedSigner,
 };
 
 use crate::PqScheme;
 
 const FALCON512_KEYGEN_TAG: &[u8] = b"base-pq/falcon512/keygen";
 const FALCON512_SIGN_TAG: &[u8] = b"base-pq/falcon512/sign";
+const SLH_DSA_SHA2_128S_KEYGEN_TAG: &[u8] = b"base-pq/slh-dsa-sha2-128s/keygen";
+const P521_KEYGEN_TAG: &[u8] = b"base-pq/p521/keygen";
+const P521_SIGN_TAG: &[u8] = b"base-pq/p521/sign";
 
 /// A local signing key (behind the `std` feature).
 ///
 /// The secret material is never printed: `Debug` shows only the scheme and public key.
 pub struct PqSigner {
     scheme: PqScheme,
-    /// FN-DSA: the encoded signing key. leanSPHINCS: the 32-byte `SK.seed`.
+    /// FN-DSA: the encoded signing key. leanSPHINCS: the 32-byte `SK.seed`. SLH-DSA: the 64-byte
+    /// FIPS 205 private key. P-521: the 66-byte secret scalar.
     secret: Vec<u8>,
     public_key: Vec<u8>,
 }
@@ -41,6 +52,30 @@ impl PqSigner {
                 secret: seed.to_vec(),
                 public_key: lean_sphincs::key_gen(&seed).to_bytes().to_vec(),
             },
+            PqScheme::SlhDsaSha2128s => {
+                let (public_key, secret) =
+                    slh_dsa_sha2_128s::KG::try_keygen_with_rng(&mut ShakeRng::new(&[
+                        SLH_DSA_SHA2_128S_KEYGEN_TAG,
+                        &seed,
+                    ]))
+                    .expect("the SHAKE stream never fails");
+                Self {
+                    scheme,
+                    secret: secret.into_bytes().to_vec(),
+                    public_key: public_key.into_bytes().to_vec(),
+                }
+            }
+            PqScheme::P521 => {
+                let key = P521SigningKey::random(&mut ShakeRng::new(&[P521_KEYGEN_TAG, &seed]));
+                Self {
+                    scheme,
+                    secret: key.to_bytes().to_vec(),
+                    public_key: P521VerifyingKey::from(&key)
+                        .to_encoded_point(true)
+                        .as_bytes()
+                        .to_vec(),
+                }
+            }
         }
     }
 
@@ -81,6 +116,25 @@ impl PqSigner {
                 let secret =
                     self.secret.as_slice().try_into().expect("a leanSPHINCS secret is 32 bytes");
                 lean_sphincs::sign(secret, &message.0).to_bytes().to_vec()
+            }
+            PqScheme::SlhDsaSha2128s => {
+                let secret =
+                    self.secret.as_slice().try_into().expect("an SLH-DSA secret is 64 bytes");
+                slh_dsa_sha2_128s::PrivateKey::try_from_bytes(secret)
+                    .expect("the private key was produced by key generation")
+                    // Deterministic (not hedged) signing never draws from the random source.
+                    .try_sign_with_rng(&mut ShakeRng::new(&[]), message.as_slice(), &[], false)
+                    .expect("an empty context is valid")
+                    .to_vec()
+            }
+            PqScheme::P521 => {
+                let signature = P521SigningKey::from_slice(&self.secret)
+                    .expect("the secret scalar was produced by key generation")
+                    .sign_with_rng(
+                        &mut ShakeRng::new(&[P521_SIGN_TAG, &self.secret, message.as_slice()]),
+                        message.as_slice(),
+                    );
+                signature.normalize_s().unwrap_or(signature).to_bytes().to_vec()
             }
         }
     }

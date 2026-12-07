@@ -1,4 +1,4 @@
-//! Benchmarks comparing the post-quantum signature schemes with secp256k1.
+//! Benchmarks comparing the alternative signature schemes with secp256k1.
 //!
 //! secp256k1 recovery uses the same call Base transactions use for sender recovery, so the
 //! `*/verify` numbers are directly comparable with `secp256k1/recover`.
@@ -25,13 +25,16 @@ fn secp256k1(c: &mut Criterion) {
 }
 
 fn pq(c: &mut Criterion) {
-    for (name, scheme) in
-        [("falcon512", PqScheme::Falcon512), ("leansphincs", PqScheme::LeanSphincs)]
-    {
+    for (name, scheme) in [
+        ("falcon512", PqScheme::Falcon512),
+        ("leansphincs", PqScheme::LeanSphincs),
+        ("slhdsa_sha2_128s", PqScheme::SlhDsaSha2128s),
+        ("p521", PqScheme::P521),
+    ] {
         let signer = PqSigner::from_seed(scheme, SEED);
         let signature = signer.sign(&MESSAGE);
         let mut group = c.benchmark_group(name);
-        if scheme == PqScheme::LeanSphincs {
+        if matches!(scheme, PqScheme::LeanSphincs | PqScheme::SlhDsaSha2128s) {
             group.sample_size(10);
         }
         group.bench_function("keygen", |b| {

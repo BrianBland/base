@@ -12,7 +12,7 @@ use crate::{PayloadEnvelopeEncodeError, PayloadEnvelopeError};
 /// Envelope versions v1 to v4 carry only [`Self::Secp256k1`]. Version v5 carries any variant, encoded
 /// as a tagged signature: `scheme_id(1) || public_key || signature`, where `scheme_id` is `0x00` for
 /// secp256k1 (no public key, 65-byte signature) or [`PqScheme::id`] (exact key and signature
-/// lengths of the scheme).
+/// lengths of the scheme). Only schemes for which [`PqScheme::signs_blocks`] holds are encodable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BlockSignature {
     /// A recoverable secp256k1 signature.
@@ -60,14 +60,17 @@ impl BlockSignature {
 
     /// Appends the tagged encoding to `buf`.
     ///
-    /// Rejects a PQ signature whose key or signature length differs from its scheme's, since the
-    /// decoder splits the fields at those lengths.
+    /// Rejects a PQ signature of a scheme that does not sign blocks, and one whose key or signature
+    /// length differs from its scheme's, since the decoder splits the fields at those lengths.
     pub fn encode_tagged(&self, buf: &mut Vec<u8>) -> Result<(), PayloadEnvelopeEncodeError> {
         match self {
             Self::Secp256k1(signature) => {
                 buf.push(Self::SECP256K1_ID);
                 buf.extend_from_slice(&signature.as_bytes()[..64]);
                 buf.push(signature.v() as u8);
+            }
+            Self::Pq { scheme, .. } if !scheme.signs_blocks() => {
+                return Err(PayloadEnvelopeEncodeError::UnsupportedSignature);
             }
             Self::Pq { scheme, public_key, signature } => {
                 if public_key.len() != scheme.public_key_len()
@@ -85,8 +88,9 @@ impl BlockSignature {
 
     /// Decodes a tagged signature from the start of `data`, returning it and the remaining bytes.
     ///
-    /// Rejects empty input, an unknown `scheme_id`, and input shorter than the scheme's exact key and
-    /// signature lengths. Performs no signature verification.
+    /// Rejects empty input, an unknown `scheme_id` or one of a scheme that does not sign blocks, and
+    /// input shorter than the scheme's exact key and signature lengths. Performs no signature
+    /// verification.
     pub fn decode_tagged(data: &[u8]) -> Result<(Self, &[u8]), PayloadEnvelopeError> {
         let (&scheme_id, rest) = data.split_first().ok_or(PayloadEnvelopeError::InvalidLength)?;
         if scheme_id == Self::SECP256K1_ID {
@@ -96,6 +100,7 @@ impl BlockSignature {
             return Ok((Self::Secp256k1(Signature::try_from(signature)?), rest));
         }
         let scheme = PqScheme::from_id(scheme_id)
+            .filter(|scheme| scheme.signs_blocks())
             .ok_or(PayloadEnvelopeError::UnknownSignatureScheme(scheme_id))?;
         let (public_key, rest) = rest
             .split_at_checked(scheme.public_key_len())

@@ -1,8 +1,8 @@
 # Post-quantum Base prototype: specification
 
-This document specifies the post-quantum (PQ) prototype of Base: two PQ signature schemes
-(Falcon FN-DSA-512 and leanSPHINCS) for Base transactions (type `0x79`, EIP-8430), verify precompiles
-for both, configurable multi-owner accounts (for example 2-of-2 secp256k1 + PQ), and PQ signing of
+This document specifies the post-quantum (PQ) prototype of Base: alternative signature schemes
+(the PQ schemes Falcon FN-DSA-512, leanSPHINCS and SLH-DSA-SHA2-128s, and classical P-521 ECDSA) for
+Base transactions (type `0x79`, EIP-8430), verify precompiles for each, configurable multi-owner accounts (for example 2-of-2 secp256k1 + PQ), and PQ signing of
 unsafe blocks on consensus p2p. It is the source of truth for the implementation packets tracked in
 [TASKS.md](TASKS.md). Gas constants marked *provisional* are replaced by the measured values in
 `MEASUREMENTS.md` once they exist.
@@ -18,7 +18,7 @@ variants. `Zenith` already implies `Everest` (Base transactions). Run a devnet w
 | `BaseFeature` | Behavior |
 |---|---|
 | `PqTransactionAuth` | PQ and configurable-account authenticators in Base transactions (sections 3, 4, 6) |
-| `PqVerifyPrecompiles` | Verify precompiles at `0x0201` and `0x0202` (section 5) |
+| `PqVerifyPrecompiles` | Verify precompiles at `0x0201`, `0x0202`, `0x0203` and `0x0205` (section 5) |
 | `PqBlockSigning` | PQ-signed unsafe block gossip (section 7) |
 | `PqAccountRecovery` | Seed-ownership recovery of secp256k1 accounts and retirement of a recovered account's secp256k1 key (section 8.2) |
 
@@ -31,8 +31,17 @@ Before `Zenith`, every rule in this document is inactive and existing behavior i
 | secp256k1 | `0x00` | `0x…0001` | recovered | 65 bytes | existing |
 | Falcon FN-DSA-512 | `0x01` | `0x…0201` | 897 bytes | 666 bytes | `fn-dsa` 0.4, `logn = 9`, raw message, no context |
 | leanSPHINCS | `0x02` | `0x…0202` | 32 bytes | 7740 bytes | `lean_sphincs` from leanVM at `b813e679` |
+| SLH-DSA-SHA2-128s | `0x03` | `0x…0203` | 32 bytes | 7856 bytes | `fips205` 0.5 (FIPS 205), pure signing, empty context |
+| P-521 ECDSA (classical) | `0x05` | `0x…0205` | 67 bytes, SEC1 compressed | 132 bytes, `r || s` | RustCrypto `p521` 0.13, SHA-512, low-`s` only |
 
-The signed message is always a 32-byte hash.
+The signed message is always a 32-byte hash. SLH-DSA signs it as the message of pure (non-prehash)
+SLH-DSA with an empty context. P-521 signs it as the ECDSA message, hashed with SHA-512; a signature
+whose `s` is above `n / 2` is invalid, so a third party cannot turn a valid signature into a second
+one. P-521 is not post-quantum (section 9). Identifier and address `0x04` / `0x…0204` are reserved
+for SHRINCS, which is not supported (section 9).
+
+Every scheme in this table except secp256k1 has exact public key and signature lengths; any other
+length is invalid.
 
 A PQ key controls the account at
 
@@ -62,6 +71,8 @@ sender_auth = authenticator(20) || payload
 | `0x…0001` (k1) | `r || s || v` (65) | recovers to the named account (unchanged) |
 | `0x…0201` (Falcon-512) | `public_key(897) || signature(666)` | `address(public_key) == account` and the signature verifies over the signature hash |
 | `0x…0202` (leanSPHINCS) | `public_key(32) || signature(7740)` | same |
+| `0x…0203` (SLH-DSA-SHA2-128s) | `public_key(32) || signature(7856)` | same |
+| `0x…0205` (P-521) | `public_key(67) || signature(132)` | same |
 | `0x…aa03` (configurable account) | `rlp([config, signatures])` | section 4 |
 | `0x…aa04` (recovery, named sender only) | `rlp([hash_id, new_config, proof])` | section 8.2 |
 
@@ -74,7 +85,7 @@ Rules:
   `payer_signature_hash(sender)` for the payer.
 - The payload length must be exact for its scheme. Any other length is a structural error, rejected
   before any signature work.
-- An authenticator other than the five above is rejected with `UnsupportedAuthenticator`, as today. The
+- An authenticator other than the seven above is rejected with `UnsupportedAuthenticator`, as today. The
   recovery authenticator is `UnsupportedAuthenticator` for a payer.
 - Before `PqTransactionAuth` is active, only `0x…0001` is accepted. The recovery authenticator also needs
   `PqAccountRecovery` (section 8.2).
@@ -89,6 +100,9 @@ Examples (sender named, self-paid):
 | Same, one signature bit flipped | 1583 | `SignatureRecovery` |
 | Falcon authenticator with a 665-byte signature | 1582 | structural error |
 | leanSPHINCS key, valid signature | 7792 | accepted |
+| SLH-DSA-SHA2-128s key, valid signature | 7908 | accepted |
+| P-521 key, valid low-`s` signature | 219 | accepted |
+| P-521 key, the high-`s` twin of a valid signature | 219 | `SignatureRecovery` |
 | Falcon authenticator, empty `sender` | 1583 | structural error (bare path is k1 only) |
 
 ### Intrinsic gas
@@ -109,13 +123,15 @@ auth_cost(recovery) = RECOVERY_VERIFY_GAS + 2,100 + CONFIG_STORE_COST + AUTH_BYT
 | `AUTH_EXEC[k1]` | 3,000 | `ECRECOVER` |
 | `AUTH_EXEC[falcon512]` | 3,000 | set to `3,000 × t_verify / t_ecrecover` after measurement |
 | `AUTH_EXEC[leansphincs]` | 6,000 | same |
+| `AUTH_EXEC[slhdsa-sha2-128s]` | 103,000 | measured: 642 µs per verification against 18.7 µs for `ECRECOVER` |
+| `AUTH_EXEC[p521]` | 101,000 | measured: 630 µs per verification against 18.7 µs for `ECRECOVER` |
 | `AUTH_BYTE_COST` | 16 | EIP-2028 non-zero calldata byte; PQ auth bytes are high-entropy |
 | `CONFIG_SLOAD_COST` | 2,100 | one cold storage read of the configuration hash |
 | `CONFIG_STORE_COST` | 20,000 | creating the stored configuration hash (`SSTORE` of a zero slot) |
 | `RECOVERY_VERIFY_GAS` | 1,800,000 | about 13 ms of recovery-proof verification priced like `ECRECOVER` (3,000 gas for about 22 µs) |
 
 A secp256k1 auth blob stays unmetered per byte (its 85 bytes are covered by the 5,100). PQ auth bytes
-are metered because they are 18 to 92 times larger and would otherwise be free data availability.
+are metered because they are 2.6 to 93 times larger and would otherwise be free data availability.
 `auth_cost` is part of `sender_floor`, as `sender_auth` is today.
 
 `auth_cost` is priced from the blob alone, so admission, block gas reservation and settlement agree. Only a
@@ -261,21 +277,28 @@ configurable accounts.
 
 ## 5. Verify precompiles
 
-| Address | Scheme | Input | Provisional gas |
+| Address | Scheme | Input | Gas (provisional for `0x0201` and `0x0202`) |
 |---|---|---|---|
 | `0x…0201` | Falcon-512 | `message(32) || public_key(897) || signature(666)` = 1595 bytes | 3,000 |
 | `0x…0202` | leanSPHINCS | `message(32) || public_key(32) || signature(7740)` = 7804 bytes | 6,000 |
+| `0x…0203` | SLH-DSA-SHA2-128s | `message(32) || public_key(32) || signature(7856)` = 7920 bytes | 103,000 |
+| `0x…0205` | P-521 ECDSA | `message(32) || public_key(67) || signature(132)` = 231 bytes | 101,000 |
 
 - Output: 32 bytes with value 1 when the signature verifies; **empty** output otherwise, including for
   any input of the wrong length. This matches `P256VERIFY` (RIP-7212).
 - Gas is flat and charged whether or not verification succeeds. Insufficient gas is out-of-gas.
 - The precompiles are stateless and identical in every execution path (revm, evm2, proofs).
+- The SLH-DSA-SHA2-128s and P-521 prices are `3,000 × t_verify / t_ecrecover`, rounded up to a
+  thousand, from criterion benchmarks in release builds (`base-common-pq` `pq_signatures` and
+  `base-common-precompiles` `pq_verify`) on an Apple Silicon Mac under load average 17 to 29: SLH-DSA
+  642 µs and 528 µs, P-521 630 µs and 628 µs, against 18.7 µs for the `ECRECOVER` precompile; the
+  slower measurement sets the price. The same constant is `AUTH_EXEC` of the scheme (section 3).
 
 ## 6. Transaction pool and block building
 
 - A transaction carries at most two auth blobs (sender and payer). Each single-key PQ blob is at most
-  7,792 bytes (15,584 for a leanSPHINCS sender and payer). A configurable-account blob is at most
-  63,541 bytes (48 owners, 8 leanSPHINCS signatures), so two maximal ones (127,082 bytes) come close
+  7,908 bytes (15,816 for an SLH-DSA-SHA2-128s sender and payer). A configurable-account blob is at most
+  64,469 bytes (48 owners, 8 SLH-DSA-SHA2-128s signatures), so two maximal ones (128,938 bytes) come close
   to the pool's default 128 KiB input limit; a transaction over the limit is rejected by the pool as
   today. A recovery's auth blob (section 8.2, about 223 KB) does not count towards that limit; the rest
   of a recovery transaction does.
@@ -303,6 +326,11 @@ snappy( scheme_id(1) || public_key || signature || parent_beacon_block_root(32) 
 | `0x00` secp256k1 | absent | 65 bytes |
 | `0x01` Falcon-512 | 897 bytes | 666 bytes |
 | `0x02` leanSPHINCS | 32 bytes | 7740 bytes |
+
+Only Falcon-512 and leanSPHINCS sign blocks (`PqScheme::signs_blocks`). The other schemes of section 2
+are excluded on purpose, so that a slow-signing or classical scheme cannot become a sequencer key by
+accident: their `scheme_id`s (`0x03`, `0x05`) are unknown to the v5 decoder, the encoder refuses their
+signatures, and `--p2p.sequencer.pq-scheme` does not accept them.
 
 A receiver computes the signer address (recovery for secp256k1, `address(public_key)` otherwise),
 requires it to equal the expected unsafe block signer, and for PQ schemes verifies the signature. An
@@ -585,3 +613,14 @@ activates `PqAccountRecovery` cannot be fault-proven past its first recovery.**
   that account's secp256k1 key; it does not disable secp256k1 for accounts that have not recovered.
 - `fn-dsa` signing uses floating-point arithmetic; the crate documents its constant-time posture.
   leanSPHINCS relies only on Keccak.
+- SLH-DSA-SHA2-128s is the conservative choice: it is standardized (NIST FIPS 205) and relies only on
+  SHA-2. It pays for that with the largest signature (7,856 bytes), slow signing (about 0.6 s per
+  signature in a release build) and the highest verification price of the schemes here.
+- P-521 ECDSA is **classical**: a quantum computer breaks it as it breaks secp256k1. It is offered as
+  a larger-curve option than secp256k1 against classical attacks only, and gives no post-quantum
+  protection. Its signing nonce is derived from the secret key and the message, as for Falcon-512.
+- SHRINCS (the draft "Shrunken SPHINCS" Bitcoin proposal) is **not** supported. It is a draft whose
+  format still changes, and its compact signing path is stateful: signing twice from the same state can
+  reveal the key. No Rust implementation available when this was written reproduced the stateful
+  signatures of the specification's own test vectors, so it was left out; `0x04` / `0x…0204` stay
+  reserved for it.

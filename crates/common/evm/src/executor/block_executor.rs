@@ -885,8 +885,9 @@ mod tests {
         assert_eq!(result.base_tx_committed_phases, 1);
     }
 
-    /// A block with a Falcon-512-authenticated and a leanSPHINCS-authenticated
-    /// transfer executes both once `PqTransactionAuth` is active: each moves its
+    /// A block with a transfer authenticated by each alternative scheme
+    /// (Falcon-512, leanSPHINCS, SLH-DSA-SHA2-128s and P-521) executes them all
+    /// once `PqTransactionAuth` is active: each moves its
     /// value and is charged its declared `gas_limit`, set to the sender floor
     /// whose authentication term is the spec's
     /// `AUTH_EXEC[scheme] + 2,100 + 16 * len(sender_auth)`.
@@ -900,36 +901,40 @@ mod tests {
         let value = U256::from(1_000_000u64);
         let funding = U256::from(10u64).pow(U256::from(18u64));
 
-        let transfers = [(PqScheme::Falcon512, 3_000), (PqScheme::LeanSphincs, 6_000)].map(
-            |(scheme, auth_exec)| {
-                let signer = PqSigner::from_seed(scheme, [0x4b; 32]);
-                let sender = signer.address();
-                let mut tx = TxBase {
-                    chain_id: CHAIN_ID,
-                    sender: Some(sender),
-                    max_priority_fee_per_gas: PRIORITY_FEE,
-                    max_fee_per_gas: MAX_FEE,
-                    calls: vec![vec![Call { to: recipient, value, data: Bytes::new() }]],
-                    ..Default::default()
-                };
-                let auth_len = 20 + scheme.public_key_len() + scheme.signature_len();
-                let unsigned =
-                    TxBaseSigned::new(tx.clone(), Bytes::from(vec![0; auth_len]), Bytes::new());
-                let mut intrinsic = IntrinsicGas::compute(&unsigned, sender);
-                assert_eq!(intrinsic.sender_auth, TxBaseGasSchedule::K1_AUTH_COST);
-                intrinsic.sender_auth = auth_exec + 2_100 + 16 * auth_len as u64;
-                tx.gas_limit = intrinsic.sender_floor().max(intrinsic.sender_intrinsic());
+        let transfers = [
+            (PqScheme::Falcon512, 3_000),
+            (PqScheme::LeanSphincs, 6_000),
+            (PqScheme::SlhDsaSha2128s, 103_000),
+            (PqScheme::P521, 101_000),
+        ]
+        .map(|(scheme, auth_exec)| {
+            let signer = PqSigner::from_seed(scheme, [0x4b; 32]);
+            let sender = signer.address();
+            let mut tx = TxBase {
+                chain_id: CHAIN_ID,
+                sender: Some(sender),
+                max_priority_fee_per_gas: PRIORITY_FEE,
+                max_fee_per_gas: MAX_FEE,
+                calls: vec![vec![Call { to: recipient, value, data: Bytes::new() }]],
+                ..Default::default()
+            };
+            let auth_len = 20 + scheme.public_key_len() + scheme.signature_len();
+            let unsigned =
+                TxBaseSigned::new(tx.clone(), Bytes::from(vec![0; auth_len]), Bytes::new());
+            let mut intrinsic = IntrinsicGas::compute(&unsigned, sender);
+            assert_eq!(intrinsic.sender_auth, TxBaseGasSchedule::K1_AUTH_COST);
+            intrinsic.sender_auth = auth_exec + 2_100 + 16 * auth_len as u64;
+            tx.gas_limit = intrinsic.sender_floor().max(intrinsic.sender_intrinsic());
 
-                let hash = tx.sender_signature_hash();
-                let auth =
-                    [scheme.authenticator().as_slice(), signer.public_key(), &signer.sign(&hash)]
-                        .concat();
-                assert_eq!(auth.len(), auth_len);
-                let signed = TxBaseSigned::new(tx, Bytes::from(auth), Bytes::new());
-                assert_eq!(IntrinsicGas::compute(&signed, sender), intrinsic);
-                (sender, Recovered::new_unchecked(BaseTxEnvelope::Base(signed), sender))
-            },
-        );
+            let hash = tx.sender_signature_hash();
+            let auth =
+                [scheme.authenticator().as_slice(), signer.public_key(), &signer.sign(&hash)]
+                    .concat();
+            assert_eq!(auth.len(), auth_len);
+            let signed = TxBaseSigned::new(tx, Bytes::from(auth), Bytes::new());
+            assert_eq!(IntrinsicGas::compute(&signed, sender), intrinsic);
+            (sender, Recovered::new_unchecked(BaseTxEnvelope::Base(signed), sender))
+        });
 
         let mut db = revm::database::State::builder().with_database(InMemoryDB::default()).build();
         for (sender, _) in &transfers {
@@ -973,7 +978,7 @@ mod tests {
         }
         assert_eq!(
             db.basic(recipient).unwrap().unwrap().balance,
-            U256::ONE + value * U256::from(2u64)
+            U256::ONE + value * U256::from(transfers.len())
         );
     }
 
@@ -1199,6 +1204,37 @@ mod tests {
             db.basic(CONFIG_RECIPIENT).unwrap().unwrap().balance,
             U256::ONE + U256::from(value * 2)
         );
+    }
+
+    /// A 2-of-3 account whose owners use three different schemes (Falcon-512,
+    /// SLH-DSA-SHA2-128s and P-521) authorizes a transfer signed by its Falcon-512
+    /// and P-521 owners. Its authentication term is
+    /// `2,100 + CONFIG_SLOAD_COST + 16 * len(auth blob) + AUTH_EXEC[falcon512]`
+    /// plus `AUTH_EXEC[p521] + CONFIG_STORE_COST`.
+    #[test]
+    fn two_of_three_mixed_scheme_account_authorizes_a_transfer() {
+        let falcon = Owner::Pq(PqSigner::from_seed(PqScheme::Falcon512, [0x8a; 32]));
+        let slh_dsa = Owner::Pq(PqSigner::from_seed(PqScheme::SlhDsaSha2128s, [0x8b; 32]));
+        let p521 = Owner::Pq(PqSigner::from_seed(PqScheme::P521, [0x8c; 32]));
+        let config = account_config(&[&falcon, &slh_dsa, &p521], 2, 0);
+        let account = config.account();
+        let tx = config_tx(account, &config, &[&falcon, &p521], 0, transfer(1), 0);
+        let signed = tx.as_base_tx().unwrap();
+        assert_eq!(
+            IntrinsicGas::compute(signed, account).sender_auth,
+            2_100 + 2_100 + 16 * signed.sender_auth().len() as u64 + 3_000 + 101_000 + 20_000
+        );
+
+        let mut db = config_db(&[account]);
+        let receipt_builder = AlloyReceiptBuilder::default();
+        let chain_upgrades = ChainUpgrades::mainnet();
+        let mut executor =
+            build_upgrade_executor(&mut db, &receipt_builder, &chain_upgrades, BaseUpgrade::Zenith);
+        executor.execute_transaction(&tx).expect("2-of-3 transfer is included");
+        assert!(executor.receipts()[0].status());
+        drop(executor);
+        assert_eq!(stored_config_hash(&mut db, account), config.hash());
+        assert_eq!(db.basic(CONFIG_RECIPIENT).unwrap().unwrap().balance, U256::from(2u64));
     }
 
     /// The first-use write persists when the transaction's calls revert.

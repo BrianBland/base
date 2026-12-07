@@ -43,6 +43,8 @@ fn verify(c: &mut Criterion) {
     for (scheme, name, len) in [
         (PqScheme::Falcon512, "falcon512_verify", 1595),
         (PqScheme::LeanSphincs, "leansphincs_verify", 7804),
+        (PqScheme::SlhDsaSha2128s, "slhdsa_sha2_128s_verify", 7920),
+        (PqScheme::P521, "p521_verify", 231),
     ] {
         let signer = PqSigner::from_seed(scheme, [42; 32]);
         let signature = signer.sign(&DIGEST);

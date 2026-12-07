@@ -8,7 +8,8 @@ use evm2::{
     evm::precompile::PrecompileOutput,
     interpreter::{GasTracker, Message},
     precompiles::{
-        P256VERIFY, Precompile, PrecompileHalt, PrecompileId, PrecompileResult, bls12_381, bn254,
+        P256VERIFY, Precompile, PrecompileFn, PrecompileHalt, PrecompileId, PrecompileResult,
+        bls12_381, bn254,
     },
 };
 
@@ -128,6 +129,24 @@ impl BaseEvmTypes {
         Self::run_pq_verify(PqScheme::LeanSphincs, message, gas)
     }
 
+    /// Verifies an SLH-DSA-SHA2-128s signature over a 32-byte digest.
+    pub fn run_slh_dsa_sha2_128s_verify(
+        _evm: &mut Evm<'_, Self>,
+        message: &Message<Self>,
+        gas: &mut GasTracker,
+    ) -> PrecompileResult {
+        Self::run_pq_verify(PqScheme::SlhDsaSha2128s, message, gas)
+    }
+
+    /// Verifies a P-521 ECDSA signature over a 32-byte digest.
+    pub fn run_p521_verify(
+        _evm: &mut Evm<'_, Self>,
+        message: &Message<Self>,
+        gas: &mut GasTracker,
+    ) -> PrecompileResult {
+        Self::run_pq_verify(PqScheme::P521, message, gas)
+    }
+
     fn run_pq_verify(
         scheme: PqScheme,
         message: &Message<Self>,
@@ -148,7 +167,8 @@ impl BaseEvmTypes {
     /// - **Granite** caps the bn254 pairing (`0x08`) input; **Jovian** tightens the cap.
     /// - **Isthmus** caps the BLS12-381 G1/G2 MSM and pairing (`0x0c`/`0x0e`/`0x0f`) inputs;
     ///   **Jovian** tightens those caps.
-    /// - **Zenith** enables Falcon-512 (`0x0201`) and leanSPHINCS (`0x0202`) verification.
+    /// - **Zenith** enables Falcon-512 (`0x0201`), leanSPHINCS (`0x0202`), SLH-DSA-SHA2-128s
+    ///   (`0x0203`) and P-521 (`0x0205`) verification.
     ///
     /// The Beryl/Cobalt dynamic precompiles (B20 factory, registries, `TxContext`, `NonceManager`)
     /// remain follow-up work.
@@ -163,18 +183,18 @@ impl BaseEvmTypes {
         }
 
         if spec.is_feature_enabled(BaseFeature::PqVerifyPrecompiles) {
-            let falcon = PqScheme::Falcon512;
-            let sphincs = PqScheme::LeanSphincs;
-            map.insert(Precompile::new(
-                falcon.authenticator(),
-                PrecompileId::custom(falcon.verify_precompile_name()),
-                Self::run_falcon512_verify,
-            ));
-            map.insert(Precompile::new(
-                sphincs.authenticator(),
-                PrecompileId::custom(sphincs.verify_precompile_name()),
-                Self::run_leansphincs_verify,
-            ));
+            for (scheme, run) in [
+                (PqScheme::Falcon512, Self::run_falcon512_verify as PrecompileFn<Self>),
+                (PqScheme::LeanSphincs, Self::run_leansphincs_verify),
+                (PqScheme::SlhDsaSha2128s, Self::run_slh_dsa_sha2_128s_verify),
+                (PqScheme::P521, Self::run_p521_verify),
+            ] {
+                map.insert(Precompile::new(
+                    scheme.authenticator(),
+                    PrecompileId::custom(scheme.verify_precompile_name()),
+                    run,
+                ));
+            }
         }
 
         // bn254 pairing input cap: Jovian tightens the Granite cap.
@@ -358,14 +378,19 @@ mod tests {
         assert_eq!(before, BaseUpgrade::Everest);
         assert_eq!(active, BaseUpgrade::Zenith);
 
-        for (scheme, cost) in [(PqScheme::Falcon512, 3_000), (PqScheme::LeanSphincs, 6_000)] {
+        for (scheme, cost) in [
+            (PqScheme::Falcon512, 3_000),
+            (PqScheme::LeanSphincs, 6_000),
+            (PqScheme::SlhDsaSha2128s, 103_000),
+            (PqScheme::P521, 101_000),
+        ] {
             let address = scheme.authenticator();
             assert!(!BaseEvmTypes::precompiles(before.into()).as_map().contains(&address));
             let mut table = BaseEvmTypes::precompiles(active.into());
             assert!(table.as_map().contains(&address), "Zenith must install PQ verify");
             let mut evm = evm(active);
             let valid = match scheme {
-                PqScheme::Falcon512 => {
+                PqScheme::Falcon512 | PqScheme::P521 => {
                     let signer = PqSigner::from_seed(scheme, [42; 32]);
                     let digest = B256::repeat_byte(0xab);
                     [digest.as_slice(), signer.public_key(), &signer.sign(&digest)].concat()
@@ -379,6 +404,12 @@ mod tests {
                         input.extend(hex::decode(part).unwrap());
                     }
                     input
+                }
+                PqScheme::SlhDsaSha2128s => {
+                    include_str!("../../pq/testdata/slh_dsa_sha2_128s_known_answer.hex")
+                        .lines()
+                        .flat_map(|part| hex::decode(part).unwrap())
+                        .collect()
                 }
             };
             let mut cases = vec![(valid.clone(), B256::with_last_byte(1).to_vec())];

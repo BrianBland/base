@@ -48,7 +48,8 @@ fn pq_multisig_executes_with_both_owners_only_at_zenith() {
     config.upgrades.base.zenith = Some(42);
     let init_code = hex::decode(INIT_CODE.trim()).unwrap();
 
-    for scheme in PqScheme::ALL {
+    // `PqMultisigAccount` accepts only the Falcon-512 and leanSPHINCS verifiers.
+    for scheme in [PqScheme::Falcon512, PqScheme::LeanSphincs] {
         let pq = PqSigner::from_seed(scheme, [42; 32]);
         let account = RELAYER.create(0);
         let payload = Bytes::from_static(b"hello");

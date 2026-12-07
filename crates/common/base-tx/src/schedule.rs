@@ -112,6 +112,12 @@ impl TxBaseGasSchedule {
     pub const AUTH_EXEC_FALCON512: u64 = 3_000;
     /// leanSPHINCS verification gas. Provisional until measured.
     pub const AUTH_EXEC_LEAN_SPHINCS: u64 = 6_000;
+    /// SLH-DSA-SHA2-128s verification gas: the price of its verify precompile, which carries the
+    /// measurement.
+    pub const AUTH_EXEC_SLH_DSA_SHA2_128S: u64 = PqScheme::SLH_DSA_SHA2_128S_VERIFY_GAS;
+    /// P-521 ECDSA verification gas: the price of its verify precompile, which carries the
+    /// measurement.
+    pub const AUTH_EXEC_P521: u64 = PqScheme::P521_VERIFY_GAS;
     /// Gas per byte of a post-quantum auth blob, authenticator included: the
     /// EIP-2028 non-zero calldata byte, as the key and signature bytes are high
     /// entropy. A secp256k1 blob is not metered per byte.
@@ -133,6 +139,8 @@ impl TxBaseGasSchedule {
         match scheme {
             PqScheme::Falcon512 => Self::AUTH_EXEC_FALCON512,
             PqScheme::LeanSphincs => Self::AUTH_EXEC_LEAN_SPHINCS,
+            PqScheme::SlhDsaSha2128s => Self::AUTH_EXEC_SLH_DSA_SHA2_128S,
+            PqScheme::P521 => Self::AUTH_EXEC_P521,
         }
     }
 }

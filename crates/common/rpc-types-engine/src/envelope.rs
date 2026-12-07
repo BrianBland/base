@@ -546,7 +546,7 @@ pub enum PayloadEnvelopeEncodeError {
     #[error("Missing required data")]
     MissingData,
     /// The signature cannot be encoded in this envelope version: versions v1 to v4 carry only
-    /// secp256k1 signatures.
+    /// secp256k1 signatures, and v5 only schemes that sign blocks ([`base_common_pq::PqScheme::signs_blocks`]).
     #[error("Signature scheme not supported by this envelope version")]
     UnsupportedSignature,
     /// A post-quantum public key or signature does not have its scheme's exact length.
@@ -836,7 +836,7 @@ mod tests {
     #[test]
     #[cfg(feature = "std")]
     fn test_encode_v5_rejects_pq_fields_of_the_wrong_length() {
-        for scheme in PqScheme::ALL {
+        for scheme in PqScheme::ALL.into_iter().filter(|scheme| scheme.signs_blocks()) {
             let (key_len, signature_len) = (scheme.public_key_len(), scheme.signature_len());
             for (key_len, signature_len) in [
                 (key_len - 1, signature_len),
@@ -855,6 +855,32 @@ mod tests {
                     Err(PayloadEnvelopeEncodeError::MalformedSignature)
                 );
             }
+        }
+    }
+
+    /// Block signing is restricted to Falcon-512 and leanSPHINCS: v5 neither encodes nor decodes a
+    /// signature of any other scheme, even one of exact lengths.
+    #[test]
+    #[cfg(feature = "std")]
+    fn test_v5_rejects_schemes_that_do_not_sign_blocks() {
+        for scheme in [PqScheme::SlhDsaSha2128s, PqScheme::P521] {
+            let mut envelope = v4_fixture();
+            envelope.signature = BlockSignature::Pq {
+                scheme,
+                public_key: vec![0; scheme.public_key_len()].into(),
+                signature: vec![0; scheme.signature_len()].into(),
+            };
+            assert_eq!(envelope.encode_v5(), Err(PayloadEnvelopeEncodeError::UnsupportedSignature));
+
+            let prefix = [
+                &[scheme.id()][..],
+                &vec![0; scheme.public_key_len() + scheme.signature_len() + 32 + 64],
+            ]
+            .concat();
+            assert_eq!(
+                NetworkPayloadEnvelope::decode_v5(&compress(&prefix)),
+                Err(PayloadEnvelopeError::UnknownSignatureScheme(scheme.id()))
+            );
         }
     }
 

@@ -100,6 +100,9 @@ impl PlaygroundKey {
             Self::Pq(signer) => match signer.scheme() {
                 PqScheme::Falcon512 => PlaygroundScheme::Falcon512,
                 PqScheme::LeanSphincs => PlaygroundScheme::LeanSphincs,
+                PqScheme::SlhDsaSha2128s | PqScheme::P521 => {
+                    panic!("the playground creates only Falcon-512 and leanSPHINCS keys")
+                }
             },
         }
     }

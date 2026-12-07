@@ -282,6 +282,16 @@ mod tests {
 
     const SEED: &str = "0x0101010101010101010101010101010101010101010101010101010101010101";
 
+    /// Only Falcon-512 and leanSPHINCS sign blocks ([`PqScheme::signs_blocks`]): the flag accepts no
+    /// other scheme.
+    #[test]
+    fn pq_scheme_flag_rejects_schemes_that_do_not_sign_blocks() {
+        for name in ["slhdsa-sha2-128s", "slh-dsa-sha2-128s", "p521", "shrincs"] {
+            let args = ["test", "--p2p.sequencer.pq-scheme", name, "--p2p.sequencer.pq-seed", SEED];
+            assert!(SignerArgs::try_parse_from(args).is_err(), "{name}");
+        }
+    }
+
     #[test]
     fn pq_flags_configure_a_local_pq_signer() {
         for (name, scheme) in
