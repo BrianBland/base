@@ -701,6 +701,9 @@ mod tests {
                 | BaseFeature::Eip8430
                 | BaseFeature::NativeNonceManager
                 | BaseFeature::GasLimitBilling => BaseUpgrade::Everest,
+                BaseFeature::PqTransactionAuth
+                | BaseFeature::PqVerifyPrecompiles
+                | BaseFeature::PqBlockSigning => BaseUpgrade::Zenith,
             };
             assert_eq!(feature.activation_upgrade(), upgrade, "{feature:?}");
             let mut cfg = RollupConfig::default();

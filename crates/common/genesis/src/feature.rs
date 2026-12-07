@@ -226,6 +226,14 @@ features! {
         /// Bill transactions for their full gas limit rather than only the gas they use.
         GasLimitBilling,
     },
+    Zenith {
+        /// Accept post-quantum and configurable-account authenticators in Base transactions.
+        PqTransactionAuth,
+        /// Install the Falcon-512 and leanSPHINCS signature verification precompiles.
+        PqVerifyPrecompiles,
+        /// Gossip unsafe blocks with scheme-tagged signatures that may be post-quantum.
+        PqBlockSigning,
+    },
 }
 
 impl BaseFeature {
