@@ -249,6 +249,48 @@ active: before that block (100 by default) the builder cannot publish, and the o
 the chain through L1 derivation only. Scheduling Zenith (and Everest) at block 0 should let the
 builder gossip from genesis; that combination has not been tried.
 
+#### Post-quantum system addresses
+
+To also hand every privileged L2 role to a post-quantum (PQ) address, a leanSPHINCS account from
+[`docs/pq/SPEC.md`](../../docs/pq/SPEC.md) section 2:
+
+```bash
+L2_PQ_SEQUENCER_SCHEME=falcon512 L2_PQ_SYSTEM_ADDRESSES=1 just devnet up-single zenith
+```
+
+`L2_PQ_SYSTEM_ADDRESSES=1` requires zenith mode and works with or without
+`L2_PQ_SEQUENCER_SCHEME`; without it the unsafe block signer stays the k1 sequencer key. It changes:
+
+| Role | Default holder | PQ holder (`devnet-env`) |
+|---|---|---|
+| L2 ProxyAdmin owner (`0x4200…0018`), which can upgrade every predeploy | `DEPLOYER_ADDR` (Anvil #0) | `PQ_SYSTEM_OWNER_ADDR` |
+| Recipients of the Sequencer, Base, L1 and Operator fee vaults; withdrawals stay on L2 (network `1`) | `DEPLOYER_ADDR` | `PQ_SYSTEM_OWNER_ADDR` |
+| Activation-registry admin (`0x8453…0001`) | `SEQUENCER_ADDR` (Anvil #5) | `PQ_ACTIVATION_ADMIN_ADDR` |
+
+Both PQ addresses come from the seeds next to them in `devnet-env`; a `base-consensus-cli` unit test
+pins each address to its seed. The forked `op-deployer` takes one owner for all of these roles
+(`DEPLOYER_ADDR`, which also owns the L1 contracts), so genesis is unchanged apart from pinning the
+activation admin to Anvil #5, the address the built-in devnet chain config and the proof program
+expect. Right after `docker compose up`, `etc/scripts/devnet/pq-system-addresses.sh handoff` has the
+genesis holders hand over: Anvil #0 calls `setRecipient` on each vault and then
+`transferOwnership` on the ProxyAdmin, and once Cobalt (block 22) enables the stored admin, Anvil #5
+calls `setAdmin` on the activation registry. The recipe fails if any of these roles does not end
+up at its PQ address.
+
+A PQ owner acts only through Base transactions (type `0x79`), which need Zenith's PQ transaction
+authentication. Until Zenith activates (block 100 by default) nobody can upgrade predeploys, change a
+vault, or activate registry features. Fee vaults still accumulate, and anyone can call `withdraw()`.
+
+To check a running devnet (L1 RPC defaults to `L1_RPC_URL`):
+
+```bash
+./etc/scripts/devnet/pq-system-addresses.sh http://localhost:7545
+```
+
+It prints each role's live address next to its expected PQ address and exits non-zero on any
+mismatch. The unsafe block signer row reads the L1 SystemConfig and expects the
+`L2_PQ_SEQUENCER_SCHEME` key (either PQ sequencer key when the variable is unset).
+
 `just devnet up` preinstalls a local L1 `MockProtocolVersions` contract in genesis, writes
 `.devnet/l2/configs/upgrade-signal.env`, and starts the normal L2 nodes in
 `runtime-admin` upgrade-signal mode. You can inspect or update the preinstalled

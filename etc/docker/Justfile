@@ -334,6 +334,10 @@ _up-devnet compose_profile mode:
         echo "ERROR: L2_PQ_SEQUENCER_SCHEME requires 'just devnet up-single zenith'" >&2
         exit 1
       fi
+      # The deployer defaults the activation-registry admin to SEQUENCER_ADDR. Pin it to the
+      # secp256k1 sequencer address the built-in devnet chain config (and the proof program) expects,
+      # before SEQUENCER_ADDR becomes the PQ address.
+      export L2_ACTIVATION_ADMIN_ADDR="${L2_ACTIVATION_ADMIN_ADDR:-$SEQUENCER_ADDR}"
       case "$pq_sequencer_scheme" in
         falcon512) export SEQUENCER_ADDR="$SEQUENCER_PQ_FALCON512_ADDR" ;;
         leansphincs) export SEQUENCER_ADDR="$SEQUENCER_PQ_LEANSPHINCS_ADDR" ;;
@@ -345,6 +349,26 @@ _up-devnet compose_profile mode:
       export SEQUENCER_SIGNER_FLAG=--p2p.sequencer.pq-seed
       export SEQUENCER_SIGNER_VALUE="$SEQUENCER_PQ_SEED"
     fi
+
+    # Optional post-quantum L2 system roles (etc/docker/README.md). Genesis keeps the k1 activation
+    # admin that the built-in devnet chain config, and so the proof program, expects; the handoff after
+    # start rotates it, the ProxyAdmin owner and the fee-vault recipients to PQ addresses. PQ owners
+    # act through Base transactions, which need zenith mode.
+    pq_system_addresses="${L2_PQ_SYSTEM_ADDRESSES:-0}"
+    case "$pq_system_addresses" in
+      0) ;;
+      1)
+        if [[ "$devnet_mode" != zenith ]]; then
+          echo "ERROR: L2_PQ_SYSTEM_ADDRESSES requires zenith mode" >&2
+          exit 1
+        fi
+        export L2_ACTIVATION_ADMIN_ADDR="$ANVIL_ACCOUNT_5_ADDR"
+        ;;
+      *)
+        echo "ERROR: L2_PQ_SYSTEM_ADDRESSES must be 0 or 1 (got '${pq_system_addresses}')" >&2
+        exit 1
+        ;;
+    esac
 
     case "$compose_profile" in
       ha)
@@ -372,6 +396,9 @@ _up-devnet compose_profile mode:
     docker compose {{ _env }} "${compose_files[@]}" build setup-devnet
     just --justfile {{ source_file() }} _build-rust-images "devnet" "dev"
     docker compose {{ _env }} "${compose_files[@]}" up -d --no-build --remove-orphans
+    if [[ "$pq_system_addresses" == 1 ]]; then
+      ./etc/scripts/devnet/pq-system-addresses.sh handoff "$L2_BUILDER_RPC_URL"
+    fi
 
 [private]
 _build-contracts:

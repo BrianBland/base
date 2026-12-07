@@ -364,6 +364,28 @@ mod tests {
         }
     }
 
+    /// The PQ-system-addresses devnet mode hands the L2 system roles to these addresses by name; each
+    /// must be its seed's leanSPHINCS key.
+    #[test]
+    fn devnet_pq_system_addresses_match_their_seeds() {
+        let devnet_env: HashMap<&str, &str> = include_str!("../../../../etc/docker/devnet-env")
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .collect();
+        for (seed_variable, address_variable) in [
+            ("PQ_SYSTEM_OWNER_SEED", "PQ_SYSTEM_OWNER_ADDR"),
+            ("PQ_ACTIVATION_ADMIN_SEED", "PQ_ACTIVATION_ADMIN_ADDR"),
+        ] {
+            let seed: B256 = devnet_env[seed_variable].parse().unwrap();
+            let address: Address = devnet_env[address_variable].parse().unwrap();
+            assert_eq!(
+                address,
+                PqSigner::from_seed(PqScheme::LeanSphincs, seed.0).address(),
+                "{address_variable}"
+            );
+        }
+    }
+
     #[test]
     fn pq_flags_conflict_with_other_signers_and_require_each_other() {
         let pq = ["--p2p.sequencer.pq-scheme", "falcon512", "--p2p.sequencer.pq-seed", SEED];
