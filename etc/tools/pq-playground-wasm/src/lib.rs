@@ -19,7 +19,7 @@ mod eip1559;
 pub use eip1559::{Eip1559Request, SignedEip1559Tx};
 
 mod recovery;
-pub use recovery::{RecoveryTx, RecoveryTxRequest};
+pub use recovery::{RecoveryTx, RecoveryTxBody, RecoveryTxRequest};
 
 mod multisig;
 pub use multisig::{MultisigExecution, MultisigSigners, PqMultisig};

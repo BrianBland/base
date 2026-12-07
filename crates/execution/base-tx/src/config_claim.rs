@@ -1,6 +1,6 @@
 //! The account state a Base transaction's authorization depends on.
 
-use alloy_primitives::{Address, B256};
+use alloy_primitives::{Address, B256, KECCAK256_EMPTY};
 
 use crate::TxAuthError;
 
@@ -80,6 +80,54 @@ impl AccountConfigClaim {
             AccountClaimKind::Secp256k1Key => Err(TxAuthError::RetiredSecp256k1Key),
         }
     }
+
+    /// Checks `claims` in order, each paired with its account's stored hash,
+    /// against that hash as the claims before it in the same transaction
+    /// leave it: a claim that records its hash ([`Self::check`] returns
+    /// `true`) is seen by a later claim on the same account, as when block
+    /// execution applies them. A recovery naming its own account as secp256k1
+    /// payer is therefore rejected.
+    ///
+    /// # Errors
+    /// The first error of a claim's [`Self::check`].
+    pub fn check_in_order<'a>(
+        claims: impl IntoIterator<Item = (&'a Self, B256)>,
+    ) -> Result<(), TxAuthError> {
+        let mut recorded: Vec<(Address, B256)> = Vec::new();
+        for (claim, stored) in claims {
+            let current = recorded
+                .iter()
+                .find(|(account, _)| *account == claim.account)
+                .map_or(stored, |(_, hash)| *hash);
+            if claim.check(current)? {
+                recorded.push((claim.account, claim.config_hash));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the claimed account must have no code ([`Self::check_code`]),
+    /// so a caller reads the code hash only when it matters.
+    pub fn requires_no_code(&self) -> bool {
+        self.kind == AccountClaimKind::Recovery
+    }
+
+    /// Checks the claimed account's code, whose hash is `code_hash` (zero for
+    /// an account that does not exist): a recovery requires the account to
+    /// have none, so no contract or EIP-7702 delegate that trusts the old key
+    /// survives it. Other claims accept any code.
+    ///
+    /// # Errors
+    /// [`TxAuthError::RecoveryAccountHasCode`] for a recovery of an account
+    /// with code.
+    pub fn check_code(&self, code_hash: B256) -> Result<(), TxAuthError> {
+        let has_code = !code_hash.is_zero() && code_hash != KECCAK256_EMPTY;
+        if self.requires_no_code() && has_code {
+            Err(TxAuthError::RecoveryAccountHasCode)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -125,6 +173,49 @@ mod tests {
         };
         assert_eq!(claim.check(B256::ZERO), Ok(true));
         assert_eq!(claim.check(HASH), Err(TxAuthError::AccountAlreadyConfigured), "replay");
+    }
+
+    /// Claims see the hashes earlier claims of the same transaction record:
+    /// a recovery followed by a secp256k1 claim on the same account is
+    /// rejected, though each alone holds against the empty stored hash.
+    #[test]
+    fn claims_are_checked_in_order_against_what_earlier_claims_record() {
+        let account = Address::repeat_byte(0x11);
+        let recovery =
+            AccountConfigClaim { account, config_hash: HASH, kind: AccountClaimKind::Recovery };
+        let k1 = AccountConfigClaim::secp256k1_key(account);
+        let other_k1 = AccountConfigClaim::secp256k1_key(Address::repeat_byte(0x22));
+        let empty = |claims: &[&AccountConfigClaim]| {
+            AccountConfigClaim::check_in_order(claims.iter().map(|claim| (*claim, B256::ZERO)))
+        };
+        assert_eq!(empty(&[&recovery]), Ok(()));
+        assert_eq!(empty(&[&k1]), Ok(()));
+        assert_eq!(empty(&[&recovery, &k1]), Err(TxAuthError::RetiredSecp256k1Key));
+        assert_eq!(empty(&[&recovery, &other_k1]), Ok(()));
+        let derived = owners(Address::from_slice(&HASH[12..]), 0);
+        assert_eq!(
+            empty(&[&derived, &derived]),
+            Ok(()),
+            "a first use, then the same configuration"
+        );
+    }
+
+    #[test]
+    fn a_recovered_account_must_have_no_code() {
+        let recovery = AccountConfigClaim {
+            account: Address::repeat_byte(0x11),
+            config_hash: HASH,
+            kind: AccountClaimKind::Recovery,
+        };
+        assert_eq!(recovery.check_code(B256::ZERO), Ok(()), "no account");
+        assert_eq!(recovery.check_code(KECCAK256_EMPTY), Ok(()), "no code");
+        assert_eq!(
+            recovery.check_code(B256::repeat_byte(0xab)),
+            Err(TxAuthError::RecoveryAccountHasCode),
+            "code or a delegation"
+        );
+        let k1 = AccountConfigClaim::secp256k1_key(Address::repeat_byte(0x11));
+        assert_eq!(k1.check_code(B256::repeat_byte(0xab)), Ok(()));
     }
 
     #[test]

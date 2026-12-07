@@ -147,6 +147,14 @@ where
         let spec = cfg.spec();
 
         if tx.tx_type() == DEPOSIT_TRANSACTION_TYPE {
+            // A deposit from a recovered account's address is authorized by
+            // the retired secp256k1 key on L1: it fails, so only its mint is
+            // credited (see `catch_error`).
+            if spec.is_feature_enabled(BaseFeature::PqAccountRecovery)
+                && Self::has_stored_config(journal, tx.caller())?
+            {
+                return Err(BaseTransactionError::base_tx(Self::RETIRED_SECP256K1_KEY).into());
+            }
             let basefee = block.basefee() as u128;
             let blob_price = block.blob_gasprice().unwrap_or_default();
             // deposit skips max fee check and just deducts the effective balance spending.

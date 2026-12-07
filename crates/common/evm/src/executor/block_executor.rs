@@ -1609,28 +1609,43 @@ mod tests {
             }
         }
 
-        /// A recovery of the fixture account at protocol nonce `nonce` with
-        /// `calls`, and a gas limit of its intrinsic gas plus `call_gas`.
-        fn recovery_tx(nonce: u64, calls: Vec<Call>, call_gas: u64) -> Recovered<BaseTxEnvelope> {
+        /// A recovery of the fixture account with body `tx` and the fixture
+        /// proof, which authorizes only [`RecoveryFixture::tx`].
+        fn recovery_tx_with(tx: TxBase, proof: &[u8]) -> Recovered<BaseTxEnvelope> {
             let auth = Bytes::from(TxBaseRecoveryAuth::encode(
                 RecoveryFixture::HASH_ID,
                 &new_config(),
-                RecoveryFixture::PROOF,
+                proof,
             ));
-            let mut tx = TxBase {
-                chain_id: CONFIG_CHAIN_ID,
-                sender: Some(RecoveryFixture::ACCOUNT),
-                nonce_sequence: nonce,
-                max_priority_fee_per_gas: CONFIG_PRIORITY_FEE,
-                max_fee_per_gas: CONFIG_MAX_FEE,
-                calls: vec![calls],
-                ..Default::default()
-            };
-            let unsigned = TxBaseSigned::new(tx.clone(), auth.clone(), Bytes::new());
-            let intrinsic = IntrinsicGas::compute(&unsigned, RecoveryFixture::ACCOUNT);
-            tx.gas_limit = intrinsic.sender_floor().max(intrinsic.sender_intrinsic()) + call_gas;
             let signed = TxBaseSigned::new(tx, auth, Bytes::new());
             Recovered::new_unchecked(BaseTxEnvelope::Base(signed), RecoveryFixture::ACCOUNT)
+        }
+
+        /// The recovery the fixture proof authorizes: it sends
+        /// [`RecoveryFixture::TRANSFER_VALUE`] to [`CONFIG_RECIPIENT`].
+        fn recovery_tx() -> Recovered<BaseTxEnvelope> {
+            assert_eq!(
+                (RecoveryFixture::RECIPIENT, RecoveryFixture::CHAIN_ID),
+                (CONFIG_RECIPIENT, CONFIG_CHAIN_ID)
+            );
+            recovery_tx_with(RecoveryFixture::tx(), RecoveryFixture::PROOF)
+        }
+
+        /// A state with `accounts` funded in which the fixture account is
+        /// recovered, as a recovery leaves it: the precompile's code stub and
+        /// the stored hash.
+        fn recovered_db(accounts: &[Address]) -> revm::database::State<InMemoryDB> {
+            let mut db = config_db(accounts);
+            let stub = Bytecode::new_legacy(bytes!("ef"));
+            db.insert_account_with_storage(
+                ConfigurableAccountsStorage::ADDRESS,
+                AccountInfo { code_hash: stub.hash_slow(), code: Some(stub), ..Default::default() },
+                HashMap::from_iter([(
+                    ConfigurableAccountsStorage::config_hash_slot(RecoveryFixture::ACCOUNT),
+                    U256::from_be_bytes(RecoveryFixture::CONFIG_HASH.0),
+                )]),
+            );
+            db
         }
 
         fn execute(
@@ -1654,7 +1669,7 @@ mod tests {
         /// per-transaction cap.
         #[test]
         fn recovery_gas_follows_the_spec_formula() {
-            let tx = recovery_tx(0, transfer(1), 0);
+            let tx = recovery_tx();
             let signed = tx.as_base_tx().unwrap();
             let len = signed.sender_auth().len() as u64;
             let intrinsic = IntrinsicGas::compute(signed, RecoveryFixture::ACCOUNT);
@@ -1671,35 +1686,125 @@ mod tests {
         fn block_with_recovery_then_new_owner_transfer_executes() {
             let account = RecoveryFixture::ACCOUNT;
             let config = new_config();
-            assert_eq!(config.hash(), RecoveryFixture::NEW_OWNER);
+            assert_eq!(config.hash(), RecoveryFixture::CONFIG_HASH);
             let (k1, falcon) = new_owners();
             let transfer_tx = config_tx(account, &config, &[&k1, &falcon], 1, transfer(7), 0);
+            let replay = recovery_tx_with(
+                TxBase { nonce_sequence: 2, ..RecoveryFixture::tx() },
+                RecoveryFixture::PROOF,
+            );
 
             let mut db = config_db(&[account]);
-            let results = execute(
-                &mut db,
-                &[recovery_tx(0, transfer(5), 0), transfer_tx, recovery_tx(2, vec![], 0)],
-            );
+            let results = execute(&mut db, &[recovery_tx(), transfer_tx, replay]);
             assert_eq!(results[0], Ok(true), "recovery");
             assert_eq!(results[1], Ok(true), "new owners' transfer");
             assert!(
                 results[2].as_ref().unwrap_err().contains("already has a configuration"),
                 "{results:?}"
             );
-            assert_eq!(stored_config_hash(&mut db, account), RecoveryFixture::NEW_OWNER);
+            assert_eq!(stored_config_hash(&mut db, account), RecoveryFixture::CONFIG_HASH);
             assert_eq!(db.basic(CONFIG_RECIPIENT).unwrap().unwrap().balance, U256::from(1 + 5 + 7));
         }
 
         /// The recovery's write persists when its calls revert.
         #[test]
         fn recovery_survives_reverting_calls() {
-            let call = vec![Call { to: REVERTER, value: U256::ZERO, data: Bytes::new() }];
             let mut db = config_db(&[RecoveryFixture::ACCOUNT]);
-            assert_eq!(execute(&mut db, &[recovery_tx(0, call, 50_000)]), [Ok(false)]);
+            let reverter = Bytecode::new_raw(bytes!("60006000fd"));
+            db.insert_account(
+                CONFIG_RECIPIENT,
+                AccountInfo {
+                    code_hash: reverter.hash_slow(),
+                    code: Some(reverter),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(execute(&mut db, &[recovery_tx()]), [Ok(false)]);
             assert_eq!(
                 stored_config_hash(&mut db, RecoveryFixture::ACCOUNT),
-                RecoveryFixture::NEW_OWNER
+                RecoveryFixture::CONFIG_HASH
             );
+        }
+
+        /// The proof authorizes its own body only: the same proof with other
+        /// calls is invalid, and nothing is stored.
+        #[test]
+        fn a_recovery_proof_does_not_authorize_other_calls() {
+            let mut tx = RecoveryFixture::tx();
+            tx.calls = vec![transfer(1_000)];
+            let mut db = config_db(&[RecoveryFixture::ACCOUNT]);
+            let results = execute(&mut db, &[recovery_tx_with(tx, RecoveryFixture::PROOF)]);
+            assert!(
+                results[0].as_ref().unwrap_err().contains("recovery proof does not verify"),
+                "{results:?}"
+            );
+            assert_eq!(stored_config_hash(&mut db, RecoveryFixture::ACCOUNT), B256::ZERO);
+        }
+
+        /// An account with code, here an EIP-7702 delegation, cannot be
+        /// recovered: a delegate that trusts the old key would keep acting for
+        /// it.
+        #[test]
+        fn a_recovery_of_an_account_with_code_is_rejected() {
+            let mut db = config_db(&[]);
+            let delegation = Bytecode::new_eip7702(REVERTER);
+            db.insert_account(
+                RecoveryFixture::ACCOUNT,
+                AccountInfo {
+                    balance: U256::from(10u64).pow(U256::from(18u64)),
+                    code_hash: delegation.hash_slow(),
+                    code: Some(delegation),
+                    ..Default::default()
+                },
+            );
+            let results = execute(&mut db, &[recovery_tx()]);
+            assert!(results[0].as_ref().unwrap_err().contains("must have no code"), "{results:?}");
+            assert_eq!(stored_config_hash(&mut db, RecoveryFixture::ACCOUNT), B256::ZERO);
+        }
+
+        /// A payer that cannot afford the transaction is rejected before the
+        /// proof is verified, so an unfunded recovery buys no verification.
+        #[test]
+        fn an_unaffordable_recovery_is_rejected_before_its_proof() {
+            let mut corrupted = RecoveryFixture::PROOF.to_vec();
+            corrupted[1000] ^= 1;
+            let mut db = config_db(&[]);
+            let results = execute(&mut db, &[recovery_tx_with(RecoveryFixture::tx(), &corrupted)]);
+            let err = results[0].as_ref().unwrap_err();
+            assert!(err.contains("lack of funds"), "{err}");
+        }
+
+        /// A deposit from a recovered account's address (authorized by the
+        /// retired key on L1) fails: its mint is credited and nothing else
+        /// runs. Before recovery the same deposit executes.
+        #[test]
+        fn a_deposit_from_a_recovered_account_only_mints() {
+            let account = RecoveryFixture::ACCOUNT;
+            let deposit = || {
+                let tx = TxDeposit {
+                    source_hash: B256::repeat_byte(0xd0),
+                    from: account,
+                    to: TxKind::Call(CONFIG_RECIPIENT),
+                    mint: 1_000,
+                    value: U256::from(3),
+                    gas_limit: 100_000,
+                    ..Default::default()
+                };
+                Recovered::new_unchecked(
+                    BaseTxEnvelope::Deposit(Sealed::new_unchecked(tx, B256::repeat_byte(0xd1))),
+                    account,
+                )
+            };
+            let funded = U256::from(10u64).pow(U256::from(18u64));
+
+            let mut db = config_db(&[account]);
+            assert_eq!(execute(&mut db, &[deposit()]), [Ok(true)], "before recovery");
+            assert_eq!(db.basic(CONFIG_RECIPIENT).unwrap().unwrap().balance, U256::from(1 + 3));
+
+            let mut db = recovered_db(&[account]);
+            assert_eq!(execute(&mut db, &[deposit()]), [Ok(false)], "after recovery");
+            assert_eq!(db.basic(CONFIG_RECIPIENT).unwrap().unwrap().balance, U256::ONE);
+            assert_eq!(db.basic(account).unwrap().unwrap().balance, funded + U256::from(1_000));
         }
 
         /// One transaction of each type whose sender (or payer, or EIP-7702
@@ -1866,22 +1971,7 @@ mod tests {
                     "{case} before recovery"
                 );
 
-                let mut db = config_db(&[RecoveryFixture::ACCOUNT, relayer]);
-                // As a recovery leaves it: the precompile's code stub and the
-                // stored hash.
-                let stub = Bytecode::new_legacy(bytes!("ef"));
-                db.insert_account_with_storage(
-                    ConfigurableAccountsStorage::ADDRESS,
-                    AccountInfo {
-                        code_hash: stub.hash_slow(),
-                        code: Some(stub),
-                        ..Default::default()
-                    },
-                    HashMap::from_iter([(
-                        ConfigurableAccountsStorage::config_hash_slot(RecoveryFixture::ACCOUNT),
-                        U256::from_be_bytes(RecoveryFixture::NEW_OWNER.0),
-                    )]),
-                );
+                let mut db = recovered_db(&[RecoveryFixture::ACCOUNT, relayer]);
                 let result = execute(&mut db, core::slice::from_ref(&tx))[0].clone();
                 let err = result.expect_err(case);
                 assert!(err.contains("secp256k1 key is retired"), "{case}: {err}");

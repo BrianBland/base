@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
-use base_common_chains::ChainConfig;
+use base_common_chains::{BaseFeature, ChainConfig, Upgrades};
+use base_execution_base_tx::TxAuthFeatures;
 use base_execution_chainspec::BaseChainSpec;
 use reth_cli::chainspec::{ChainSpecParser, parse_genesis};
+use reth_ethereum_forks::ForkCondition;
 
 /// Base chain specification parser.
 #[derive(Debug, Clone, Default)]
@@ -23,12 +25,19 @@ impl ChainSpecParser for BaseChainSpecParser {
 ///
 /// The value parser matches either a known chain, the path
 /// to a json file, or a json formatted string in-memory. The json needs to be a Genesis struct.
+///
+/// A chain that schedules `PqAccountRecovery` is refused when this build cannot verify recovery
+/// proofs ([`TxAuthFeatures::require_recovery_verifier`]), so no running node disagrees on it.
 pub fn chain_value_parser(s: &str) -> eyre::Result<Arc<BaseChainSpec>, eyre::Error> {
-    if let Some(base_chain_spec) = BaseChainSpec::parse_chain(s) {
-        Ok(base_chain_spec)
-    } else {
-        Ok(Arc::new(BaseChainSpec::try_from_genesis(parse_genesis(s)?)?))
-    }
+    let spec = match BaseChainSpec::parse_chain(s) {
+        Some(base_chain_spec) => base_chain_spec,
+        None => Arc::new(BaseChainSpec::try_from_genesis(parse_genesis(s)?)?),
+    };
+    let recovery_scheduled = spec
+        .fork_condition(BaseFeature::PqAccountRecovery.activation_upgrade())
+        != ForkCondition::Never;
+    TxAuthFeatures::require_recovery_verifier(recovery_scheduled)?;
+    Ok(spec)
 }
 
 #[cfg(test)]

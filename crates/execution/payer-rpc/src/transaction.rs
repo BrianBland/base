@@ -7,25 +7,25 @@ use base_execution_base_tx::{
 };
 use thiserror::Error;
 
-/// A Base transaction that names a payer, leaves `payer_auth` for it to fill, and carries
-/// a sender authorization that verifies.
+/// A Base transaction that names a payer and leaves `payer_auth` for it to fill, with its
+/// sender resolved. Its sender authorization is verified by [`Self::authorize_sender`], after
+/// the cheap state checks.
 #[derive(Debug, Clone)]
 pub struct PayerTransaction {
     signed: TxBaseSigned,
-    sender: Address,
-    /// The claim the sender's authorization makes on its stored configuration
-    /// hash, checked with [`Self::check_sender_claim`].
+    sender: ResolvedSender,
+    features: TxAuthFeatures,
+    /// The claim the sender's authorization declares on its stored
+    /// configuration hash, checked with [`Self::check_sender_claim`].
     sender_claim: Option<AccountConfigClaim>,
 }
 
 impl PayerTransaction {
-    /// Decodes `raw` and checks it against `chain_id`.
-    ///
-    /// The sender is authorized as block execution would, without the payer:
-    /// a bare `sender_auth` must recover the sender, and a declared sender must
-    /// sign with its own key, which may be post-quantum or a configurable
-    /// account under `features`. The claim the authorization makes on the
-    /// sender's stored configuration hash is kept for
+    /// Decodes `raw` and checks it against `chain_id`, without verifying any
+    /// signature or proof beyond resolving the sender: a bare `sender_auth`
+    /// must recover the sender, and a declared sender's authorization must be
+    /// well formed under `features`. The claim the authorization declares on
+    /// the sender's stored configuration hash is kept for
     /// [`Self::check_sender_claim`].
     pub fn decode(
         raw: &[u8],
@@ -46,9 +46,23 @@ impl PayerTransaction {
         if !signed.payer_auth().is_empty() {
             return Err(PayerTransactionError::PayerAuthPresent);
         }
+        TransactionAuthorizer::check_sender(&signed, features)?;
         let sender = ResolvedSender::resolve(&signed)?;
-        let sender_claim = TransactionAuthorizer::authorize_sender(&signed, sender, features)?;
-        Ok(Self { signed, sender: sender.account(), sender_claim })
+        // The payer has not signed, so the only declared claim is the sender's.
+        let sender_claim =
+            TransactionAuthorizer::declared_claims(&signed, sender.account(), features)
+                .find(|claim| claim.account == sender.account());
+        Ok(Self { signed, sender, features, sender_claim })
+    }
+
+    /// Verifies the sender's authorization as block execution would, without
+    /// the payer: a declared sender must sign with its own key, which may be
+    /// post-quantum or a configurable account, or present a recovery proof.
+    /// Run it after [`Self::check_sender_claim`] and [`Self::check_nonce`], so
+    /// a stale transaction buys no verification.
+    pub fn authorize_sender(&self) -> Result<(), PayerTransactionError> {
+        TransactionAuthorizer::authorize_sender(&self.signed, self.sender, self.features)?;
+        Ok(())
     }
 
     /// The account whose stored configuration hash the sender's authorization
@@ -71,7 +85,7 @@ impl PayerTransaction {
     /// transaction, which relies on its expiry instead.
     pub fn nonce_channel(&self) -> Option<(Address, U256)> {
         let nonce_key = self.signed.tx().nonce_key;
-        (nonce_key != TxBaseConstants::NONCE_KEY_MAX).then_some((self.sender, nonce_key))
+        (nonce_key != TxBaseConstants::NONCE_KEY_MAX).then_some((self.sender.account(), nonce_key))
     }
 
     /// Rejects this transaction when `next`, the next unused nonce in its channel, is past its
@@ -271,9 +285,10 @@ mod tests {
 
         let own_key = PayerTransaction::decode(&own_key, CHAIN_ID, NONE).unwrap();
         assert_eq!(own_key.nonce_channel(), Some((sender.address(), U256::ZERO)));
+        assert_eq!(own_key.authorize_sender(), Ok(()));
         assert_eq!(
-            PayerTransaction::decode(&other_key, CHAIN_ID, NONE).unwrap_err(),
-            PayerTransactionError::SenderAuth(TxAuthError::SignerMismatch)
+            PayerTransaction::decode(&other_key, CHAIN_ID, NONE).unwrap().authorize_sender(),
+            Err(PayerTransactionError::SenderAuth(TxAuthError::SignerMismatch))
         );
         assert_eq!(
             PayerTransaction::decode(&non_k1, CHAIN_ID, NONE).unwrap_err(),
@@ -296,6 +311,7 @@ mod tests {
 
             let transaction = PayerTransaction::decode(&raw, CHAIN_ID, PQ).unwrap();
             assert_eq!(transaction.nonce_channel(), Some((signer.address(), U256::ZERO)));
+            assert_eq!(transaction.authorize_sender(), Ok(()));
             assert_eq!(
                 PayerTransaction::decode(&raw, CHAIN_ID, NONE).unwrap_err(),
                 PayerTransactionError::SenderAuth(TxAuthError::UnsupportedAuthenticator)

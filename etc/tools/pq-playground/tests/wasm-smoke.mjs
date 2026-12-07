@@ -58,4 +58,19 @@ for (const [scheme, sizes] of Object.entries(expected)) {
 assert.throws(() => playground.call('sign', { key: 99, hash }), /unknown key 99/);
 const derived = playground.call('key_from_mnemonic', { mnemonic: 'test test test test test test test test test test test junk', index: 0 });
 assert.equal(derived.address, '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266');
+
+// A recovery's body is fixed before the proof, and the transaction built with the proof is that body.
+const recovery = {
+  chain_id: 84538453, account: derived.address, nonce: 3, max_fee_per_gas: 2000000000, max_priority_fee_per_gas: 1000000,
+  owner: '0x5b38da6a701c568545dcfcb03fcb875f56beddc4',
+};
+const committed = playground.call('recovery_tx', { tx: recovery });
+assert.match(committed.new_owner, /^0x[0-9a-f]{64}$/);
+assert.equal(committed.body.nonce, 3);
+assert.equal(committed.raw, null);
+const withProof = playground.call('recovery_tx', { tx: { ...recovery, proof: `0x01${'00'.repeat(100)}` } });
+assert.equal(withProof.sender_signature_hash, committed.sender_signature_hash);
+assert.equal(withProof.new_owner, committed.new_owner);
+assert.equal(withProof.raw.slice(0, 4), '0x79');
+assert.notEqual(playground.call('recovery_tx', { tx: { ...recovery, nonce: 4 } }).new_owner, committed.new_owner);
 console.log('wasm smoke test passed');

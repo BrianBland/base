@@ -187,7 +187,7 @@ where `signature_hash` is the transaction's sender (or payer) signature hash. Va
 
 Steps 1 and 3 to 5 read no state. Each signature's owner is resolved and checked for membership, order
 and the threshold rules before any PQ signature is verified (a secp256k1 owner is known only by
-recovery). Rejections are distinct: malformed (`MalformedConfigAuth`), owner not in `owners`
+recovery). The payer is authenticated before the sender. Rejections are distinct: malformed (`MalformedConfigAuth`), owner not in `owners`
 (`NotAnOwner`), owner repeated (`DuplicateSigner`), descending order (`SignersNotAscending`),
 signer set not minimal (`SuperfluousSignature`), threshold not met
 (`ThresholdNotMet`), a PQ signature that does not verify (`SignatureRecovery`), and step 2
@@ -199,8 +199,14 @@ write persists even if the transaction's calls revert. It applies to a configura
 configurable sender.
 
 Unlike single-key authentication, step 2 reads state. Step 2 reads only what the blobs declare, so the
-pool and block execution run it, with the nonce, the gas floor and (for a payer known without
-verification) affordability including the L1 fee, **before** any signature is verified. The pool
+pool and block execution run it, with the nonce, the gas floor and the payer's affordability including
+the L1 fee, **before** any signature is verified. The payer is known without verification: the sender
+for self-pay, the named payer, or an open payer by one secp256k1 recovery of `payer_auth` (its claim
+that its key is not retired is checked here too). The claims are checked in order, sender first, each
+against the stored hash as the claims before it in the same transaction leave it, as block execution
+applies them: a recovery that names its own account as secp256k1 payer is rejected, since the recovery
+retires that key. The payer RPC (`payer_sendTransaction`) likewise checks the sender's claim and the
+nonce before it verifies the sender. The pool
 validates against the latest state; block execution re-validates and a transaction whose configuration
 is stale is not includable (it is an invalid transaction, like one with a stale nonce: the builder skips
 it, and a block containing it is invalid). Gas estimation (`eth_estimateGas`, `eth_call` of a Base
@@ -210,7 +216,9 @@ state, so a first transaction that calls `updateConfig` estimates as it executes
 A pooled transaction watches the stored hash of every account it claims. A write to that hash is checked
 against the claim: an account's queued transactions survive its first transaction storing the hash they
 expect, and are dropped when the configuration is changed away. A write that lands between a
-transaction's validation and its admission makes the admission stale, and it is re-validated.
+transaction's validation and its admission makes the admission stale, and it is re-validated: the
+claimed slots are registered before the validation reads state, released when the validation fails, and
+the registry is reset (re-validating every in-flight admission) when it exceeds 65,536 slots.
 
 Configurable-account authorization is gated on `PqTransactionAuth`. Before it, the authenticator is
 `UnsupportedAuthenticator` and the precompile address is an empty account.
@@ -237,8 +245,9 @@ interface IConfigurableAccounts {
 ```
 
 `updateConfig` requires `msg.sender` to be the account, `config_hash(currentConfig)` to equal the stored
-hash, and the new owner set to be well formed (at most 48 owners, checked before the owner array is
-copied or summed). It stores the hash of
+hash, and the new owner set to be well formed (at most 48 owners). For `updateConfig` and
+`deriveAccount` the owner count the calldata declares is checked before the calldata is decoded, so an
+oversized array is never materialized (`InvalidConfig`). It stores the hash of
 `[salt, version + 1, threshold, owners]` and emits `ConfigUpdated`. Because owners sign over `version`,
 signatures made for an old configuration do not authorize under the new one. `deriveAccount` reverts
 for a malformed owner set or threshold. All three functions are nonpayable.
@@ -443,7 +452,21 @@ A BIP-39 seed is a BIP-32 seed, so the holder of a mnemonic can also prove `hash
 derives, at about 1/68 of the proving cost.
 
 Public values, committed as 61 bytes: `account(20) || new_owner(32) || be64(chain_id) || hash_id(1)`, where
-`new_owner` is `config_hash(new_config)` of the configurable account (section 4) that takes over.
+`new_owner` commits to the configurable account (section 4) that takes over and to the transaction that
+carries the proof:
+
+```text
+new_owner = keccak256("base:account-recovery:v1" || config_hash(new_config) || sender_signature_hash)
+```
+
+`sender_signature_hash` is the recovery transaction's own sender signature hash (section 3). It covers
+every body field: chain id, the named sender, the nonce key and sequence, the validity window, both fees,
+the gas limit, the account changes, the calls, the metadata and the payer. It does not cover the auth
+blobs: `sender_auth` carries the proof and `new_config` (bound through `config_hash`) and `hash_id`
+(a public value); `payer_auth` is the payer's own signature over the payer signature hash, which covers
+the same body. A proof therefore authorizes one transaction: anyone who sees a pending recovery can only
+resubmit that same transaction, and a changed nonce, fee, call or payer needs a new proof. The proof is
+made after the nonce and fees are fixed, so a wallet shows the user the exact transaction first.
 
 **Transaction.** A Base transaction whose named sender is the account being recovered, with
 
@@ -452,22 +475,40 @@ sender_auth = 0x813000000000000000000000000000000000aa04 || rlp([hash_id, new_co
 proof       = system(1) || proof bytes
 ```
 
-Rules, in the order they are checked:
+Rules, in the order they are checked (pool, block execution and, for the shape, state and nonce, the
+payer RPC):
 
 1. Shape: `hash_id` is 1 or 2, `new_config` is a well-formed configuration (section 4 limits; any
    version), `proof` is 1 to 262,144 bytes, canonical RLP, no trailing bytes
    (`MalformedRecoveryAuth`). The authenticator is valid for a named sender only; as a payer it is
    `UnsupportedAuthenticator`. Before `PqAccountRecovery` it is `UnsupportedAuthenticator`.
-2. State, before the proof is verified: the sender has **no** stored configuration hash
-   (`AccountAlreadyConfigured` otherwise). Recovery is one-time: anyone can replay the public proof, and
-   without this rule a replay would reset the account to the first recovery's owners after the real
-   owner rotated them. The nonce, the gas floor and the payer's affordability are checked here too.
-3. Proof: the node keeps a table of allowed `(system, program_id)` pairs. Only `system = 1` (RISC Zero
+2. Nonce, gas floor and per-transaction gas cap.
+3. Payer: resolved without verification (the sender for self-pay, the named payer, or an open payer by
+   one secp256k1 recovery), the fee caps, and its balance covering the worst-case fee (in the pool, with
+   the L1 fee).
+4. State: the sender has **no** stored configuration hash (`AccountAlreadyConfigured` otherwise). Recovery
+   is one-time: anyone can replay the public proof, and without this rule a replay would reset the account
+   to the first recovery's owners after the real owner rotated them. The payer's claim (a secp256k1 payer:
+   no stored hash) is checked after the recovery's, against the hash the recovery would store, so a
+   recovery paid by its own account's secp256k1 key is `RetiredSecp256k1Key`.
+5. Code: the sender has **no code**, including an EIP-7702 delegation indicator
+   (`RecoveryAccountHasCode`). Code or a delegate that trusts the old key would keep acting for the
+   account after recovery; the holder clears a delegation (with the old key) before recovering. A
+   delegation entry in the recovery's own `account_changes` is bound by the proof and installed after the
+   recovery.
+6. Payer authentication: a named payer's signature (any authenticator of section 3) is verified.
+7. Proof: the node keeps a table of allowed `(system, program_id)` pairs. Only `system = 1` (RISC Zero
    3.1 succinct, `program_id` = the guest image ID) is registered. The proof must verify for
-   `(account = sender, new_owner = config_hash(new_config), chain_id = tx.chain_id, hash_id)` under the
-   pinned program (`InvalidRecoveryProof` otherwise, including an unknown `system`). The pinned image ID
-   comes from a local, non-reproducible guest build and must be regenerated by a reproducible build
-   (`cargo risczero build`) before any real use; rebuilding the guest or upgrading `risc0-zkvm` changes it.
+   `(account = sender, new_owner, chain_id = tx.chain_id, hash_id)` under the pinned program, with
+   `new_owner` recomputed from the transaction being validated (`InvalidRecoveryProof` otherwise,
+   including an unknown `system`). Before verification the receipt's encoding is checked: it is a borsh
+   `SuccinctReceipt` with its claim pruned to a digest, `hashfn = "poseidon2"`, a control-inclusion path
+   of depth 8, every declared length backed by input bytes, and every seal word, the control id and every
+   inclusion digest word a reduced BabyBear element; anything else is rejected without reaching RISC Zero.
+   Verification reads no environment variable (`RISC0_DEV_MODE` has no effect), and a panic inside RISC
+   Zero is an invalid proof. The pinned image ID comes from a local, non-reproducible guest build and
+   must be regenerated by a reproducible build (`cargo risczero build`) before any real use; rebuilding
+   the guest or upgrading `risc0-zkvm` changes it.
 
 **Effect.** On inclusion the node stores `config_hash_of[sender] = config_hash(new_config)`, even if the
 transaction's calls revert. The account then authenticates like any configurable account whose stored
@@ -484,6 +525,14 @@ account that has a stored configuration hash authorizes nothing:
   authority, must have no stored hash; otherwise the transaction is invalid (not just the
   authorization skipped). Unsigned simulations (`eth_call`, `eth_estimateGas` with the nonce check
   disabled) are not affected.
+- Deposits: a user deposit's sender is its L1 address, authorized on L1 by the same secp256k1 key. A
+  deposit whose sender has a stored hash fails like any failed deposit: its mint is credited to the
+  sender and its nonce advances, and nothing else runs (no value transfer, no call). Derivation is not
+  blocked.
+- Validity predicates (the pool's `base_sendRawTransactionValidity` sidecar, pool policy and not block
+  data) may be signed only for a sender authenticated by its own secp256k1 key: a Base transaction whose
+  sender authenticates with a configurable account, a recovery or a PQ key carries no signed predicates
+  (`NonSecp256k1Sender`), so a recovered account's retired key cannot attach them.
 - A configurable account's address is a hash, so no secp256k1 key controls it; for accounts that never
   recovered, nothing changes.
 
@@ -506,11 +555,20 @@ recoveries are not included.
 
 **Builds and proofs.** Verification links `risc0-zkvm` (about 140 crates). It sits behind the
 `pq-recovery` cargo feature of `base-execution-base-tx`, which the node binaries enable through
-`base-execution-cli`; `no_std` builds and the zkVM proof clients do not, and there a recovery is
-rejected as unsupported. **Proving blocks that contain recovery transactions is unsupported in this
-prototype.**
+`base-execution-cli`. A build without it rejects every recovery as `UnsupportedAuthenticator` and would
+reject blocks a build with it accepts, so a node refuses to start on a chain that schedules
+`PqAccountRecovery` (any activation other than never) when the verifier is not compiled in: resolving the
+chain configuration (`--chain`) fails with a startup error. `no_std` builds and the zkVM proof clients
+(fault proofs, the prover services) do not link the verifier and cannot verify blocks that contain
+recovery transactions at all. **Proving such blocks is unsupported in this prototype; a chain that
+activates `PqAccountRecovery` cannot be fault-proven past its first recovery.**
 
-- Binding `new_owner` in the proof stops a mempool observer from redirecting a recovery.
+- Binding `new_owner` (the configuration and the whole transaction body) in the proof stops a mempool
+  observer from redirecting a recovery or reusing its proof with other calls, fees, nonce or payer.
+- Proof verification is unpaid when the transaction is invalid. A sender whose account is funded can be
+  named in recoveries with garbage proofs, each costing one verification at pool admission; the cheap
+  checks above (nonce, payer affordability, stored hash, code, payer signature) run first, but the pool
+  does not otherwise rate-limit recovery verifications in this prototype.
 - Not covered: keys that were not derived through BIP-32; accounts whose public key was never revealed
   and that never migrate (they stay safe only until they sign); and a chain-wide switch that disables
   secp256k1 for accounts that have not migrated, which the proposal also calls for and which is a

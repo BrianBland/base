@@ -49,7 +49,8 @@ struct RequestPublicValues {
     chain_id: u64,
     /// The account being recovered, 20-byte hex.
     account: String,
-    /// The configuration hash of the new owners, 32-byte hex.
+    /// The commitment to the new owners' configuration and to the recovery transaction body,
+    /// 32-byte hex (docs/pq/SPEC.md section 8.2).
     new_owner: String,
 }
 

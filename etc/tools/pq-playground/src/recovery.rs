@@ -24,8 +24,8 @@ pub struct RecoveryRequest {
     pub chain_id: u64,
     /// The secp256k1 account being recovered.
     pub account: String,
-    /// `config_hash` of the configurable-account configuration that becomes its owner (spec section
-    /// 8.2), 32-byte hex.
+    /// The commitment to the configurable-account configuration that becomes its owner and to the
+    /// recovery transaction body (spec section 8.2), 32-byte hex.
     pub new_owner: String,
 }
 
@@ -73,7 +73,7 @@ impl RecoveryProver {
         let new_owner: B256 = request
             .new_owner
             .parse()
-            .map_err(|_| ApiError::bad_request("new_owner must be a 32-byte configuration hash"))?;
+            .map_err(|_| ApiError::bad_request("new_owner must be a 32-byte commitment"))?;
         let derived = PlaygroundKey::from_mnemonic(&request.mnemonic, request.index)
             .map_err(|error| ApiError::bad_request(error.to_string()))?
             .address();

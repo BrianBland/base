@@ -1,7 +1,8 @@
 //! ABI dispatch for the configurable-account precompile.
 
-use alloy_primitives::Bytes;
+use alloy_primitives::{Bytes, U256};
 use alloy_sol_types::SolCall;
+use base_common_consensus::TxBaseAccountConfig;
 use base_precompile_storage::{BasePrecompileError, PrecompileResult, StorageCtx};
 
 use crate::{
@@ -32,6 +33,7 @@ impl ConfigurableAccountsStorage<'_> {
         caller: alloy_primitives::Address,
         calldata: &[u8],
     ) -> base_precompile_storage::Result<Bytes> {
+        Self::check_declared_owner_count(calldata)?;
         match decode_precompile_call!(calldata, IConfigurableAccounts::IConfigurableAccountsCalls) {
             C::getConfigHash(call) => {
                 Ok(IConfigurableAccounts::getConfigHashCall::abi_encode_returns(
@@ -51,11 +53,42 @@ impl ConfigurableAccountsStorage<'_> {
     }
 }
 
+impl ConfigurableAccountsStorage<'_> {
+    /// Argument position of the `owners` array in `deriveAccount` and
+    /// `updateConfig`: both take it third.
+    const OWNERS_ARGUMENT: usize = 2;
+
+    /// Rejects a `deriveAccount` or `updateConfig` call whose `owners` array
+    /// declares more than [`TxBaseAccountConfig::MAX_OWNERS`] entries before
+    /// the calldata is decoded, so an oversized array is never materialized.
+    /// Calldata too short to declare a length is left to the decoder.
+    fn check_declared_owner_count(calldata: &[u8]) -> base_precompile_storage::Result<()> {
+        let selector = calldata.get(..4);
+        let takes_owners = selector == Some(&IConfigurableAccounts::deriveAccountCall::SELECTOR)
+            || selector == Some(&IConfigurableAccounts::updateConfigCall::SELECTOR);
+        if !takes_owners {
+            return Ok(());
+        }
+        let args = &calldata[4..];
+        let word = |at: usize| args.get(at..at.checked_add(32)?).map(U256::from_be_slice);
+        let Some(count) = word(Self::OWNERS_ARGUMENT * 32)
+            .and_then(|offset| usize::try_from(offset).ok())
+            .and_then(word)
+        else {
+            return Ok(());
+        };
+        if count > U256::from(TxBaseAccountConfig::MAX_OWNERS) {
+            return Err(BasePrecompileError::revert(IConfigurableAccounts::InvalidConfig {}));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::{vec, vec::Vec};
 
-    use alloy_primitives::{Address, B256, address};
+    use alloy_primitives::{Address, B256, U256, address};
     use alloy_sol_types::{SolCall, SolError};
     use base_common_consensus::{TxBaseAccountConfig, TxBaseAccountOwner};
     use base_precompile_storage::{HashMapStorageProvider, StorageCtx};
@@ -127,6 +160,37 @@ mod tests {
         let (reverted, output) = call(&mut storage, &threshold_too_high);
         assert!(reverted);
         assert_eq!(output, IConfigurableAccounts::InvalidConfig {}.abi_encode());
+    }
+
+    /// The owner count is bounded before the calldata is decoded: an array
+    /// declaring more than 48 owners with no element data reverts with
+    /// `InvalidConfig`, not with the decoder's failure on the missing data.
+    #[test]
+    fn the_declared_owner_count_is_bounded_before_decoding() {
+        let mut storage = HashMapStorageProvider::new(1);
+        let derive = IConfigurableAccounts::deriveAccountCall {
+            salt: genesis().salt,
+            threshold: 1,
+            owners: Vec::new(),
+        }
+        .abi_encode();
+        let update = IConfigurableAccounts::updateConfigCall {
+            currentConfig: Vec::new().into(),
+            threshold: 1,
+            owners: Vec::new(),
+        }
+        .abi_encode();
+        for (case, mut calldata) in [("deriveAccount", derive), ("updateConfig", update)] {
+            // The owners offset is the third argument word; its length word
+            // is where it points.
+            let offset = usize::from_be_bytes(calldata[4 + 64 + 24..4 + 96].try_into().unwrap());
+            let length = 4 + offset;
+            calldata[length..length + 32]
+                .copy_from_slice(&U256::from(1_000_000u64).to_be_bytes::<32>());
+            let (reverted, output) = call(&mut storage, &calldata);
+            assert!(reverted, "{case}");
+            assert_eq!(output, IConfigurableAccounts::InvalidConfig {}.abi_encode(), "{case}");
+        }
     }
 
     /// An owner array longer than the limit reverts with `InvalidConfig`, even

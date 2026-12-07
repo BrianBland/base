@@ -10,10 +10,6 @@ repository.workspace = true
 [lints]
 workspace = true
 
-# Depended on only to enable its `pq-recovery` feature for the node binaries.
-[package.metadata.cargo-udeps.ignore]
-normal = ["base-execution-base-tx"]
-
 [dependencies]
 # reth
 reth-cli.workspace = true

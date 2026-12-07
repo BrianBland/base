@@ -1,7 +1,12 @@
 //! The allowed recovery programs and the proof verifier.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use alloy_primitives::{B256, b256};
-use risc0_zkvm::{InnerReceipt, Receipt, ReceiptClaim, SuccinctReceipt, sha::Digest};
+use risc0_zkvm::{
+    InnerReceipt, Receipt, ReceiptClaim, SuccinctReceipt, SuccinctReceiptVerifierParameters,
+    VerifierContext, sha::Digest,
+};
 
 use crate::{RecoveryError, RecoveryPublicValues};
 
@@ -35,7 +40,15 @@ impl RecoveryVerifier {
         program_id: Self::RISC0_SEED_RECOVERY_IMAGE_ID,
     }];
     /// Hash function of the succinct receipts the CPU prover produces.
-    const SUCCINCT_HASHFN: &'static str = "poseidon2";
+    const SUCCINCT_HASHFN: &[u8] = b"poseidon2";
+    /// Depth of the control-inclusion Merkle proof of a succinct receipt
+    /// (RISC Zero's `ALLOWED_CODE_MERKLE_DEPTH`).
+    const CONTROL_INCLUSION_DEPTH: u32 = 8;
+    /// The `BabyBear` modulus: every seal word and Poseidon2 digest word is a
+    /// field element below it.
+    const BABY_BEAR_P: u32 = 15 * (1 << 27) + 1;
+    /// `MaybePruned::Pruned`: the prover prunes the claim to its digest.
+    const PRUNED_CLAIM_TAG: u8 = 1;
 
     /// The program pinned for proof-system byte `system`.
     pub fn program(system: u8) -> Option<RecoveryProgram> {
@@ -44,6 +57,9 @@ impl RecoveryVerifier {
 
     /// Accepts iff `proof` (`system || proof bytes`) shows that the program
     /// pinned for its system committed exactly `public`.
+    ///
+    /// Verification reads no environment variable, and a panic inside the
+    /// proof system is a rejection.
     ///
     /// # Errors
     /// [`RecoveryError::EmptyProof`], [`RecoveryError::UnknownProofSystem`] for a
@@ -59,24 +75,94 @@ impl RecoveryVerifier {
         }
     }
 
-    /// Accepts iff `bytes` is a borsh-encoded succinct receipt that program
-    /// `image_id` halted normally after committing exactly `public`. Only
-    /// succinct receipts are accepted: composite receipts leak the execution
-    /// length and are not randomised, and Groth16 receipts are not post-quantum.
+    /// Accepts iff `bytes` is a borsh-encoded succinct receipt, with its claim
+    /// pruned, that program `image_id` halted normally after committing
+    /// exactly `public`. Only succinct receipts are accepted: composite
+    /// receipts leak the execution length and are not randomised, and Groth16
+    /// receipts are not post-quantum.
     fn verify_risc0_succinct(
         image_id: B256,
         public: &RecoveryPublicValues,
         bytes: &[u8],
     ) -> Result<(), RecoveryError> {
+        Self::check_succinct_layout(bytes)?;
         let receipt: SuccinctReceipt<ReceiptClaim> =
             borsh::from_slice(bytes).map_err(|_| RecoveryError::Malformed)?;
-        if receipt.hashfn != Self::SUCCINCT_HASHFN {
+        let image_id = Digest::try_from(image_id.as_slice()).map_err(|_| RecoveryError::Invalid)?;
+        let receipt = Receipt::new(InnerReceipt::Succinct(receipt), public.to_bytes().to_vec());
+        // Built field by field rather than with `VerifierContext::default()`,
+        // which reads `RISC0_DEV_MODE` (and panics on it under
+        // `disable-dev-mode`).
+        let context = VerifierContext::empty()
+            .with_suites(VerifierContext::default_hash_suites())
+            .with_succinct_verifier_parameters(SuccinctReceiptVerifierParameters::default());
+        match catch_unwind(AssertUnwindSafe(|| receipt.verify_with_context(&context, image_id))) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) | Err(_) => Err(RecoveryError::Invalid),
+        }
+    }
+
+    /// Checks the borsh layout of a succinct receipt before it is decoded, so
+    /// that every declared length is backed by input bytes and RISC Zero only
+    /// sees values it handles without panicking:
+    /// `seal: u32 len || len × u32`, `control_id: 8 × u32`, `claim: Pruned(8 ×
+    /// u32)`, `hashfn: u32 len || "poseidon2"`, `verifier_parameters: 8 × u32`,
+    /// `control_inclusion_proof: u32 index || u32 depth (8) || depth × 8 ×
+    /// u32`, and nothing after. Seal words, the control id and the inclusion
+    /// digests must be reduced `BabyBear` elements.
+    fn check_succinct_layout(bytes: &[u8]) -> Result<(), RecoveryError> {
+        let mut reader = LayoutReader(bytes);
+        let seal_len = reader.u32()? as usize;
+        reader.field_elements(seal_len)?;
+        reader.field_elements(8)?;
+        if reader.take(1)? != [Self::PRUNED_CLAIM_TAG] {
+            return Err(RecoveryError::Malformed);
+        }
+        reader.take(32)?;
+        if reader.u32()? as usize != Self::SUCCINCT_HASHFN.len()
+            || reader.take(Self::SUCCINCT_HASHFN.len())? != Self::SUCCINCT_HASHFN
+        {
             return Err(RecoveryError::Parameters);
         }
-        let image_id = Digest::try_from(image_id.as_slice()).map_err(|_| RecoveryError::Invalid)?;
-        Receipt::new(InnerReceipt::Succinct(receipt), public.to_bytes().to_vec())
-            .verify(image_id)
-            .map_err(|_| RecoveryError::Invalid)
+        reader.take(32)?;
+        reader.u32()?;
+        if reader.u32()? != Self::CONTROL_INCLUSION_DEPTH {
+            return Err(RecoveryError::Malformed);
+        }
+        reader.field_elements(Self::CONTROL_INCLUSION_DEPTH as usize * 8)?;
+        if !reader.0.is_empty() {
+            return Err(RecoveryError::Malformed);
+        }
+        Ok(())
+    }
+}
+
+/// The unread rest of a receipt whose layout is being checked.
+struct LayoutReader<'a>(&'a [u8]);
+
+impl<'a> LayoutReader<'a> {
+    const fn take(&mut self, len: usize) -> Result<&'a [u8], RecoveryError> {
+        if len > self.0.len() {
+            return Err(RecoveryError::Malformed);
+        }
+        let (taken, rest) = self.0.split_at(len);
+        self.0 = rest;
+        Ok(taken)
+    }
+
+    fn u32(&mut self) -> Result<u32, RecoveryError> {
+        let bytes = self.take(4)?;
+        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+
+    /// Reads `count` little-endian words, each a reduced `BabyBear` element.
+    fn field_elements(&mut self, count: usize) -> Result<(), RecoveryError> {
+        let len = count.checked_mul(4).ok_or(RecoveryError::Malformed)?;
+        let words = self.take(len)?;
+        let reduced = words.chunks_exact(4).all(|word| {
+            u32::from_le_bytes([word[0], word[1], word[2], word[3]]) < RecoveryVerifier::BABY_BEAR_P
+        });
+        if reduced { Ok(()) } else { Err(RecoveryError::Malformed) }
     }
 }
 
@@ -134,5 +220,74 @@ mod tests {
         );
         assert_eq!(RecoveryVerifier::verify(&public, &[]), Err(RecoveryError::EmptyProof));
         assert_eq!(RecoveryVerifier::verify(&public, &[1]), Err(RecoveryError::Malformed));
+    }
+
+    /// A control-inclusion sibling digest word that is not a reduced field
+    /// element is rejected, where RISC Zero's Poseidon2 would assert.
+    #[test]
+    fn a_non_canonical_sibling_digest_is_rejected() {
+        let public = RecoveryFixture::public_values();
+        let mut proof = RecoveryFixture::PROOF.to_vec();
+        // The last 32 bytes are the topmost sibling digest of the inclusion
+        // proof, eight little-endian words.
+        let at = proof.len() - 32;
+        proof[at..at + 4].copy_from_slice(&RecoveryVerifier::BABY_BEAR_P.to_le_bytes());
+        assert_eq!(RecoveryVerifier::verify(&public, &proof), Err(RecoveryError::Malformed));
+    }
+
+    thread_local! {
+        static LARGEST_ALLOCATION: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    /// Records, per thread, the largest allocation requested.
+    struct LargestAllocation;
+
+    // SAFETY: forwards every call to the system allocator unchanged.
+    unsafe impl std::alloc::GlobalAlloc for LargestAllocation {
+        unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+            let _ = LARGEST_ALLOCATION
+                .try_with(|largest| largest.set(largest.get().max(layout.size())));
+            // SAFETY: the caller's contract for `layout` is passed on unchanged.
+            unsafe { std::alloc::System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+            // SAFETY: `ptr` was allocated by `System` with `layout`, through `alloc` above.
+            unsafe { std::alloc::System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: LargestAllocation = LargestAllocation;
+
+    /// A short proof that declares a 1-MiB internal string is rejected without
+    /// allocating anywhere near the declared length.
+    #[test]
+    fn a_huge_declared_length_is_rejected_before_allocation() {
+        let mut proof = vec![RecoveryVerifier::RISC0_SUCCINCT_V3];
+        proof.extend_from_slice(&0u32.to_le_bytes()); // empty seal
+        proof.extend_from_slice(&[0; 32]); // control id
+        proof.push(1); // pruned claim
+        proof.extend_from_slice(&[0; 32]); // claim digest
+        proof.extend_from_slice(&(1u32 << 20).to_le_bytes()); // hashfn length
+        proof.extend_from_slice(&[b'a'; 64]);
+        LARGEST_ALLOCATION.with(|largest| largest.set(0));
+        assert!(RecoveryVerifier::verify(&RecoveryFixture::public_values(), &proof).is_err());
+        let largest = LARGEST_ALLOCATION.with(core::cell::Cell::get);
+        assert!(largest < 4096, "allocated {largest} bytes for a {}-byte proof", proof.len());
+    }
+
+    /// Verification ignores `RISC0_DEV_MODE`: with it set, the fixture still
+    /// verifies and a corrupted proof is still rejected, without a panic.
+    #[test]
+    fn verification_ignores_risc0_dev_mode() {
+        // SAFETY: verification never reads the variable, so concurrent tests
+        // are unaffected.
+        unsafe { std::env::set_var("RISC0_DEV_MODE", "1") };
+        let public = RecoveryFixture::public_values();
+        assert_eq!(RecoveryVerifier::verify(&public, RecoveryFixture::PROOF), Ok(()));
+        let mut flipped = RecoveryFixture::PROOF.to_vec();
+        flipped[1000] ^= 1;
+        assert!(RecoveryVerifier::verify(&public, &flipped).is_err());
     }
 }

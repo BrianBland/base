@@ -148,9 +148,13 @@
       </p>
       <p>
         <label>New PQ owner <select id="rec-owner" data-keys="pq"></select></label>
+        <button id="rec-fix">Fix transaction</button>
         <button id="rec-prove">Prove ownership</button>
         <button id="rec-submit">Submit recovery</button>
       </p>
+      <p>The proof authorizes one exact transaction: its nonce, fees and gas limit are fixed and shown
+        before proving, and the same transaction is submitted. If the fees or the nonce change, fix the
+        transaction again and prove again.</p>
       <pre id="rec-out"></pre>
     </section>
   </main>

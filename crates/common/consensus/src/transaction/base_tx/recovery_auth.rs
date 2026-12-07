@@ -4,6 +4,7 @@
 
 use alloc::vec::Vec;
 
+use alloy_primitives::{B256, keccak256};
 use alloy_rlp::{Decodable, Encodable, Header};
 
 use super::{TxBaseAccountConfig, TxBaseConstants};
@@ -33,6 +34,21 @@ impl<'a> TxBaseRecoveryAuth<'a> {
     /// Maximum length of `proof`, system byte included: room above the
     /// 223,047 bytes of a RISC Zero succinct proof.
     pub const MAX_PROOF_LEN: usize = 256 * 1024;
+    /// Domain of [`Self::new_owner`].
+    pub const NEW_OWNER_DOMAIN: &'static [u8] = b"base:account-recovery:v1";
+
+    /// The `new_owner` public value a recovery proof must commit to:
+    /// `keccak256(NEW_OWNER_DOMAIN || config_hash(new_config) ||
+    /// sender_signature_hash)`. Committing to the sender signature hash binds
+    /// the proof to the whole transaction body (chain id, nonce, fees, gas
+    /// limit, account changes, calls, metadata and payer), so an observer
+    /// cannot reuse a pending proof in another transaction.
+    pub fn new_owner(config_hash: B256, sender_signature_hash: B256) -> B256 {
+        keccak256(
+            [Self::NEW_OWNER_DOMAIN, config_hash.as_slice(), sender_signature_hash.as_slice()]
+                .concat(),
+        )
+    }
 
     /// Whether the leading 20 bytes of `auth` select the recovery
     /// authenticator, whatever the rest of the blob.
@@ -134,5 +150,12 @@ mod tests {
         let mut other = TxBaseConstants::CONFIGURABLE_ACCOUNT_AUTHENTICATOR.to_vec();
         other.extend_from_slice(&TxBaseRecoveryAuth::encode(1, &config(), &[1])[20..]);
         assert_eq!(TxBaseRecoveryAuth::parse(&other), None, "other authenticator");
+    }
+
+    #[test]
+    fn new_owner_commits_to_the_domain_the_config_and_the_body() {
+        let (config_hash, body) = (B256::repeat_byte(0x11), B256::repeat_byte(0x22));
+        let preimage = [b"base:account-recovery:v1".as_slice(), &[0x11; 32], &[0x22; 32]].concat();
+        assert_eq!(TxBaseRecoveryAuth::new_owner(config_hash, body), keccak256(preimage));
     }
 }

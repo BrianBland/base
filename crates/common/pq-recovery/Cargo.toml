@@ -19,5 +19,11 @@ borsh = { workspace = true, features = ["std"] }
 thiserror = { workspace = true, features = ["std"] }
 risc0-zkvm = { workspace = true, features = ["std", "disable-dev-mode"] }
 
+# test-utils
+base-common-consensus = { workspace = true, optional = true }
+
+[dev-dependencies]
+base-common-consensus.workspace = true
+
 [features]
-test-utils = []
+test-utils = [ "dep:base-common-consensus" ]

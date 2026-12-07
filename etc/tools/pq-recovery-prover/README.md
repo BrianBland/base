@@ -2,8 +2,9 @@
 
 The prover for seed-ownership recovery (account recovery, [`docs/pq/SPEC.md`](../../../docs/pq/SPEC.md)
 section 8.2): `seedproof` proves, in zero knowledge, that the secp256k1 key of an account derives by BIP-32
-from a BIP-32 seed or BIP-39 mnemonic the caller knows, and binds the proof to the configuration hash of
-the configurable account that takes over, the chain id and the derivation (`hash_id`). The node verifies
+from a BIP-32 seed or BIP-39 mnemonic the caller knows, and binds the proof to a commitment to the
+configurable account that takes over and to the recovery transaction (`new_owner`), the chain id and the
+derivation (`hash_id`). The node verifies
 the proof with [`base-common-pq-recovery`](../../../crates/common/pq-recovery).
 
 It needs the RISC Zero toolchain, so it is its own Cargo workspace, excluded from the repository's
@@ -58,7 +59,7 @@ JSON
 | `mnemonic` or `seed` | An ASCII BIP-39 mnemonic (optional `passphrase`), or a hex BIP-32 seed of 16 to 64 bytes |
 | `hash_id` | `1` (default): prove knowledge of the seed (for a mnemonic, the BIP-39 seed it derives). `2`: prove knowledge of the mnemonic itself |
 | `derivation_path` | BIP-32 path, at most 10 indices; `'` or `h` marks a hardened index |
-| `public_values` | `chain_id`, the `account` being recovered, and `new_owner`, the 32-byte configuration hash |
+| `public_values` | `chain_id`, the `account` being recovered, and `new_owner`, 32 bytes: `keccak256("base:account-recovery:v1" \|\| config_hash(new_config) \|\| sender_signature_hash)`, which binds the proof to the new configuration and to the exact transaction body (nonce, fees, gas limit, calls, payer). The playground's `recovery_tx` operation computes it; a different transaction needs a new proof |
 
 The response is `{"proof": "0x01…", "image_id": "0x…", "public_values": "0x…"}`; `proof` is `system || proof
 bytes` (`system = 1`, a borsh-encoded RISC Zero succinct receipt), the `proof` field of the recovery auth

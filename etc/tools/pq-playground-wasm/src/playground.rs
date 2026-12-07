@@ -4,7 +4,8 @@ use serde_json::{Value, json};
 
 use crate::{
     BaseTxRequest, BaseTxSigner, ConfigurableAccount, Eip1559Request, MultisigSigners,
-    PlaygroundCall, PlaygroundError, PlaygroundKey, PlaygroundScheme, PqMultisig, RecoveryTxRequest,
+    PlaygroundCall, PlaygroundError, PlaygroundKey, PlaygroundScheme, PqMultisig,
+    RecoveryTxRequest,
 };
 
 /// One playground operation; see the crate README for each operation's result.
@@ -55,7 +56,8 @@ pub enum PlaygroundRequest {
         /// The transaction.
         tx: Eip1559Request,
     },
-    /// The configuration hash of a seed-ownership recovery and, with a proof, its transaction.
+    /// The body and `new_owner` commitment of a seed-ownership recovery and, with a proof, its
+    /// transaction.
     RecoveryTx {
         /// The recovery.
         tx: RecoveryTxRequest,

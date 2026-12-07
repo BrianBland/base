@@ -416,37 +416,68 @@ onClick('rec-derive', 'rec-out', async () => {
   $('rec-account').textContent = `m/44'/60'/0'/0/${index} → ${recoveryKey.address} (added as key #${recoveryKey.key})`;
 });
 
+// The proof commits to the whole transaction body, so the body is fixed first (nonce and fees
+// included), shown to the user, proven, and then that same body is submitted with the proof.
+let recoveryTx;
 let recoveryProof;
 
-// The 1-of-1 configuration owned by the selected PQ key; its hash is the `new_owner` the proof commits to.
-function recoveryRequest(proof) {
-  const owner = selectedKey('rec-owner');
-  return { chain_id: chainId, account: recoveryKey.address, owner: owner.address, proof, nonce: 0, max_fee_per_gas: 0, max_priority_fee_per_gas: 0 };
+function describeRecovery(built, owner) {
+  const body = built.body;
+  return [
+    'The proof will authorize exactly this transaction:',
+    `  chain ${body.chain_id}, sender ${body.sender}, nonce ${body.nonce}`,
+    `  max fee ${body.max_fee_per_gas} wei/gas, priority fee ${body.max_priority_fee_per_gas} wei/gas, gas limit ${body.gas_limit}`,
+    `  ${body.calls} calls, payer ${body.payer ?? 'the account itself'}`,
+    `  new owner: 1-of-1 ${owner}, configuration hash ${built.config_hash}`,
+    `  sender signature hash ${built.sender_signature_hash}`,
+    `  committed new_owner ${built.new_owner}`,
+    'A different nonce or fee is a different transaction and needs a new proof: fix the transaction again, then prove again.',
+  ];
 }
 
-onClick('rec-prove', 'rec-out', async () => {
+onClick('rec-fix', 'rec-out', async () => {
   if (!recoveryKey) throw new Error('derive the account first');
-  const { new_owner } = wasm.call('recovery_tx', { tx: recoveryRequest() });
+  const owner = selectedKey('rec-owner');
+  const request = {
+    chain_id: chainId, account: recoveryKey.address, owner: owner.address,
+    nonce: await nonceOf(recoveryKey.address), ...(await fees()),
+  };
+  const built = wasm.call('recovery_tx', { tx: request });
+  recoveryTx = { request, built, owner: $('rec-owner').value };
+  recoveryProof = undefined;
+  show('rec-out', describeRecovery(built, owner.address));
+});
+
+onClick('rec-prove', 'rec-out', async () => {
+  if (!recoveryTx) throw new Error('fix the transaction first');
+  if ($('rec-owner').value !== recoveryTx.owner) throw new Error('the owner changed; fix the transaction again');
+  const { built } = recoveryTx;
+  const lines = describeRecovery(built, recoveryTx.request.owner);
   const started = performance.now();
-  show('rec-out', 'Proving… 0 s');
-  const timer = setInterval(() => show('rec-out', `Proving… ${Math.round((performance.now() - started) / 1000)} s`), 1000);
+  show('rec-out', [...lines, 'Proving… 0 s']);
+  const timer = setInterval(() => show('rec-out', [...lines, `Proving… ${Math.round((performance.now() - started) / 1000)} s`]), 1000);
   try {
     const proof = await api('/api/recovery/prove', {
-      mnemonic: $('rec-mnemonic').value, index: recoveryKey.index, chain_id: chainId, account: recoveryKey.address, new_owner,
+      mnemonic: $('rec-mnemonic').value, index: recoveryKey.index, chain_id: chainId, account: recoveryKey.address,
+      new_owner: built.new_owner,
     });
-    recoveryProof = { proof: proof.proof, owner: $('rec-owner').value };
-    show('rec-out', [`New owner configuration ${new_owner}.`, `Proof: ${proof.proof_len} B in ${proof.elapsed_ms} ms. Submit it next.`]);
+    recoveryProof = { proof: proof.proof, tx: recoveryTx };
+    show('rec-out', [...lines, `Proof: ${proof.proof_len} B in ${proof.elapsed_ms} ms. Submit it next.`]);
   } finally {
     clearInterval(timer);
   }
 });
 
 onClick('rec-submit', 'rec-out', async () => {
-  if (!recoveryProof) throw new Error('prove ownership first');
-  if ($('rec-owner').value !== recoveryProof.owner) throw new Error('the proof is for another owner; prove again');
-  const tx = { ...recoveryRequest(recoveryProof.proof), nonce: await nonceOf(recoveryKey.address), ...(await fees()) };
-  const built = wasm.call('recovery_tx', { tx });
-  append('rec-out', `Recovery transaction ${built.hash}: ${built.raw_len} B, gas limit ${built.gas_limit}. Sending…`);
+  if (!recoveryProof || recoveryProof.tx !== recoveryTx) throw new Error('prove ownership of the fixed transaction first');
+  const { request, built: fixed } = recoveryTx;
+  const nonce = await nonceOf(recoveryKey.address);
+  if (nonce !== request.nonce) {
+    throw new Error(`the account's nonce is now ${nonce}, not ${request.nonce}; fix the transaction and prove again`);
+  }
+  const built = wasm.call('recovery_tx', { tx: { ...request, proof: recoveryProof.proof } });
+  if (built.sender_signature_hash !== fixed.sender_signature_hash) throw new Error('the transaction differs from the proven one');
+  append('rec-out', `Recovery transaction ${built.hash}: ${built.raw_len} B, gas limit ${built.body.gas_limit}. Sending…`);
   await rpc('eth_sendRawTransaction', built.raw);
   const receipt = await waitForReceipt(built.hash);
   const stored = await rpc('eth_call', { to: '0x813000000000000000000000000000000000aa03', data: `0x${GET_CONFIG_HASH_SELECTOR}${recoveryKey.address.slice(2).toLowerCase().padStart(64, '0')}` }, 'latest');

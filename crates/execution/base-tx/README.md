@@ -29,9 +29,15 @@ This crate owns the reusable Base transaction validation pipeline:
   `AccountConfigClaim`s (a configurable account's configuration, a recovery,
   or, once recovery is active, a secp256k1 signer's unretired key), which
   `TransactionAuthorizer::declared_claims` also yields before any
-  verification so callers check them first. Proof verification links
-  `risc0-zkvm` and is behind the `pq-recovery` cargo feature, which node
-  binaries enable; without it a recovery is unsupported.
+  verification so callers check them first, in order with
+  `AccountConfigClaim::check_in_order`; a recovery also requires an account
+  without code (`AccountConfigClaim::check_code`). The payer is authenticated
+  before the sender, so a recovery proof is verified last. The proof commits
+  to the transaction body (`TxBaseRecoveryAuth::new_owner`). Proof
+  verification links `risc0-zkvm` and is behind the `pq-recovery` cargo
+  feature, which node binaries enable; without it a recovery is unsupported,
+  and `TxAuthFeatures::require_recovery_verifier` refuses a chain that
+  schedules `PqAccountRecovery`.
 - **Delegation** allows at most one account change, a delegation, which sets or
   clears the sender's EIP-7702-style delegation indicator. It only replaces
   empty code or an existing indicator, never deployed contract code.

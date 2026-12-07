@@ -98,8 +98,9 @@ server, and to no other host.
 }
 ```
 
-`new_owner` is the configuration hash of the configurable account that takes over (the module's
-`recovery_tx` operation returns it). `account` must be the address the mnemonic derives at
+`new_owner` is the commitment the proof binds, `keccak256("base:account-recovery:v1" || config_hash ||
+sender_signature_hash)`, to the configuration of the configurable account that takes over and to the exact
+recovery transaction body (the module's `recovery_tx` operation returns it, with the body). `account` must be the address the mnemonic derives at
 `m/44'/60'/0'/0/{index}` (else 400). Without
 `--recovery-prover` the response is 501 `{"error": "prover not configured", "code":
 "prover_not_configured"}`. Otherwise the server runs the command with no arguments and writes to its standard
@@ -130,7 +131,7 @@ appears in a process list.
 | Send | Sends the same transfer from a PQ key (named sender) and a secp256k1 key (bare sender) as Base transactions; shows raw size, auth-blob size, intrinsic gas, hash, receipt status and gas used side by side. |
 | Precompiles | Signs a message, calls the scheme's verify precompile with `eth_call` and `eth_estimateGas`, and lets you corrupt one byte of the input to see it fail. |
 | 2-of-2 | Deploys `PqMultisigAccount` with a secp256k1 and a PQ owner, funds it, executes a transfer with both signatures, and shows that each signature alone reverts. A marked placeholder holds the native configurable account (spec section 4). |
-| Recovery | Derives an account from a mnemonic, picks a PQ key as the 1-of-1 owner of the configuration that takes over, calls `/api/recovery/prove`, then builds and submits the recovery transaction and reads `getConfigHash` (spec section 8.2). |
+| Recovery | Derives an account from a mnemonic and picks a PQ key as the 1-of-1 owner of the configuration that takes over; "Fix transaction" reads the nonce and fees and shows the exact transaction the proof will authorize; "Prove ownership" calls `/api/recovery/prove` for it; "Submit recovery" sends that same transaction with the proof and reads `getConfigHash` (spec section 8.2). A changed nonce or fee needs a new proof. |
 
 ## Tests
 

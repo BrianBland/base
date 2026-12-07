@@ -5,7 +5,7 @@
 
 use alloy_primitives::{Address, B256};
 use base_common_consensus::{
-    AccountChange, Delegation, TxBaseConfigAuth, TxBaseConstants, TxBaseOwnerSignature,
+    AccountChange, Delegation, TxBase, TxBaseConfigAuth, TxBaseConstants, TxBaseOwnerSignature,
     TxBasePqAuth, TxBaseRecoveryAuth, TxBaseSigned,
 };
 
@@ -31,7 +31,34 @@ impl TxAuthFeatures {
     pub const fn recovery_accepted(&self) -> bool {
         self.account_recovery && Self::RECOVERY_VERIFIER_BUILT
     }
+
+    /// Refuses a chain that schedules `PqAccountRecovery` when this build
+    /// cannot verify recovery proofs: such a node would reject blocks that a
+    /// node with the verifier accepts. A node checks this when it resolves its
+    /// chain configuration, before it starts.
+    ///
+    /// # Errors
+    /// Returns [`RecoveryVerifierMissing`] when `recovery_scheduled` and the
+    /// verifier is not built.
+    pub const fn require_recovery_verifier(
+        recovery_scheduled: bool,
+    ) -> Result<(), RecoveryVerifierMissing> {
+        if recovery_scheduled && !Self::RECOVERY_VERIFIER_BUILT {
+            Err(RecoveryVerifierMissing)
+        } else {
+            Ok(())
+        }
+    }
 }
+
+/// The chain schedules `PqAccountRecovery`, but this build cannot verify
+/// recovery proofs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the chain schedules PqAccountRecovery but this build cannot verify recovery proofs; \
+     build with the `pq-recovery` feature of base-execution-base-tx"
+)]
+pub struct RecoveryVerifierMissing;
 
 /// The authorized result of a Base transaction: its sender, its payer, the
 /// delegation the execution layer must install, and the account state the
@@ -139,6 +166,8 @@ impl TransactionAuthorizer {
     ///
     /// - [`Self::check`] runs first, so no signature work is done for a
     ///   malformed transaction;
+    /// - the payer is authenticated before the sender, so a recovery proof is
+    ///   verified only once its payer has signed;
     /// - a bare `sender_auth` recovers the sender; a named sender is
     ///   authenticated over the sender signature hash by
     ///   `K1_AUTHENTICATOR || sig` recovering to that address, a
@@ -162,9 +191,11 @@ impl TransactionAuthorizer {
         sender.check_resolved_from(signed)?;
         Self::check(signed, features)?;
         let tx = signed.tx();
-        let sender_config = Self::authenticate_sender(signed, sender, features)?;
-        let sender = sender.account;
+        let resolved = sender;
+        let sender = resolved.account;
 
+        // The payer first: its authentication is cheap, and a recovery
+        // naming a payer that did not sign buys no proof verification.
         let (payer, payer_config) = match tx.payer {
             None => (sender, None),
             Some(_) if tx.is_open_payer() => {
@@ -186,6 +217,7 @@ impl TransactionAuthorizer {
             ),
         };
 
+        let sender_config = Self::authenticate_sender(signed, resolved, features)?;
         let delegation = Self::delegation(signed, sender)?;
         Ok(AuthorizedTransaction { sender, payer, delegation, sender_config, payer_config })
     }
@@ -403,8 +435,7 @@ impl TransactionAuthorizer {
             return Ok(Self::k1_claim(sender.account, features));
         }
         if let Some(recovery) = TxBaseRecoveryAuth::parse(signed.sender_auth()) {
-            return Self::authenticate_recovery(sender.account, signed.tx().chain_id, &recovery)
-                .map(Some);
+            return Self::authenticate_recovery(sender.account, signed.tx(), &recovery).map(Some);
         }
         Self::authenticate_named(
             sender.account,
@@ -440,29 +471,31 @@ impl TransactionAuthorizer {
         Ok(Self::k1_claim(account, features))
     }
 
-    /// Authenticates a recovery of `account` on `chain_id`: the proof must
-    /// verify for `(account, config_hash(new_config), chain_id, hash_id)`
-    /// under the program pinned for its proof system.
+    /// Authenticates a recovery of `account` by `tx`: the proof must verify
+    /// for `(account, new_owner, tx.chain_id, hash_id)` under the program
+    /// pinned for its proof system, where `new_owner` commits to the new
+    /// configuration and to `tx`'s sender signature hash
+    /// ([`TxBaseRecoveryAuth::new_owner`]).
     fn authenticate_recovery(
         account: Address,
-        chain_id: u64,
+        tx: &TxBase,
         auth: &TxBaseRecoveryAuth<'_>,
     ) -> Result<AccountConfigClaim, TxAuthError> {
         let claim = Self::recovery_claim(account, auth);
-        Self::verify_recovery_proof(&claim, chain_id, auth)?;
+        Self::verify_recovery_proof(&claim, tx, auth)?;
         Ok(claim)
     }
 
     #[cfg(feature = "pq-recovery")]
     fn verify_recovery_proof(
         claim: &AccountConfigClaim,
-        chain_id: u64,
+        tx: &TxBase,
         auth: &TxBaseRecoveryAuth<'_>,
     ) -> Result<(), TxAuthError> {
         let public = base_common_pq_recovery::RecoveryPublicValues {
             account: claim.account,
-            new_owner: claim.config_hash,
-            chain_id,
+            new_owner: TxBaseRecoveryAuth::new_owner(claim.config_hash, tx.sender_signature_hash()),
+            chain_id: tx.chain_id,
             hash_id: auth.hash_id,
         };
         base_common_pq_recovery::RecoveryVerifier::verify(&public, auth.proof)
@@ -472,7 +505,7 @@ impl TransactionAuthorizer {
     #[cfg(not(feature = "pq-recovery"))]
     const fn verify_recovery_proof(
         _claim: &AccountConfigClaim,
-        _chain_id: u64,
+        _tx: &TxBase,
         _auth: &TxBaseRecoveryAuth<'_>,
     ) -> Result<(), TxAuthError> {
         Err(TxAuthError::UnsupportedAuthenticator)
@@ -1262,13 +1295,6 @@ mod tests {
     /// `PqTransactionAuth` and `PqAccountRecovery` active.
     const RECOVERY: TxAuthFeatures = TxAuthFeatures { pq_auth: true, account_recovery: true };
 
-    /// A self-paid transaction from the named `sender` with `sender_auth`, on
-    /// `chain_id`.
-    fn named_sender_tx_on(chain_id: u64, sender: Address, sender_auth: Vec<u8>) -> TxBaseSigned {
-        let tx = TxBase { chain_id, ..tx_with(Some(sender), None, Vec::new()) };
-        TxBaseSigned::new(tx, Bytes::from(sender_auth), Bytes::new())
-    }
-
     /// With `PqAccountRecovery` active, every account authenticated by its own
     /// secp256k1 key carries a claim that its key is not retired: a bare
     /// sender, a named k1 sender, an open payer and a named k1 payer. Before,
@@ -1313,6 +1339,17 @@ mod tests {
         );
     }
 
+    /// A chain that schedules `PqAccountRecovery` is refused exactly when this
+    /// build has no recovery verifier; a chain that does not is always
+    /// accepted.
+    #[test]
+    fn a_chain_scheduling_recovery_needs_the_verifier() {
+        assert_eq!(TxAuthFeatures::require_recovery_verifier(false), Ok(()));
+        let expected =
+            if cfg!(feature = "pq-recovery") { Ok(()) } else { Err(RecoveryVerifierMissing) };
+        assert_eq!(TxAuthFeatures::require_recovery_verifier(true), expected);
+    }
+
     /// Without the `pq-recovery` cargo feature a recovery is unsupported even
     /// once `PqAccountRecovery` is active.
     #[cfg(not(feature = "pq-recovery"))]
@@ -1320,7 +1357,7 @@ mod tests {
     fn recovery_is_unsupported_without_the_verifier() {
         let (k1, pq) = two_owners(PqScheme::Falcon512);
         let blob = TxBaseRecoveryAuth::encode(1, &config(&[&k1, &pq], 2, 0), &[1, 2, 3]);
-        let signed = named_sender_tx_on(crate::test_utils::LOCAL, Address::repeat_byte(0x42), blob);
+        let signed = named_sender_tx(Address::repeat_byte(0x42), |_| Bytes::from(blob));
         assert_eq!(authorize_at(&signed, RECOVERY), Err(TxAuthError::UnsupportedAuthenticator));
     }
 
@@ -1328,6 +1365,7 @@ mod tests {
     /// `base_common_pq_recovery::test_utils::RecoveryFixture`.
     #[cfg(feature = "pq-recovery")]
     mod recovery {
+        use alloy_primitives::U256;
         use base_common_pq_recovery::test_utils::RecoveryFixture;
 
         use super::*;
@@ -1342,40 +1380,42 @@ mod tests {
             TxBaseAccountConfig { salt: RecoveryFixture::SALT, ..config(&[&k1, &falcon], 2, 0) }
         }
 
+        /// A recovery with body `tx`.
         fn recovery_tx(
-            chain_id: u64,
-            sender: Address,
+            tx: TxBase,
             hash_id: u8,
             config: &TxBaseAccountConfig,
             proof: &[u8],
         ) -> TxBaseSigned {
-            named_sender_tx_on(chain_id, sender, TxBaseRecoveryAuth::encode(hash_id, config, proof))
+            let auth = TxBaseRecoveryAuth::encode(hash_id, config, proof);
+            TxBaseSigned::new(tx, Bytes::from(auth), Bytes::new())
+        }
+
+        /// The fixture recovery with its body changed by `change`.
+        fn changed_fixture_tx(change: impl FnOnce(&mut TxBase)) -> TxBaseSigned {
+            let mut tx = RecoveryFixture::tx();
+            change(&mut tx);
+            recovery_tx(tx, RecoveryFixture::HASH_ID, &fixture_config(), RecoveryFixture::PROOF)
         }
 
         fn fixture_tx() -> TxBaseSigned {
-            recovery_tx(
-                RecoveryFixture::CHAIN_ID,
-                RecoveryFixture::ACCOUNT,
-                RecoveryFixture::HASH_ID,
-                &fixture_config(),
-                RecoveryFixture::PROOF,
-            )
+            changed_fixture_tx(|_| {})
         }
 
         fn recovery_claim() -> AccountConfigClaim {
             AccountConfigClaim {
                 account: RecoveryFixture::ACCOUNT,
-                config_hash: RecoveryFixture::NEW_OWNER,
+                config_hash: RecoveryFixture::CONFIG_HASH,
                 kind: AccountClaimKind::Recovery,
             }
         }
 
-        /// A valid proof for `(sender, config_hash(new_config), chain_id,
-        /// hash_id)` authorizes the sender, with a recovery claim declared
-        /// before verification.
+        /// A valid proof for `(sender, new_owner, chain_id, hash_id)`
+        /// authorizes the sender, with a recovery claim declared before
+        /// verification.
         #[test]
         fn a_valid_recovery_is_accepted() {
-            assert_eq!(fixture_config().hash(), RecoveryFixture::NEW_OWNER);
+            assert_eq!(fixture_config().hash(), RecoveryFixture::CONFIG_HASH);
             let signed = fixture_tx();
             let resolved = ResolvedSender::resolve(&signed).unwrap();
             let declared: Vec<_> =
@@ -1398,12 +1438,23 @@ mod tests {
             let other_config =
                 TxBaseAccountConfig { salt: B256::repeat_byte(0x5f), ..config.clone() };
             let proof = RecoveryFixture::PROOF;
-            let (chain, account) = (RecoveryFixture::CHAIN_ID, RecoveryFixture::ACCOUNT);
+            let tx = RecoveryFixture::tx;
             let cases = [
-                ("sender", recovery_tx(chain, Address::repeat_byte(0x42), 1, &config, proof)),
-                ("chain id", recovery_tx(chain + 1, account, 1, &config, proof)),
-                ("hash_id", recovery_tx(chain, account, 2, &config, proof)),
-                ("new_config", recovery_tx(chain, account, 1, &other_config, proof)),
+                (
+                    "sender",
+                    recovery_tx(
+                        TxBase { sender: Some(Address::repeat_byte(0x42)), ..tx() },
+                        1,
+                        &config,
+                        proof,
+                    ),
+                ),
+                (
+                    "chain id",
+                    recovery_tx(TxBase { chain_id: tx().chain_id + 1, ..tx() }, 1, &config, proof),
+                ),
+                ("hash_id", recovery_tx(tx(), 2, &config, proof)),
+                ("new_config", recovery_tx(tx(), 1, &other_config, proof)),
             ];
             for (case, signed) in cases {
                 assert_eq!(
@@ -1414,10 +1465,61 @@ mod tests {
             }
         }
 
+        /// The proof authorizes one transaction body: the same proof in a
+        /// transaction with other calls, nonce, fees, gas limit, payer,
+        /// account changes or metadata is rejected.
+        #[test]
+        fn a_recovery_proof_does_not_authorize_another_body() {
+            type Change = fn(&mut TxBase);
+            let cases: [(&str, Change); 8] = [
+                ("calls", |tx| tx.calls[0][0].value += U256::from(1)),
+                ("nonce", |tx| tx.nonce_sequence += 1),
+                ("priority fee", |tx| tx.max_priority_fee_per_gas += 1),
+                ("max fee", |tx| tx.max_fee_per_gas += 1),
+                ("gas limit", |tx| tx.gas_limit += 1),
+                ("payer", |tx| tx.payer = Some(TxBaseConstants::OPEN_PAYER)),
+                ("account changes", |tx| {
+                    tx.account_changes = vec![AccountChange::Delegation(Delegation {
+                        target: Address::repeat_byte(0x44),
+                    })];
+                }),
+                ("metadata", |tx| tx.metadata = Bytes::from_static(&[1])),
+            ];
+            for (case, change) in cases {
+                let mut signed = changed_fixture_tx(change);
+                if signed.tx().is_open_payer() {
+                    let tx = signed.tx().clone();
+                    let payer_sig =
+                        sig(&key(0x63), tx.payer_signature_hash(RecoveryFixture::ACCOUNT));
+                    signed =
+                        TxBaseSigned::new(tx, signed.sender_auth().clone(), Bytes::from(payer_sig));
+                }
+                assert_eq!(
+                    authorize_at(&signed, RECOVERY),
+                    Err(TxAuthError::InvalidRecoveryProof),
+                    "{case}"
+                );
+            }
+        }
+
+        /// The payer is authenticated before the proof is verified: a
+        /// recovery naming a payer that did not sign is rejected for the
+        /// payer, not the proof.
+        #[test]
+        fn a_recoverys_payer_is_authenticated_before_its_proof() {
+            let payer = key(0x64);
+            let signed = changed_fixture_tx(|tx| tx.payer = Some(addr(&payer)));
+            let wrong_signer =
+                sig(&key(0x65), signed.tx().payer_signature_hash(RecoveryFixture::ACCOUNT));
+            let k1_auth = Bytes::from([K1.as_slice(), &wrong_signer].concat());
+            let signed =
+                TxBaseSigned::new(signed.tx().clone(), signed.sender_auth().clone(), k1_auth);
+            assert_eq!(authorize_at(&signed, RECOVERY), Err(TxAuthError::SignerMismatch));
+        }
+
         #[test]
         fn a_corrupted_truncated_or_unknown_proof_is_rejected() {
             let config = fixture_config();
-            let (chain, account) = (RecoveryFixture::CHAIN_ID, RecoveryFixture::ACCOUNT);
             let proof = RecoveryFixture::PROOF;
             let mut flipped = proof.to_vec();
             let middle = flipped.len() / 2;
@@ -1429,7 +1531,7 @@ mod tests {
                 ("truncated", &proof[..proof.len() - 1]),
                 ("unknown system", unknown_system.as_slice()),
             ] {
-                let signed = recovery_tx(chain, account, 1, &config, proof);
+                let signed = recovery_tx(RecoveryFixture::tx(), 1, &config, proof);
                 assert_eq!(
                     authorize_at(&signed, RECOVERY),
                     Err(TxAuthError::InvalidRecoveryProof),
@@ -1441,13 +1543,7 @@ mod tests {
         #[test]
         fn a_malformed_new_config_is_rejected_before_verification() {
             let malformed = TxBaseAccountConfig { threshold: 3, ..fixture_config() };
-            let signed = recovery_tx(
-                RecoveryFixture::CHAIN_ID,
-                RecoveryFixture::ACCOUNT,
-                1,
-                &malformed,
-                RecoveryFixture::PROOF,
-            );
+            let signed = recovery_tx(RecoveryFixture::tx(), 1, &malformed, RecoveryFixture::PROOF);
             assert_eq!(
                 TransactionAuthorizer::check(&signed, RECOVERY),
                 Err(TxAuthError::MalformedRecoveryAuth)
@@ -1489,7 +1585,7 @@ mod tests {
                 sign_ascending(&[&k1, &falcon], spec_owner_digest(hash, account, 0))
             });
             let claim = authorize_at(&signed, RECOVERY).unwrap().sender_config.unwrap();
-            assert_eq!(claim.check(RecoveryFixture::NEW_OWNER), Ok(false));
+            assert_eq!(claim.check(RecoveryFixture::CONFIG_HASH), Ok(false));
             assert_eq!(claim.check(B256::ZERO), Err(TxAuthError::ConfigAccountMismatch));
         }
     }

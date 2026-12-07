@@ -104,6 +104,11 @@ pub enum TxAuthError {
     #[error("account already has a configuration")]
     AccountAlreadyConfigured,
 
+    /// A recovery of an account that has code, an EIP-7702 delegation
+    /// included: code trusting the old key would still act for the account.
+    #[error("a recovered account must have no code")]
+    RecoveryAccountHasCode,
+
     /// A secp256k1 signature by an account that has a stored configuration
     /// hash: its secp256k1 key no longer authorizes anything.
     #[error("the account's secp256k1 key is retired")]

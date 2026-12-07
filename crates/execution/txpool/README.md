@@ -113,7 +113,10 @@ cheap-first ordering and does not affect the signing contract.
 Raw ingress reuses the recovered envelope sender to verify sidecar signatures
 and rejects high-s signatures. Only sender-address secp256k1
 authorization is supported; contract wallets without that key cannot use
-signed sidecars. Deposits and unprotected legacy transactions
+signed sidecars, and neither can a Base transaction whose sender authenticates
+with a configurable account, a recovery proof or a post-quantum key: a
+secp256k1 key that recovers to such a sender's address (a recovered account's
+retired key) does not speak for it (`NonSecp256k1Sender`). Deposits and unprotected legacy transactions
 have no chain-bound signing domain and cannot authorize signed predicates.
 Shadow-only predicate injection is incompatible with signature enforcement.
 Predicates remain builder-side metadata, not on-chain consensus rules: a holder

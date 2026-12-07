@@ -46,7 +46,7 @@
 //! [transaction context]: TxContextStorage
 //! [`BaseEvm::transact_raw`]: crate::BaseEvm
 
-use alloc::{boxed::Box, rc::Rc};
+use alloc::{boxed::Box, rc::Rc, vec::Vec};
 
 use alloy_evm::{Database as AlloyDatabase, EvmInternals};
 use alloy_primitives::{Address, B256, Bytes, U256, address};
@@ -54,7 +54,7 @@ use base_common_consensus::{Predeploys, TxBaseConstants};
 use base_common_precompiles::{ConfigurableAccountsStorage, NonceManagerStorage, TxContextStorage};
 use base_execution_base_tx::{
     AccountConfigClaim, FeeCheck, FeeError, IntrinsicGas, NonceMode, NonceValidator,
-    ResolvedSender, TransactionAuthorizer, TxAuthFeatures, TxBaseGasSchedule,
+    ResolvedSender, TransactionAuthorizer, TxAuthError, TxAuthFeatures, TxBaseGasSchedule,
 };
 use base_precompile_storage::{JournalStorageProvider, StorageCtx};
 use revm::{
@@ -1052,9 +1052,15 @@ impl TxBaseExecutor {
             .map_err(BaseTransactionError::base_tx)?;
 
             // 1b. Before any signature or proof verification: the gas floor and
-            //     the per-transaction cap, which are pure, and the claims the
-            //     auth blobs declare on the stored configuration hashes (a stale
-            //     configuration, a repeated recovery, a retired secp256k1 key).
+            //     the per-transaction cap, which are pure; the payer (an open
+            //     payer by one secp256k1 recovery), the fee caps and, when fees
+            //     will be charged, the payer's balance; and the claims the auth
+            //     blobs declare on the stored configuration hashes (a stale
+            //     configuration, a repeated recovery, a retired secp256k1 key),
+            //     in order, and a recovered account's code. A fee-free execution
+            //     reads nothing from the payer here, matching
+            //     `simulate_resolve`, so the payer's warmth is the same on both
+            //     paths.
             let (intrinsic, execution_gas_available) =
                 Self::resolve_execution_gas(signed, sender, gas_limit)?;
             // EIP-7825: the transaction may consume `gas_limit` plus the payer
@@ -1066,22 +1072,59 @@ impl TxBaseExecutor {
                     "transaction gas exceeds the EIP-7825 per-transaction cap",
                 ));
             }
-            for claim in TransactionAuthorizer::declared_claims(signed, sender, features) {
-                Self::check_account_claim(sctx, &claim)?;
+            let payer = signed
+                .resolved_payer(sender)
+                .map_err(|_| BaseTransactionError::base_tx(TxAuthError::PayerRecovery))?;
+            FeeCheck::validate_fees(max_fee, max_priority, base_fee)
+                .map_err(BaseTransactionError::base_tx)?;
+            if !fee_charge_disabled {
+                let payer_balance = sctx
+                    .with_account_info(payer, |info| Ok(info.balance))
+                    .map_err(BaseTransactionError::base_tx)?;
+                FeeCheck::validate_balance(
+                    payer_balance,
+                    gas_limit,
+                    intrinsic.payer_auth_cost,
+                    max_fee,
+                )
+                .map_err(|error| match error {
+                    FeeError::InsufficientBalance { balance, required } => {
+                        Self::payer_cannot_pay(balance, required)
+                    }
+                    error => BaseTransactionError::base_tx(error),
+                })?;
             }
+            let open_payer_claim = (tx.is_open_payer() && features.account_recovery)
+                .then(|| AccountConfigClaim::secp256k1_key(payer));
+            let declared: Vec<_> = TransactionAuthorizer::declared_claims(signed, sender, features)
+                .chain(open_payer_claim)
+                .collect();
+            let mut checked = Vec::with_capacity(declared.len());
+            for claim in &declared {
+                let stored = ConfigurableAccountsStorage::new(sctx)
+                    .config_hash(claim.account)
+                    .map_err(BaseTransactionError::base_tx)?;
+                if claim.requires_no_code() {
+                    let code_hash = sctx
+                        .with_account_info(claim.account, |info| Ok(info.code_hash))
+                        .map_err(BaseTransactionError::base_tx)?;
+                    claim.check_code(code_hash).map_err(BaseTransactionError::base_tx)?;
+                }
+                checked.push((claim, stored));
+            }
+            AccountConfigClaim::check_in_order(checked).map_err(BaseTransactionError::base_tx)?;
 
             // 2. Authenticate the sender and payer by secp256k1 recovery,
             //    post-quantum verification, configurable-account owner
             //    signatures or a recovery proof. This reads no state.
             let authorized = TransactionAuthorizer::authorize(signed, resolved_sender, features)
                 .map_err(BaseTransactionError::base_tx)?;
-            let payer = authorized.payer;
 
-            // 2b. Every claim, now including an open payer's, must hold against
-            //     the stored configuration hashes. A configurable account's first
-            //     included transaction and a recovery record the configuration's
-            //     hash; like the nonce advance, the write is outside the calls'
-            //     checkpoints and survives a revert.
+            // 2b. Every claim must hold against the stored configuration
+            //     hashes. A configurable account's first included transaction
+            //     and a recovery record the configuration's hash; like the
+            //     nonce advance, the write is outside the calls' checkpoints and
+            //     survives a revert.
             Self::apply_account_claims(sctx, authorized.account_configs().copied())?;
 
             // 3. Install the delegation indicator.
@@ -1105,29 +1148,6 @@ impl TxBaseExecutor {
                     .map_err(BaseTransactionError::base_tx)?;
                 false
             };
-
-            // 6. Fee caps and, when fees will be charged, the payer's balance. A
-            //    fee-free execution reads nothing from the payer here, matching
-            //    `simulate_resolve`, so the payer's warmth is the same on both paths.
-            FeeCheck::validate_fees(max_fee, max_priority, base_fee)
-                .map_err(BaseTransactionError::base_tx)?;
-            if !fee_charge_disabled {
-                let payer_balance = sctx
-                    .with_account_info(payer, |info| Ok(info.balance))
-                    .map_err(BaseTransactionError::base_tx)?;
-                FeeCheck::validate_balance(
-                    payer_balance,
-                    gas_limit,
-                    intrinsic.payer_auth_cost,
-                    max_fee,
-                )
-                .map_err(|error| match error {
-                    FeeError::InsufficientBalance { balance, required } => {
-                        Self::payer_cannot_pay(balance, required)
-                    }
-                    error => BaseTransactionError::base_tx(error),
-                })?;
-            }
 
             // 7. Publish the transaction context (sender / payer / actor id) so it
             //    is readable by the `TxContext` precompile during `calls`.

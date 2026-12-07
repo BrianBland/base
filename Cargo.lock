@@ -3815,6 +3815,7 @@ name = "base-common-pq-recovery"
 version = "0.0.0"
 dependencies = [
  "alloy-primitives",
+ "base-common-consensus",
  "borsh",
  "risc0-zkvm",
  "thiserror 2.0.21",

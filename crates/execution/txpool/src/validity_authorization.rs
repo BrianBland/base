@@ -3,10 +3,11 @@
 use alloy_consensus::Transaction;
 use alloy_primitives::{Address, B256, U256};
 use alloy_sol_types::{SolStruct, eip712_domain};
+use base_common_consensus::{TxBaseConstants, TxBaseSigned};
 use reth_transaction_pool::PoolTransaction;
 
 use crate::{
-    BasePooledTransaction, Eip712ValidityAuthorization, Eip712ValidityPredicate,
+    BasePooledTransaction, BasePooledTx, Eip712ValidityAuthorization, Eip712ValidityPredicate,
     TransactionValidity, ValidityPredicate, ValiditySignatureMode,
 };
 
@@ -25,6 +26,11 @@ pub enum ValidityAuthorizationError {
     /// The signature is malformed, non-canonical, or belongs to another key.
     #[error("invalid validity signature: must be signed by the transaction sender")]
     InvalidSignature,
+    /// The sender is not authenticated by its own secp256k1 key (a
+    /// post-quantum key, a configurable account or a recovery), so a
+    /// secp256k1 signature, possibly by a retired key, cannot speak for it.
+    #[error("signed validity predicates require a sender authenticated by its secp256k1 key")]
+    NonSecp256k1Sender,
 }
 
 impl ValidityAuthorizationError {
@@ -35,6 +41,7 @@ impl ValidityAuthorizationError {
             Self::UnexpectedSignature => "unexpected",
             Self::MissingChainId => "missing_chain_id",
             Self::InvalidSignature => "invalid",
+            Self::NonSecp256k1Sender => "non_secp256k1_sender",
         }
     }
 }
@@ -56,6 +63,9 @@ impl ValidityAuthorization {
             && let Some(signature) = &sidecar.validity_signature
         {
             let chain_id = tx.chain_id().ok_or(ValidityAuthorizationError::MissingChainId)?;
+            if tx.as_base_tx().is_some_and(|signed| !Self::is_secp256k1_sender(signed)) {
+                return Err(ValidityAuthorizationError::NonSecp256k1Sender);
+            }
             if signature.normalize_s().is_some() {
                 return Err(ValidityAuthorizationError::InvalidSignature);
             }
@@ -68,6 +78,16 @@ impl ValidityAuthorization {
             }
         }
         Ok(sidecar)
+    }
+
+    /// Whether `signed`'s sender is authenticated by its own secp256k1 key: a
+    /// bare `sender_auth`, or a named sender's `K1_AUTHENTICATOR` blob. A
+    /// configured sender (configurable account, recovery or post-quantum key)
+    /// is not, and the secp256k1 key that may still recover to its address is
+    /// retired or controls nothing.
+    fn is_secp256k1_sender(signed: &TxBaseSigned) -> bool {
+        signed.tx().sender.is_none()
+            || signed.sender_auth().starts_with(TxBaseConstants::K1_AUTHENTICATOR.as_slice())
     }
 
     /// Returns the EIP-712 digest a sender must sign to authorize these predicates.
@@ -130,10 +150,13 @@ impl ValidityAuthorization {
 mod tests {
     use alloy_consensus::{SignableTransaction, TxEip1559, TxLegacy};
     use alloy_eips::eip2718::Encodable2718;
-    use alloy_primitives::{Signature, TxKind};
+    use alloy_primitives::{Bytes, Signature, TxKind};
     use alloy_signer::SignerSync;
     use alloy_signer_local::PrivateKeySigner;
-    use base_common_consensus::{BaseTransactionSigned, BaseTypedTransaction, TxDeposit};
+    use base_common_consensus::{
+        BaseTransactionSigned, BaseTypedTransaction, TxBase, TxBaseAccountConfig,
+        TxBaseAccountOwner, TxBaseConfigAuth, TxDeposit,
+    };
     use reth_transaction_pool::{
         TransactionOrigin, ValidPoolTransaction, identifier::TransactionId,
     };
@@ -259,6 +282,51 @@ mod tests {
             ValidityAuthorization::signing_hash(8453, B256::repeat_byte(0x44), &[omitted]),
             ValidityAuthorization::signing_hash(8453, B256::repeat_byte(0x44), &[explicit]),
         );
+    }
+
+    /// A Base transaction from a configured sender (here a configurable
+    /// account's owner signatures) cannot carry predicates signed by a
+    /// secp256k1 key whose address is the sender, such as a recovered
+    /// account's retired key; the same key's own named transaction can.
+    #[test]
+    fn a_configured_sender_cannot_authorize_predicates_with_a_secp256k1_key() {
+        let signer = PrivateKeySigner::random();
+        let base_tx = |auth: Vec<u8>| {
+            let tx = TxBase {
+                chain_id: 8453,
+                sender: Some(signer.address()),
+                max_fee_per_gas: 100,
+                gas_limit: 100_000,
+                ..Default::default()
+            };
+            let auth = match auth.is_empty() {
+                true => {
+                    let sig = signer.sign_hash_sync(&tx.sender_signature_hash()).unwrap();
+                    let mut raw = sig.as_bytes().to_vec();
+                    raw[64] = 27 + u8::from(sig.v());
+                    [TxBaseConstants::K1_AUTHENTICATOR.as_slice(), &raw].concat()
+                }
+                false => auth,
+            };
+            let signed =
+                BaseTransactionSigned::Base(TxBaseSigned::new(tx, Bytes::from(auth), Bytes::new()));
+            BasePooledTransaction::recover_raw_transaction(&signed.encoded_2718()).unwrap()
+        };
+        let config = TxBaseAccountConfig {
+            salt: B256::ZERO,
+            version: 1,
+            threshold: 1,
+            owners: vec![TxBaseAccountOwner { owner: Address::repeat_byte(0x11), weight: 1 }],
+        };
+        let configured = base_tx(TxBaseConfigAuth::encode(&config, &[&[0x1b; 65]]));
+        let signature = sign(&signer, &configured, &predicates());
+        assert_eq!(
+            verify(&configured, &predicates(), Some(&signature)),
+            Err(ValidityAuthorizationError::NonSecp256k1Sender)
+        );
+        let own_key = base_tx(Vec::new());
+        let signature = sign(&signer, &own_key, &predicates());
+        assert_eq!(verify(&own_key, &predicates(), Some(&signature)), Ok(()));
     }
 
     #[test]

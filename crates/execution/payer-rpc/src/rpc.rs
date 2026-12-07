@@ -91,8 +91,10 @@ where
     }
 
     /// Rejects a transaction the payer would reject as `INVALID_TRANSACTION`, without forwarding
-    /// it: one that does not decode, does not leave a payer to co-sign, lacks a valid sender
-    /// signature, or reuses a nonce.
+    /// it: one that does not decode, does not leave a payer to co-sign, reuses a nonce, or lacks
+    /// a valid sender signature. The sender's signatures or recovery proof are verified last,
+    /// after the stored configuration hash and the nonce, so a stale transaction buys no
+    /// verification.
     ///
     /// Execution is left to the payer, which simulates before co-signing and answers a failed
     /// payment with a more specific rejection than the node could, such as
@@ -124,19 +126,21 @@ where
                 PayerRejection::invalid_transaction(error)
             })?;
         }
-        let Some((sender, nonce_key)) = transaction.nonce_channel() else {
-            return Ok(());
-        };
-        match self.state.nonce(sender, nonce_key).await {
-            Ok(next) => transaction.check_nonce(next).map_err(|error| {
-                debug!(error = %error, "rejected payer_sendTransaction nonce before forward");
-                PayerRejection::invalid_transaction(error)
-            }),
-            Err(error) => {
-                warn!(error = %error, "payer_sendTransaction nonce could not be read");
-                Ok(())
+        if let Some((sender, nonce_key)) = transaction.nonce_channel() {
+            match self.state.nonce(sender, nonce_key).await {
+                Ok(next) => transaction.check_nonce(next).map_err(|error| {
+                    debug!(error = %error, "rejected payer_sendTransaction nonce before forward");
+                    PayerRejection::invalid_transaction(error)
+                })?,
+                Err(error) => {
+                    warn!(error = %error, "payer_sendTransaction nonce could not be read");
+                }
             }
         }
+        transaction.authorize_sender().map_err(|error| {
+            debug!(error = %error, "rejected payer_sendTransaction sender before forward");
+            PayerRejection::invalid_transaction(error)
+        })
     }
 
     /// `account`'s configuration hash in the latest state, zero when none is
@@ -208,7 +212,7 @@ mod tests {
     use base_common_chains::ChainConfig;
     use base_common_consensus::{
         BasePrimitives, BaseTxEnvelope, Call, TxBase, TxBaseAccountConfig, TxBaseAccountOwner,
-        TxBaseConfigAuth, TxBaseSigned,
+        TxBaseConfigAuth, TxBaseConstants, TxBaseSigned,
     };
     use base_execution_chainspec::{BaseChainSpec, BaseChainSpecBuilder};
     use base_test_utils::build_test_genesis_everest;
@@ -464,6 +468,35 @@ mod tests {
         assert_eq!(data["code"], "INVALID_TRANSACTION");
         assert_eq!(data["reason"], PayerTransactionError::NonceUsed.to_string());
         mock.assert_calls(0);
+    }
+
+    /// The nonce is checked before the sender's signature is verified: a
+    /// replayed transaction whose named sender did not sign it is rejected
+    /// for its nonce.
+    #[tokio::test]
+    async fn checks_the_nonce_before_verifying_the_sender() {
+        let sequencer = MockServer::start();
+        let mut state = MockPayerChainState::new();
+        state.expect_nonce().returning(|_, _| Ok(U256::from(1)));
+        let api = PayerApiImpl::new(everest_provider(), client(&sequencer), state);
+        let sender = Address::repeat_byte(0x5d);
+        let tx = TxBase {
+            chain_id: ChainConfig::mainnet().chain_id,
+            sender: Some(sender),
+            max_fee_per_gas: 1,
+            gas_limit: 100_000,
+            payer: Some(Address::repeat_byte(0xaa)),
+            ..Default::default()
+        };
+        let other_key = PrivateKeySigner::random();
+        let signature = other_key.sign_hash_sync(&tx.sender_signature_hash()).unwrap().as_bytes();
+        let auth = [TxBaseConstants::K1_AUTHENTICATOR.as_slice(), &signature].concat();
+        let signed = TxBaseSigned::new(tx, Bytes::from(auth), Bytes::new());
+        let request = json!({ "transaction": hex::encode_prefixed(BaseTxEnvelope::Base(signed).encoded_2718()) });
+
+        let error = api.send_transaction(request).await.expect_err("replayed");
+
+        assert_eq!(rejection_data(&error)["reason"], PayerTransactionError::NonceUsed.to_string());
     }
 
     #[tokio::test]

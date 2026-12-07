@@ -342,7 +342,7 @@ mod tests {
         assert_eq!(
             request(&router, "POST", "/api/recovery/prove", &address_owner.to_string()).await.0,
             StatusCode::BAD_REQUEST,
-            "new_owner is a configuration hash, not an address"
+            "new_owner is a 32-byte commitment, not an address"
         );
 
         let own = prove("0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266");
