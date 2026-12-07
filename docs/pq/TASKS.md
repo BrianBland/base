@@ -24,10 +24,10 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 |---|---|---|---|---|
 | S1 | Design spec `docs/pq/SPEC.md` (wire formats, addresses, gas, activation) | orchestrator | complete | Sections 1-7 and 9. Section 8 (aggregation, recovery) waits on X1a and X2a. Gas constants are provisional until M1 |
 | S2 | Register `PqTransactionAuth`, `PqVerifyPrecompiles`, `PqBlockSigning` under `Zenith` | orchestrator | complete | `base-common-genesis` tests pass (120) |
-| C1 | `base-common-pq` crate: leanSPHINCS + Falcon-512 keygen/sign/verify, address derivation, benches vs k1 | builder (Opus 5.5) | running | |
-| C2 | Base transaction PQ authenticators (sender and payer), intrinsic gas, txpool, builder, RPC | builder | planned | packet written; starts when C1 lands |
-| C3 | PQ verify precompiles (leanSPHINCS, Falcon-512) with measured gas, plus the Solidity 2-of-2 account | builder | planned | packet written; starts when C1 lands |
-| C4 | PQ unsafe block signer: gossip envelope, sequencer signing, validation, devnet wiring | builder | planned | packet written; starts when C1 lands |
+| C1 | `base-common-pq` crate: leanSPHINCS + Falcon-512 keygen/sign/verify, address derivation, benches vs k1 | builder (Opus 5.5) | complete | Orchestrator re-ran: 10 tests pass, `no_std` check and clippy clean. leanSPHINCS matches the upstream known-answer vector. First bench numbers below are noisy |
+| C2 | Base transaction PQ authenticators (sender and payer), intrinsic gas, txpool, builder, RPC | builder (Opus 5.5) | running | |
+| C3 | PQ verify precompiles (leanSPHINCS, Falcon-512) with measured gas, plus the Solidity 2-of-2 account | builder (GPT Sol 6.2) | running | |
+| C4 | PQ unsafe block signer: gossip envelope, sequencer signing, validation, devnet wiring | builder (Opus 5.5) | running | |
 | C5 | System address audit and PQ-safe devnet config | builder | planned | needs R4 |
 | C6 | Configurable accounts (Tempo model): config-hash precompile `0x8130…aa03`, multi-owner auth, `updateConfig` | builder | planned | needs C2. Spec section 4 |
 | C7 | Client tooling: PQ wallet CLI and load-test PQ signers | builder | planned | needs C2 |
@@ -60,6 +60,20 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 | 2026-12-07 | Seed-ownership recovery proofs use leanVM | owner |
 | 2026-12-07 | PQ features activate with the existing genesis-only `Zenith` gate (`just devnet up zenith`) instead of a new upgrade | orchestrator |
 | 2026-12-07 | Falcon uses `fn-dsa` 0.4 (Pornin); leanSPHINCS uses `lean_sphincs` from leanVM pinned at `b813e679` | orchestrator |
+
+## Early measurements (noisy)
+
+Criterion medians from the C1 builder on an Apple M4 Max. Other builds were running (1-minute load average
+between 16 and 28 on 14 cores) and the load was not recorded per benchmark, so treat these as rough and
+expect M1 to replace them with quiet-machine numbers.
+
+| Operation | secp256k1 | Falcon-512 | leanSPHINCS |
+|---|---|---|---|
+| Verify (k1: recover) | 17.1 µs | 13.3 µs | 119.4 µs |
+| Sign | 14.3 µs | 127.9 µs | 104.4 ms |
+| Key generation | n/a | 4.3 ms | 47.5 ms |
+| Signature bytes | 65 | 666 | 7,740 |
+| Public key bytes | recovered | 897 | 32 |
 
 ## Blockers
 

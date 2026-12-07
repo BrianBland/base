@@ -1,0 +1,31 @@
+[package]
+name = "base-common-pq"
+description = "Post-quantum signature schemes (FN-DSA-512 and leanSPHINCS) accepted by Base"
+
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+exclude.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fn-dsa.workspace = true
+lean_sphincs.workspace = true
+alloy-primitives.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+alloy-consensus = { workspace = true, features = ["secp256k1"] }
+
+[[bench]]
+name = "pq_signatures"
+harness = false
+
+[features]
+default = [ "std" ]
+std = [ "alloy-primitives/std", "lean_sphincs/std" ]
