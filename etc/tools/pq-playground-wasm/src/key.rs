@@ -1,5 +1,5 @@
 use alloy_primitives::{Address, B256, Bytes};
-use base_common_consensus::TxBaseSigned;
+use base_common_consensus::{TxBaseConstants, TxBaseSigned};
 use base_common_pq::{PqScheme, PqSigner};
 use coins_bip39::{English, Mnemonic};
 use k256::ecdsa::SigningKey;
@@ -31,6 +31,36 @@ pub enum PlaygroundKey {
 impl PlaygroundKey {
     /// Length of a secp256k1 `r || s || v` signature.
     pub const SECP256K1_SIGNATURE_LEN: usize = 65;
+
+    /// Builds the verify-precompile address and input for this PQ key.
+    pub fn precompile_input(&self, hash: B256) -> Result<(Address, Bytes), PlaygroundError> {
+        let pq = self.pq()?;
+        Ok((
+            pq.scheme().authenticator(),
+            [hash.as_slice(), pq.public_key(), &pq.sign(&hash)].concat().into(),
+        ))
+    }
+
+    pub(super) fn tx_auth(&self, hash: Option<B256>, named: bool, corrupt: bool) -> Bytes {
+        let mut signature =
+            hash.map_or_else(|| vec![0; self.signature_len()].into(), |hash| self.sign(&hash));
+        if corrupt {
+            let mut bytes = signature.to_vec();
+            bytes[0] ^= 1;
+            signature = bytes.into();
+        }
+        match self {
+            Self::Secp256k1(_) if named => {
+                [TxBaseConstants::K1_AUTHENTICATOR.as_slice(), &signature].concat().into()
+            }
+            Self::Secp256k1(_) => signature,
+            Self::Pq(signer) => {
+                [signer.scheme().authenticator().as_slice(), signer.public_key(), &signature]
+                    .concat()
+                    .into()
+            }
+        }
+    }
 
     /// The key for `scheme` derived from `seed`. A secp256k1 key uses `seed` as its secret scalar.
     ///

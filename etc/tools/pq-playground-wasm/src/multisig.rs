@@ -20,6 +20,8 @@ const INIT_CODE: &str =
 pub enum MultisigSigners {
     /// Both owners: the call succeeds.
     Both,
+    /// Both sign, then one bit of the PQ signature is flipped.
+    CorruptedPq,
     /// Only the secp256k1 owner: the PQ signature is zeroed and the call reverts.
     K1,
     /// Only the PQ owner: the secp256k1 signature is zeroed and the call reverts.
@@ -103,6 +105,13 @@ impl PqMultisig {
             vec![0; pq.signature_len()].into()
         } else {
             pq.sign(&digest)
+        };
+        let pq_signature = if signers == MultisigSigners::CorruptedPq {
+            let mut bytes = pq_signature.to_vec();
+            bytes[0] ^= 1;
+            bytes.into()
+        } else {
+            pq_signature
         };
         let calldata = executeCall {
             to: call.to,

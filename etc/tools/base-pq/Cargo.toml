@@ -1,0 +1,33 @@
+[package]
+name = "base-pq"
+description = "Post-quantum Base devnet command-line client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+exclude.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# alloy
+alloy-rpc-client.workspace = true
+alloy-primitives = { workspace = true, features = ["serde"] }
+
+# base
+base-pq-playground-wasm = { path = "../pq-playground-wasm" }
+
+# misc
+url.workspace = true
+eyre.workspace = true
+getrandom.workspace = true
+serde_json.workspace = true
+clap = { workspace = true, features = ["derive", "env"] }
+serde = { workspace = true, features = ["derive"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[dev-dependencies]
+axum = { workspace = true, features = ["http1", "json", "tokio"] }

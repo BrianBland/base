@@ -15,6 +15,12 @@ pub enum PlaygroundError {
     /// The mnemonic or the derivation failed.
     #[error("invalid mnemonic: {0}")]
     Mnemonic(String),
+    /// The owner set, configuration encoding or version is invalid.
+    #[error("invalid configurable account configuration")]
+    InvalidConfig,
+    /// Signers must be distinct owners and produce a proof of 1 to 8 signatures.
+    #[error("invalid configurable account signer set")]
+    InvalidConfigSigners,
     /// The request is not valid JSON for any operation.
     #[error("invalid request: {0}")]
     Request(#[from] serde_json::Error),

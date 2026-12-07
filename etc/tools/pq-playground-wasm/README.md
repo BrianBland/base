@@ -19,8 +19,8 @@ node: see [`docs/pq/SPEC.md`](../../../docs/pq/SPEC.md).
 | [`Playground`] | Holds generated keys and answers [`PlaygroundRequest`]s; the Wasm exports call it. |
 
 `BaseTxRequest::sign` sets `gas_limit = max(sender_intrinsic + execution_gas, sender_floor)`, where the
-intrinsic gas is `IntrinsicGas::compute` of the signed transaction. A plain transfer to an account without
-code needs `execution_gas = 0`.
+intrinsic gas is `IntrinsicGas::compute` of the signed transaction. A plain transfer to an existing account without
+code needs `execution_gas = 0`. Funding a previously empty recipient requires [`BaseTxRequest::NEW_ACCOUNT_GAS`].
 
 ## Wasm interface
 
@@ -45,10 +45,13 @@ key request; keys live only in the module's memory and are lost when the page re
 | `key_from_mnemonic` | `mnemonic`, `index` | same, scheme `secp256k1` |
 | `sign` | `key`, `hash` | `signature`, `signature_len` |
 | `verify` | `key`, `hash`, `signature` | `valid` |
-| `base_tx` | `key`, `tx`: `chain_id`, `nonce`, `max_fee_per_gas`, `max_priority_fee_per_gas`, `calls` (`[{to, value, data}]`), optional `execution_gas` | `raw`, `hash`, `sender`, `raw_len`, `sender_auth_len`, `gas_limit`, `intrinsic_gas`, `sender_auth_gas`, `payload_gas`, `sender_floor` |
+| `base_tx` | `key`, `tx`: `chain_id`, `nonce`, `max_fee_per_gas`, `max_priority_fee_per_gas`, `calls` (`[{to, value, data}]`), optional `execution_gas` | `raw`, `hash`, `sender`, `raw_len`, `sender_auth_len`, `payer_auth_len`, `payer_auth_gas`, `gas_limit`, `intrinsic_gas`, `sender_auth_gas`, `payload_gas`, `sender_floor` |
 | `eip1559_tx` | `key` (secp256k1), `tx`: `chain_id`, `nonce`, `max_fee_per_gas`, `max_priority_fee_per_gas`, `gas_limit`, `to` (or `null`), `value`, `data` | `raw`, `hash`, `raw_len`, `created` (contract address or `null`) |
 | `precompile_input` | `key` (PQ), `hash` | `precompile`, `input`, `input_len` (`hash \|\| public_key \|\| signature`, spec section 5) |
 | `multisig_init_code` | `k1_owner`, `pq_key` | `init_code` (bytecode and constructor arguments) |
+| `config_derive` | `salt`, `threshold`, weighted `owners` (`[[address, weight], ...]`) | `address`, `config` (RLP), `hash`, `new_account_gas` |
+| `config_tx` | `account`, `config`, signer `keys`, `tx` (as for `base_tx`) | same as `base_tx` |
+| `config_update` | `account`, current `config`, next `threshold` and `owners` | `call`, next `config` and `hash` |
 | `multisig_execute` | `chain_id`, `account`, `nonce`, `call` (`{to, value, data}`), `k1_key`, `pq_key`, `signers` (`both`, `k1`, `pq`) | `digest`, `k1_signature`, `pq_signature`, `calldata` |
 
 `multisig_execute` with `signers` other than `both` replaces the missing signature with zero bytes of the
@@ -57,8 +60,13 @@ right length, so the contract rejects the call; the playground uses it to show t
 Errors (unknown key, a secp256k1 key where a PQ key is required or the reverse, an invalid mnemonic, a seed
 that is not a valid secp256k1 scalar, malformed JSON) are returned as `{"error": ...}`; no request panics.
 
-Adding the native configurable account (spec section 4) is one `PlaygroundRequest` variant and its match arm
-in `Playground::handle`, plus one form in the page.
+[`ConfigurableAccount`] derives the version-zero address from weighted owners and a salt. It retains
+that address across rotations, builds `getConfigHash` and `updateConfig` calls, and signs the
+node's owner digest using the caller-selected signers in ascending address order. A configurable
+account can be the named sender or named payer via [`BaseTxRequest::sign_with`]; a single-key
+named payer is also supported. The sender gas limit excludes payer-authentication gas, which is
+billed separately. The playground's 2-of-2 tab derives, funds, initializes and rotates an account,
+and submits the deliberately insufficient single-owner proof to demonstrate rejection.
 
 ## Build
 

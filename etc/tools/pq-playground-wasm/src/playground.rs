@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
-    BaseTxRequest, Eip1559Request, MultisigSigners, PlaygroundCall, PlaygroundError, PlaygroundKey,
-    PlaygroundScheme, PqMultisig,
+    BaseTxRequest, BaseTxSigner, ConfigurableAccount, Eip1559Request, MultisigSigners,
+    PlaygroundCall, PlaygroundError, PlaygroundKey, PlaygroundScheme, PqMultisig,
 };
 
 /// One playground operation; see the crate README for each operation's result.
@@ -86,8 +86,37 @@ pub enum PlaygroundRequest {
         /// Which owners sign.
         signers: MultisigSigners,
     },
-    // Native configurable account (spec section 4): add its request here and one arm in
-    // `Playground::handle` once the account type lands.
+    /// Derive a native configurable account from weighted owners.
+    ConfigDerive {
+        /// Genesis salt.
+        salt: B256,
+        /// Required weight.
+        threshold: u8,
+        /// Address and weight of each owner.
+        owners: Vec<(Address, u8)>,
+    },
+    /// Sign with the selected owners of a native configurable sender.
+    ConfigTx {
+        /// Stable account address.
+        account: Address,
+        /// Current configuration RLP.
+        config: Bytes,
+        /// Key handles of the signers.
+        keys: Vec<usize>,
+        /// Transaction details.
+        tx: BaseTxRequest,
+    },
+    /// Build the owner rotation call and the next configuration.
+    ConfigUpdate {
+        /// Stable account address.
+        account: Address,
+        /// Current configuration RLP.
+        config: Bytes,
+        /// Required weight for the next configuration.
+        threshold: u8,
+        /// Address and weight of each new owner.
+        owners: Vec<(Address, u8)>,
+    },
 }
 
 /// A generated key as the page sees it.
@@ -145,11 +174,9 @@ impl Playground {
             PlaygroundRequest::BaseTx { key, tx } => to_value(tx.sign(self.key(key)?)),
             PlaygroundRequest::Eip1559Tx { key, tx } => to_value(tx.sign(self.key(key)?)?),
             PlaygroundRequest::PrecompileInput { key, hash } => {
-                let signer = self.key(key)?.pq()?;
-                let input: Bytes =
-                    [hash.as_slice(), signer.public_key(), &signer.sign(&hash)].concat().into();
+                let (precompile, input) = self.key(key)?.precompile_input(hash)?;
                 json!({
-                    "precompile": signer.scheme().authenticator(),
+                    "precompile": precompile,
                     "input_len": input.len(),
                     "input": input,
                 })
@@ -172,6 +199,24 @@ impl Playground {
                 self.key(pq_key)?,
                 signers,
             )?),
+            PlaygroundRequest::ConfigDerive { salt, threshold, owners } => {
+                let account = ConfigurableAccount::derive(salt, threshold, owners)?;
+                json!({ "address": account.address(), "hash": account.config().hash(),
+                    "config": Bytes::from(account.config().encoded()),
+                    "new_account_gas": BaseTxRequest::NEW_ACCOUNT_GAS })
+            }
+            PlaygroundRequest::ConfigTx { account, config, keys, tx } => {
+                let account = ConfigurableAccount::from_encoded(account, &config)?;
+                let keys =
+                    keys.into_iter().map(|key| self.key(key)).collect::<Result<Vec<_>, _>>()?;
+                to_value(tx.sign_with(BaseTxSigner::Configurable(&account, &keys), None)?)
+            }
+            PlaygroundRequest::ConfigUpdate { account, config, threshold, owners } => {
+                let account = ConfigurableAccount::from_encoded(account, &config)?;
+                let (call, next) = account.update_config(threshold, owners)?;
+                json!({ "call": {"to": call.to, "value": call.value, "data": call.data},
+                    "hash": next.config().hash(), "config": Bytes::from(next.config().encoded()) })
+            }
         };
         Ok(value)
     }

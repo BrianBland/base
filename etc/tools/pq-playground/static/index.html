@@ -116,11 +116,20 @@
       <p>Account: <code id="ms-account">not deployed</code></p>
       <pre id="ms-out"></pre>
 
-      <fieldset class="placeholder">
+      <fieldset>
         <legend>Native configurable account (spec section 4)</legend>
-        <p>Not available yet. A Base transaction whose sender is a configurable account
-          (<code>0x…aa03</code> authenticator, owners signing <code>owner_digest</code>) will go here, next to the
-          Solidity account above, once the account type lands.</p>
+        <p>Uses the selected owners and transfer details above. Rotation keeps the same account address.</p>
+        <p>
+          <button id="native-create">1. Derive account</button>
+          <button id="native-fund">2. Fund account</button>
+          <button id="native-send">3. Send with both; reject one</button>
+        </p>
+        <p>
+          <label>Replacement PQ owner <select id="native-owner" data-keys="pq"></select></label>
+          <button id="native-rotate">4. Rotate PQ owner</button>
+        </p>
+        <p>Account: <code id="native-account">not derived</code></p>
+        <pre id="native-out"></pre>
       </fieldset>
     </section>
 

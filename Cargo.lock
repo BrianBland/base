@@ -5148,6 +5148,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "base-pq"
+version = "0.0.0"
+dependencies = [
+ "alloy-primitives",
+ "alloy-rpc-client",
+ "axum 0.8.9",
+ "base-pq-playground-wasm",
+ "clap",
+ "eyre",
+ "getrandom 0.4.3",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "base-pq-playground"
 version = "0.0.0"
 dependencies = [
@@ -5180,6 +5197,7 @@ dependencies = [
  "base-common-evm",
  "base-common-genesis",
  "base-common-pq",
+ "base-common-precompiles",
  "base-execution-base-tx",
  "coins-bip32",
  "coins-bip39",

@@ -319,6 +319,90 @@ onClick('ms-execute', 'ms-out', async () => {
   append('ms-out', `Both signatures: ${receiptStatus(receipt)}, gas used ${BigInt(receipt.gasUsed)}, transaction ${built.hash}.`);
 });
 
+let nativeAccount;
+let nativeBusy = false;
+
+function onNativeClick(id, handler) {
+  onClick(id, 'native-out', async () => {
+    if (nativeBusy) throw new Error('wait for the current native account action');
+    nativeBusy = true;
+    try {
+      await handler();
+    } finally {
+      nativeBusy = false;
+    }
+  });
+}
+
+function currentNativeAccount() {
+  if (!nativeAccount) throw new Error('derive the native account first');
+  return nativeAccount;
+}
+
+async function buildNativeTx(account, handles, call, executionGas = 0) {
+  const tx = { chain_id: chainId, nonce: await nonceOf(account.address), ...(await fees()), calls: [call], execution_gas: executionGas };
+  await nextFrame();
+  return wasm.call('config_tx', { account: account.address, config: account.config, keys: handles, tx });
+}
+
+async function submitNativeTx(built) {
+  const hash = await rpc('eth_sendRawTransaction', built.raw);
+  const receipt = await waitForReceipt(hash);
+  if (receipt.status !== '0x1') throw new Error(`transaction ${hash} reverted`);
+  append('native-out', `Included ${hash}, ${BigInt(receipt.gasUsed)} gas, ${built.sender_auth_len} auth bytes.`);
+}
+
+onNativeClick('native-create', async () => {
+  const k1 = selectedKey('ms-k1');
+  const pq = selectedKey('ms-pq');
+  const account = wasm.call('config_derive', { salt: randomHex(32), threshold: 2, owners: [[k1.address, 1], [pq.address, 1]] });
+  nativeAccount = { ...account, k1, pq };
+  show('native-account', account.address);
+  show('native-out', `Derived configuration hash ${account.hash}.`);
+});
+
+onNativeClick('native-fund', async () => {
+  const account = currentNativeAccount();
+  const { tx_hash } = await api('/api/faucet', { address: account.address });
+  const receipt = await waitForReceipt(tx_hash);
+  if (receipt.status !== '0x1') throw new Error(`funding transaction ${tx_hash} reverted`);
+  append('native-out', `Funded (${tx_hash}).`);
+});
+
+onNativeClick('native-send', async () => {
+  const account = currentNativeAccount();
+  const call = { to: requireAddress($('ms-to').value), value: toHex(parseEther($('ms-amount').value)) };
+  let gas = 0;
+  if (BigInt(call.value) > 0n) {
+    const [balance, nonce, code] = await Promise.all([
+      rpc('eth_getBalance', call.to, 'latest'), nonceOf(call.to), rpc('eth_getCode', call.to, 'latest'),
+    ]);
+    if (BigInt(balance) === 0n && nonce === 0 && code === '0x') gas = account.new_account_gas;
+  }
+  await submitNativeTx(await buildNativeTx(account, [account.k1.key, account.pq.key], call, gas));
+  const partial = await buildNativeTx(account, [account.k1.key], call);
+  try {
+    await rpc('eth_sendRawTransaction', partial.raw);
+  } catch (error) {
+    if (!error.message.includes('signer weights do not reach the threshold')) throw error;
+    append('native-out', `One signature rejected: ${error.message}`);
+    return;
+  }
+  throw new Error('one signature was unexpectedly accepted');
+});
+
+onNativeClick('native-rotate', async () => {
+  const account = currentNativeAccount();
+  const pq = selectedKey('native-owner');
+  if (pq.address === account.pq.address) throw new Error('select a different PQ owner');
+  const update = wasm.call('config_update', {
+    account: account.address, config: account.config, threshold: 2, owners: [[account.k1.address, 1], [pq.address, 1]],
+  });
+  await submitNativeTx(await buildNativeTx(account, [account.k1.key, account.pq.key], update.call, 50_000));
+  nativeAccount = { ...account, pq, config: update.config, hash: update.hash };
+  append('native-out', `Rotated to PQ owner ${pq.address}, configuration hash ${update.hash}.`);
+});
+
 // ---------- recovery ----------
 
 let recoveryKey;

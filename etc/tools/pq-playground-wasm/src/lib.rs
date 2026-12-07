@@ -10,7 +10,10 @@ mod call;
 pub use call::PlaygroundCall;
 
 mod base_tx;
-pub use base_tx::{BaseTxRequest, SignedBaseTx};
+pub use base_tx::{BaseTxRequest, BaseTxSigner, SignedBaseTx};
+
+mod configurable;
+pub use configurable::ConfigurableAccount;
 
 mod eip1559;
 pub use eip1559::{Eip1559Request, SignedEip1559Tx};
