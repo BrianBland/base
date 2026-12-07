@@ -28,7 +28,8 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 | C2 | Base transaction PQ authenticators (sender and payer), intrinsic gas, txpool, builder, RPC | builder (Opus 5.5) | running | |
 | C3 | PQ verify precompiles (leanSPHINCS, Falcon-512) with measured gas, plus the Solidity 2-of-2 account | builder (GPT Sol 6.2) | running | |
 | C4 | PQ unsafe block signer: gossip envelope, sequencer signing, validation, devnet wiring | builder (Opus 5.5) | running | |
-| C5 | System address quantum-exposure audit, then devnet changes | builder (Opus 5.5) | running | Audit report first (no code). Devnet changes follow C2 |
+| C5a | System address quantum-exposure audit | builder (Opus 5.5) | complete | [Report](reports/system-addresses.md). Read-only; nothing built or run. Orchestrator confirmed the cited lines for the owner argument, vault recipients, LOCAL withdrawal network and activation admin. Role mapping inside the forked `op-deployer` and predeploy access control are inferred, since that code is not in this repo |
+| C5b | Devnet changes from the audit: PQ L2 owner (ProxyAdmin owner and four fee-vault recipients), activation admin off the sequencer key, PQ prefunds | builder | planned | needs C2 (PQ accounts must be able to transact) and C4. Also fix the two `etc/systems` call sites that hard-code Anvil #5 as admin |
 | C6 | Configurable accounts (Tempo model): config-hash precompile `0x8130…aa03`, multi-owner auth, `updateConfig` | builder | planned | needs C2. Spec section 4 |
 | C7 | Client tooling: PQ wallet CLI and load-test PQ signers | builder | planned | needs C2 |
 
@@ -112,6 +113,30 @@ nobody can check until the proof lands.
   without recursion, and leanVM's recursion only accepts its own aggregation guest. Estimated, not run.
 - Design gaps the spike found: on `m/44'/60'/0'/0/0` the address key is a non-hardened child, so the proof
   must also output the chain code; the guest lacks the `IL < n` and `k != 0` checks.
+
+### System addresses (C5a)
+
+- **Broken by a quantum attacker: 6 roles, all traced to two keys.** The sequencer key (Anvil #5) is both the
+  unsafe block signer and the activation-registry admin, and every block it signs publishes its public key.
+  One owner key (Anvil #0, inferred) is the L2 ProxyAdmin owner, which can upgrade every predeploy, and the
+  recipient of all four fee vaults.
+- **Already resistant:** the L1 attributes depositor and upgrade-deployer constants (keyless, about 2^80
+  work under Grover), and deposits, system transactions and coinbase payment, which the node enforces
+  without a signature.
+- **One argument fixes five slots:** `etc/docker/everest-contracts/deploy.go:85` passes the owner that
+  becomes the ProxyAdmin owner and every vault recipient. The devnet vaults pay out on L2, so no L1 change
+  is needed.
+- **Gap found:** the validity-predicate sidecar signature accepts secp256k1 only, so PQ senders cannot use it.
+
+Decisions taken by the orchestrator (say so to change any):
+
+| Question | Decision | Why |
+|---|---|---|
+| Key type for the L2 owner and activation admin | Single-key leanSPHINCS address now; move to a 2-of-2 configurable account when C6 lands | These roles sign rarely, so 104 ms signing and 7.7 KB signatures cost nothing, and leanSPHINCS rests on hash security alone |
+| PQ unsafe block signer address written into the L1 `SystemConfig` genesis value | Proceed | It is a 20-byte value in devnet genesis, not an L1 contract change |
+| PQ-owned roles cannot act before Zenith (block 100 in `zenith` mode) | Accept for the devnet | Nothing needs the admin in that window |
+| Prefunds | Fund PQ accounts in addition to the Anvil accounts | Existing tests and tools keep working |
+| Validity-predicate sidecar for PQ senders | Leave secp256k1-only and document it | Outside the features asked for |
 
 ## Open decisions
 
