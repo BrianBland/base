@@ -2,10 +2,11 @@
 
 use alloy_primitives::{Address, U256};
 use base_common_consensus::{BaseTxEnvelope, TxBaseConstants, TxBaseSigned, decode_2718_canonical};
+use base_execution_base_tx::{ResolvedSender, TransactionAuthorizer, TxAuthError};
 use thiserror::Error;
 
 /// A Base transaction that names a payer, leaves `payer_auth` for it to fill, and carries
-/// a sender signature that recovers.
+/// a sender authorization that verifies.
 #[derive(Debug, Clone)]
 pub struct PayerTransaction {
     signed: TxBaseSigned,
@@ -15,9 +16,12 @@ pub struct PayerTransaction {
 impl PayerTransaction {
     /// Decodes `raw` and checks it against `chain_id`.
     ///
-    /// A bare `sender_auth` must recover the sender. A declared sender must sign with
-    /// [`TxBaseConstants::K1_AUTHENTICATOR`] using its own key.
-    pub fn decode(raw: &[u8], chain_id: u64) -> Result<Self, PayerTransactionError> {
+    /// The sender is authorized as block execution would, without the payer:
+    /// a bare `sender_auth` must recover the sender, and a declared sender must
+    /// sign with its own key, which may be post-quantum or a configurable
+    /// account when `pq_auth` (`PqTransactionAuth` is active). A configurable
+    /// sender's stored configuration is left to pool admission.
+    pub fn decode(raw: &[u8], chain_id: u64, pq_auth: bool) -> Result<Self, PayerTransactionError> {
         let envelope = decode_2718_canonical::<BaseTxEnvelope>(raw)
             .map_err(|_| PayerTransactionError::Undecodable)?;
         let BaseTxEnvelope::Base(signed) = envelope else {
@@ -32,22 +36,9 @@ impl PayerTransaction {
         if !signed.payer_auth().is_empty() {
             return Err(PayerTransactionError::PayerAuthPresent);
         }
-        let Some(sender) = signed.explicit_sender() else {
-            let sender =
-                signed.recover_sender().map_err(|_| PayerTransactionError::SenderSignature)?;
-            return Ok(Self { signed, sender });
-        };
-        let Some(signature) =
-            signed.sender_auth().strip_prefix(TxBaseConstants::K1_AUTHENTICATOR.as_slice())
-        else {
-            return Err(PayerTransactionError::UnsupportedSenderAuthenticator);
-        };
-        let signer = TxBaseSigned::recover_raw_k1(signed.tx().sender_signature_hash(), signature)
-            .map_err(|_| PayerTransactionError::SenderSignature)?;
-        if signer != sender {
-            return Err(PayerTransactionError::SenderMismatch);
-        }
-        Ok(Self { signed, sender })
+        let sender = ResolvedSender::resolve(&signed)?;
+        TransactionAuthorizer::authorize_sender(&signed, sender, pq_auth)?;
+        Ok(Self { signed, sender: sender.account() })
     }
 
     /// The sender and `nonce_key` whose nonce this transaction uses, or `None` for a nonce-free
@@ -86,15 +77,10 @@ pub enum PayerTransactionError {
     /// The transaction already carries `payer_auth`.
     #[error("payer_auth must be empty for the payer to fill")]
     PayerAuthPresent,
-    /// `sender_auth` does not recover a signer.
-    #[error("sender signature does not recover")]
-    SenderSignature,
-    /// A declared sender's K1 signature recovers to another address.
-    #[error("sender signature is not from the declared sender")]
-    SenderMismatch,
-    /// A declared sender signs with an authenticator other than K1.
-    #[error("a declared sender must sign with the K1 authenticator")]
-    UnsupportedSenderAuthenticator,
+    /// The sender's authorization is malformed, does not recover, does not
+    /// verify, or is not from the declared sender.
+    #[error("sender authorization failed: {0}")]
+    SenderAuth(#[from] TxAuthError),
     /// The transaction's nonce was already used.
     #[error("transaction nonce was already used")]
     NonceUsed,
@@ -108,6 +94,7 @@ mod tests {
     use alloy_signer::SignerSync;
     use alloy_signer_local::PrivateKeySigner;
     use base_common_consensus::{Call, TxBase};
+    use base_common_pq::{PqScheme, PqSigner};
 
     use super::*;
 
@@ -151,7 +138,7 @@ mod tests {
         let tx = transaction(None, payer());
         let raw = encode(tx.clone(), signature(&signer, &tx).to_vec(), Bytes::new());
 
-        let transaction = PayerTransaction::decode(&raw, CHAIN_ID).unwrap();
+        let transaction = PayerTransaction::decode(&raw, CHAIN_ID, false).unwrap();
 
         assert_eq!(transaction.nonce_channel(), Some((signer.address(), U256::ZERO)));
     }
@@ -162,7 +149,7 @@ mod tests {
         let tx = transaction(None, Some(TxBaseConstants::OPEN_PAYER));
         let raw = encode(tx.clone(), signature(&signer, &tx).to_vec(), Bytes::new());
 
-        assert!(PayerTransaction::decode(&raw, CHAIN_ID).is_ok());
+        assert!(PayerTransaction::decode(&raw, CHAIN_ID, false).is_ok());
     }
 
     #[test]
@@ -179,15 +166,15 @@ mod tests {
         let other_chain = signed(other_chain, Bytes::new());
 
         assert_eq!(
-            PayerTransaction::decode(&self_paid, CHAIN_ID).unwrap_err(),
+            PayerTransaction::decode(&self_paid, CHAIN_ID, false).unwrap_err(),
             PayerTransactionError::MissingPayer
         );
         assert_eq!(
-            PayerTransaction::decode(&co_signed, CHAIN_ID).unwrap_err(),
+            PayerTransaction::decode(&co_signed, CHAIN_ID, false).unwrap_err(),
             PayerTransactionError::PayerAuthPresent
         );
         assert_eq!(
-            PayerTransaction::decode(&other_chain, CHAIN_ID).unwrap_err(),
+            PayerTransaction::decode(&other_chain, CHAIN_ID, false).unwrap_err(),
             PayerTransactionError::ChainIdMismatch
         );
     }
@@ -199,7 +186,7 @@ mod tests {
         tx.nonce_key = U256::from(7);
         tx.nonce_sequence = 3;
         let raw = encode(tx.clone(), signature(&signer, &tx).to_vec(), Bytes::new());
-        let transaction = PayerTransaction::decode(&raw, CHAIN_ID).unwrap();
+        let transaction = PayerTransaction::decode(&raw, CHAIN_ID, false).unwrap();
 
         assert_eq!(transaction.nonce_channel(), Some((signer.address(), U256::from(7))));
         assert_eq!(transaction.check_nonce(U256::from(4)), Err(PayerTransactionError::NonceUsed));
@@ -215,7 +202,7 @@ mod tests {
         tx.valid_before = 1;
         let raw = encode(tx.clone(), signature(&signer, &tx).to_vec(), Bytes::new());
 
-        assert_eq!(PayerTransaction::decode(&raw, CHAIN_ID).unwrap().nonce_channel(), None);
+        assert_eq!(PayerTransaction::decode(&raw, CHAIN_ID, false).unwrap().nonce_channel(), None);
     }
 
     #[test]
@@ -224,11 +211,11 @@ mod tests {
         let eip1559 = BaseTxEnvelope::Eip1559(signed).encoded_2718();
 
         assert_eq!(
-            PayerTransaction::decode(&eip1559, CHAIN_ID).unwrap_err(),
+            PayerTransaction::decode(&eip1559, CHAIN_ID, false).unwrap_err(),
             PayerTransactionError::NotTxBase
         );
         assert_eq!(
-            PayerTransaction::decode(&[0x79, 0xff], CHAIN_ID).unwrap_err(),
+            PayerTransaction::decode(&[0x79, 0xff], CHAIN_ID, false).unwrap_err(),
             PayerTransactionError::Undecodable
         );
     }
@@ -238,8 +225,8 @@ mod tests {
         let raw = encode(transaction(None, payer()), vec![0x01; 65], Bytes::new());
 
         assert_eq!(
-            PayerTransaction::decode(&raw, CHAIN_ID).unwrap_err(),
-            PayerTransactionError::SenderSignature
+            PayerTransaction::decode(&raw, CHAIN_ID, false).unwrap_err(),
+            PayerTransactionError::SenderAuth(TxAuthError::SenderRecovery)
         );
     }
 
@@ -254,15 +241,37 @@ mod tests {
         non_k1_auth.extend_from_slice(&[0x01; 64]);
         let non_k1 = encode(tx, non_k1_auth, Bytes::new());
 
-        let own_key = PayerTransaction::decode(&own_key, CHAIN_ID).unwrap();
+        let own_key = PayerTransaction::decode(&own_key, CHAIN_ID, false).unwrap();
         assert_eq!(own_key.nonce_channel(), Some((sender.address(), U256::ZERO)));
         assert_eq!(
-            PayerTransaction::decode(&other_key, CHAIN_ID).unwrap_err(),
-            PayerTransactionError::SenderMismatch
+            PayerTransaction::decode(&other_key, CHAIN_ID, false).unwrap_err(),
+            PayerTransactionError::SenderAuth(TxAuthError::SignerMismatch)
         );
         assert_eq!(
-            PayerTransaction::decode(&non_k1, CHAIN_ID).unwrap_err(),
-            PayerTransactionError::UnsupportedSenderAuthenticator
+            PayerTransaction::decode(&non_k1, CHAIN_ID, false).unwrap_err(),
+            PayerTransactionError::SenderAuth(TxAuthError::UnsupportedAuthenticator)
         );
+    }
+
+    /// A declared post-quantum sender asking for sponsorship is accepted once
+    /// `PqTransactionAuth` is active, before its payer has signed.
+    #[test]
+    fn accepts_a_post_quantum_sender_once_pq_transaction_auth_is_active() {
+        for scheme in PqScheme::ALL {
+            let signer = PqSigner::from_seed(scheme, [0x31; 32]);
+            let tx = transaction(Some(signer.address()), payer());
+            let hash = tx.sender_signature_hash();
+            let auth =
+                [scheme.authenticator().as_slice(), signer.public_key(), &signer.sign(&hash)]
+                    .concat();
+            let raw = encode(tx, auth, Bytes::new());
+
+            let transaction = PayerTransaction::decode(&raw, CHAIN_ID, true).unwrap();
+            assert_eq!(transaction.nonce_channel(), Some((signer.address(), U256::ZERO)));
+            assert_eq!(
+                PayerTransaction::decode(&raw, CHAIN_ID, false).unwrap_err(),
+                PayerTransactionError::SenderAuth(TxAuthError::UnsupportedAuthenticator)
+            );
+        }
     }
 }

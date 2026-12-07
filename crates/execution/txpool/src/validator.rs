@@ -17,7 +17,7 @@ use base_common_consensus::{
 };
 use base_common_evm::{BaseSpecId, L1BlockInfo};
 use base_common_genesis::DaFootprintGasScalarUpdate;
-use base_common_precompiles::NonceManagerStorage;
+use base_common_precompiles::{ConfigurableAccountsStorage, NonceManagerStorage};
 use base_execution_base_tx::{
     DelegationError, FeeCheck, IntrinsicGas, NonceError, NonceMode, NonceValidator, ResolvedSender,
     TransactionAuthorizer, TxAuthError,
@@ -673,17 +673,70 @@ where
         let now_ms = self.block_timestamp_ms();
         let state = self.client().latest().map_err(|error| Self::provider_unavailable(error))?;
 
-        // Authorization is stateless, as in block execution: the sender and payer
-        // are recovered from their secp256k1 signatures or verified against their
-        // post-quantum keys, the latter only once `PqTransactionAuth` is active.
         let pq_auth =
             self.chain_spec().is_feature_active_at_timestamp(BaseFeature::PqTransactionAuth, now);
+        // Everything that needs no signature work runs first, so an
+        // unaffordable or underpriced transaction buys no verification: the
+        // auth shape, the gas floor, the per-transaction cap and, when the payer
+        // is named or the sender, its balance.
+        TransactionAuthorizer::check(signed, pq_auth).map_err(Self::map_tx_auth_error)?;
+        let resolved_sender = ResolvedSender::resolve(signed).map_err(Self::map_tx_auth_error)?;
+        let sender = resolved_sender.account();
+        // Intrinsic gas is a pure function of the transaction, so admission,
+        // `eth_estimateGas` and execution all charge the same amount.
+        let intrinsic = IntrinsicGas::compute(signed, sender);
+        // EIP-7623 calldata floor: a `gas_limit` below the floor branch is
+        // invalid. Sender-intrinsic gas is checked too, matching execution,
+        // since the floor excludes the state-dependent costs.
+        if signed.tx().gas_limit < intrinsic.sender_floor()
+            || intrinsic.execution_gas_available(signed.tx().gas_limit).is_none()
+        {
+            return Err(InvalidTransactionError::GasTooLow.into());
+        }
+        // EIP-7825 (from Azul): `gas_limit` plus the payer authentication
+        // metered on top of it is bounded by the per-transaction gas cap,
+        // matching execution.
+        if self
+            .chain_spec()
+            .is_feature_active_at_timestamp(BaseFeature::TransactionGasLimitCap, now)
+            && FeeCheck::max_chargeable_gas(signed.tx().gas_limit, intrinsic.payer_auth_cost)
+                > MAX_TX_GAS_LIMIT_OSAKA
+        {
+            return Err(InvalidTransactionError::GasLimitTooHigh.into());
+        }
+        let known_payer = match signed.tx().payer {
+            None => Some(sender),
+            Some(_) if signed.tx().is_open_payer() => None,
+            Some(payer) => Some(payer),
+        };
+        let early_payer_account = known_payer
+            .map(|payer| Self::payer_account_covering_fees(&*state, payer, signed, &intrinsic))
+            .transpose()?;
+
+        // Authorization is stateless, as in block execution: the sender and payer
+        // are recovered from their secp256k1 signatures, verified against their
+        // post-quantum keys or authorized by a configurable account's owners, the
+        // latter two only once `PqTransactionAuth` is active.
         let auth_start = Instant::now();
-        let auth_result = ResolvedSender::resolve(signed)
-            .and_then(|sender| TransactionAuthorizer::authorize(signed, sender, pq_auth));
+        let auth_result = TransactionAuthorizer::authorize(signed, resolved_sender, pq_auth);
         ValidatorMetrics::auth_seconds().record(auth_start.elapsed().as_secs_f64());
         let authorized = auth_result.map_err(Self::map_tx_auth_error)?;
-        let (sender, payer) = (authorized.sender, authorized.payer);
+        let payer = authorized.payer;
+        // A configurable sender or payer must have signed under the configuration
+        // stored for it in the latest state; a new account is admitted on its
+        // version-0 configuration.
+        if authorized.account_configs().next().is_some() {
+            let mut storage = StateProviderPrecompileStorage::new(&*state, local_chain_id, now);
+            StorageCtx::enter(&mut storage, |ctx| {
+                let accounts = ConfigurableAccountsStorage::new(ctx);
+                authorized.account_configs().try_for_each(|claim| {
+                    let stored = accounts.config_hash(claim.account).map_err(|error| {
+                        Self::precompile_storage_error(error, "configurable account read failed")
+                    })?;
+                    claim.check(stored).map(|_| ()).map_err(Self::map_tx_auth_error)
+                })
+            })?;
+        }
         // As in execution, a delegation entry may replace only empty code or a
         // delegation indicator.
         if let Some(delegation) = &authorized.delegation {
@@ -732,52 +785,11 @@ where
             protocol_nonce,
         )?;
         let encoded = self.base_tx_encoded(signed);
-        // Intrinsic gas is a pure function of the transaction, so admission,
-        // `eth_estimateGas` and execution all charge the same amount.
-        let intrinsic = IntrinsicGas::compute(signed, sender);
-        // EIP-7623 calldata floor: a `gas_limit` below the floor branch is
-        // invalid. Sender-intrinsic gas is checked too, matching execution,
-        // since the floor excludes the state-dependent costs.
-        if signed.tx().gas_limit < intrinsic.sender_floor()
-            || intrinsic.execution_gas_available(signed.tx().gas_limit).is_none()
-        {
-            return Err(InvalidTransactionError::GasTooLow.into());
-        }
-        // EIP-7825 (from Azul): `gas_limit` plus the payer authentication
-        // metered on top of it is bounded by the per-transaction gas cap,
-        // matching execution.
-        if self
-            .chain_spec()
-            .is_feature_active_at_timestamp(BaseFeature::TransactionGasLimitCap, now)
-            && FeeCheck::max_chargeable_gas(signed.tx().gas_limit, intrinsic.payer_auth_cost)
-                > MAX_TX_GAS_LIMIT_OSAKA
-        {
-            return Err(InvalidTransactionError::GasLimitTooHigh.into());
-        }
 
-        let payer_account = state
-            .basic_account(&payer)
-            .map_err(|error| Self::state_read_error(error, "payer account read failed"))?
-            .unwrap_or_default();
-        FeeCheck::validate_balance(
-            payer_account.balance,
-            signed.tx().gas_limit,
-            intrinsic.payer_auth_cost,
-            signed.tx().max_fee_per_gas,
-        )
-        .map_err(|_| {
-            InvalidPoolTransactionError::from(InvalidTransactionError::InsufficientFunds(
-                GotExpected {
-                    got: payer_account.balance,
-                    expected: FeeCheck::max_fee_charge(
-                        signed.tx().gas_limit,
-                        intrinsic.payer_auth_cost,
-                        signed.tx().max_fee_per_gas,
-                    ),
-                }
-                .into(),
-            ))
-        })?;
+        let payer_account = match early_payer_account {
+            Some(account) => account,
+            None => Self::payer_account_covering_fees(&*state, payer, signed, &intrinsic)?,
+        };
 
         // Every expiry predicate as the last block millisecond at which it holds,
         // so the guard and the builder precheck share one inclusive deadline.
@@ -790,6 +802,13 @@ where
         }
         if effective_expiry != UnixMillis::MAX {
             watch_set.push(InvalidationKey::Expiry(effective_expiry));
+        }
+        // A configuration change invalidates the configuration it replaced.
+        for claim in authorized.account_configs() {
+            watch_set.push(InvalidationKey::Slot {
+                address: ConfigurableAccountsStorage::ADDRESS,
+                slot: B256::from(ConfigurableAccountsStorage::config_hash_slot(claim.account)),
+            });
         }
         let nonce_key = signed.tx().nonce_key;
         if nonce_key.is_zero() {
@@ -859,6 +878,40 @@ where
         })
     }
 
+    /// Reads `payer`'s account and checks it covers the transaction's
+    /// worst-case gas fee.
+    fn payer_account_covering_fees(
+        state: &dyn StateProvider,
+        payer: Address,
+        signed: &TxBaseSigned,
+        intrinsic: &IntrinsicGas,
+    ) -> Result<reth_primitives_traits::Account, InvalidPoolTransactionError> {
+        let payer_account = state
+            .basic_account(&payer)
+            .map_err(|error| Self::state_read_error(error, "payer account read failed"))?
+            .unwrap_or_default();
+        FeeCheck::validate_balance(
+            payer_account.balance,
+            signed.tx().gas_limit,
+            intrinsic.payer_auth_cost,
+            signed.tx().max_fee_per_gas,
+        )
+        .map_err(|_| {
+            InvalidPoolTransactionError::from(InvalidTransactionError::InsufficientFunds(
+                GotExpected {
+                    got: payer_account.balance,
+                    expected: FeeCheck::max_fee_charge(
+                        signed.tx().gas_limit,
+                        intrinsic.payer_auth_cost,
+                        signed.tx().max_fee_per_gas,
+                    ),
+                }
+                .into(),
+            ))
+        })?;
+        Ok(payer_account)
+    }
+
     fn base_tx_sender_nonce(
         &self,
         state: &dyn StateProvider,
@@ -906,7 +959,9 @@ where
     fn map_tx_auth_error(error: TxAuthError) -> InvalidPoolTransactionError {
         tracing::debug!(error = ?error, "Base transaction authorization failed");
         let reason = match error {
-            TxAuthError::UnsupportedAuthenticator | TxAuthError::MalformedPqAuth => {
+            TxAuthError::UnsupportedAuthenticator
+            | TxAuthError::MalformedPqAuth
+            | TxAuthError::MalformedConfigAuth => {
                 return InvalidTransactionError::TxTypeNotSupported.into();
             }
             TxAuthError::SenderRecovery => "EOA sender recovery failed",
@@ -916,6 +971,15 @@ where
             TxAuthError::SignatureRecovery => "signature recovery or verification failed",
             TxAuthError::SignerMismatch => "signature does not recover to the named account",
             TxAuthError::MultipleDelegations => "at most one delegation is allowed",
+            TxAuthError::ConfigAccountMismatch => "configuration does not derive the named account",
+            TxAuthError::NotAnOwner => "signer is not an owner of the configurable account",
+            TxAuthError::DuplicateSigner => "owner signed twice",
+            TxAuthError::SignersNotAscending => "signatures are not in ascending owner order",
+            TxAuthError::SuperfluousSignature => "superfluous signature after the threshold is met",
+            TxAuthError::ThresholdNotMet => "signer weights do not reach the threshold",
+            TxAuthError::StaleAccountConfig => {
+                "configuration does not match the stored configuration hash"
+            }
         };
         Self::base_tx_error(reason)
     }
@@ -1314,7 +1378,8 @@ mod tests {
     use base_common_chains::ChainConfig;
     use base_common_consensus::{
         AccountChange, BasePrimitives, BaseTransactionSigned, BaseTxEnvelope, Call, Delegation,
-        TxBase, TxBaseConstants, TxBaseSigned, TxDeposit,
+        TxBase, TxBaseAccountConfig, TxBaseAccountOwner, TxBaseConfigAuth, TxBaseConstants,
+        TxBaseSigned, TxDeposit,
     };
     use base_common_pq::{PqScheme, PqSigner};
     use base_execution_chainspec::{BaseChainSpec, BaseChainSpecBuilder};
@@ -2362,6 +2427,163 @@ mod tests {
             "expected GasTooLow, got {err:?}"
         );
         validator.validate_base_tx_full(&pq_named_sender_tx(&signer, floor)).expect("at the floor");
+    }
+
+    /// A post-quantum sender whose signature would not verify is rejected on
+    /// the cheap checks first: a `gas_limit` below its sender floor, or a payer
+    /// that cannot afford the fee, buys no leanSPHINCS verification.
+    #[test]
+    fn cheap_checks_run_before_pq_verification() {
+        let scheme = PqScheme::LeanSphincs;
+        let account = scheme.address(&[0x11; 32]);
+        let mut auth = scheme.authenticator().to_vec();
+        auth.resize(20 + scheme.public_key_len() + scheme.signature_len(), 0x11);
+        let signed_with = |gas_limit| {
+            let tx = TxBase {
+                sender: Some(account),
+                nonce_sequence: 0,
+                gas_limit,
+                ..minimal_valid_eoa_tx()
+            };
+            TxBaseSigned::new(tx, Bytes::from(auth.clone()), Bytes::new())
+        };
+        let funded = build_test_validator_with_spec_and_account(
+            zenith_chain_spec(),
+            account,
+            funded_account(),
+        );
+        let err = funded.validate_base_tx_full(&signed_with(1)).expect_err("below the floor");
+        assert!(
+            matches!(
+                err,
+                InvalidPoolTransactionError::Consensus(InvalidTransactionError::GasTooLow)
+            ),
+            "expected GasTooLow, got {err:?}"
+        );
+
+        let broke = build_test_validator_with_spec_and_account(
+            zenith_chain_spec(),
+            account,
+            ExtendedAccount::new(0, U256::ZERO),
+        );
+        let err = broke.validate_base_tx_full(&signed_with(1_000_000)).expect_err("unaffordable");
+        assert!(
+            matches!(
+                err,
+                InvalidPoolTransactionError::Consensus(InvalidTransactionError::InsufficientFunds(
+                    _
+                ))
+            ),
+            "expected InsufficientFunds, got {err:?}"
+        );
+        let err = funded.validate_base_tx_full(&signed_with(1_000_000)).expect_err("bad signature");
+        assert!(err.to_string().contains("verification failed"), "got {err:?}");
+    }
+
+    /// The owners of a 2-of-2 configurable account (secp256k1 + Falcon-512) and
+    /// its version-0 configuration.
+    fn two_of_two_account() -> (PrivateKeySigner, PqSigner, TxBaseAccountConfig) {
+        let k1 = PrivateKeySigner::from_bytes(&B256::repeat_byte(0x41)).unwrap();
+        let pq = PqSigner::from_seed(PqScheme::Falcon512, [0x42; 32]);
+        let mut owners = vec![
+            TxBaseAccountOwner { owner: k1.address(), weight: 1 },
+            TxBaseAccountOwner { owner: pq.address(), weight: 1 },
+        ];
+        owners.sort_by_key(|owner| owner.owner);
+        (
+            k1,
+            pq,
+            TxBaseAccountConfig { salt: B256::repeat_byte(0x43), version: 0, threshold: 2, owners },
+        )
+    }
+
+    /// A self-paid transaction from the account of `config`, signed by both
+    /// owners under `config`.
+    fn configurable_tx(
+        k1: &PrivateKeySigner,
+        pq: &PqSigner,
+        config: &TxBaseAccountConfig,
+    ) -> TxBaseSigned {
+        let account = two_of_two_account().2.account();
+        let tx = TxBase {
+            sender: Some(account),
+            nonce_sequence: 0,
+            gas_limit: 1_000_000,
+            ..minimal_valid_eoa_tx()
+        };
+        let digest = config.owner_digest(tx.sender_signature_hash(), account);
+        let k1_signature = k1.sign_hash_sync(&digest).unwrap();
+        let k1_signature = [
+            k1_signature.r().to_be_bytes::<32>().as_slice(),
+            &k1_signature.s().to_be_bytes::<32>(),
+            &[27 + u8::from(k1_signature.v())],
+        ]
+        .concat();
+        let pq_signature =
+            [pq.scheme().authenticator().as_slice(), pq.public_key(), &pq.sign(&digest)].concat();
+        let signatures: Vec<&[u8]> = if k1.address() < pq.address() {
+            vec![&k1_signature, &pq_signature]
+        } else {
+            vec![&pq_signature, &k1_signature]
+        };
+        TxBaseSigned::new(
+            tx,
+            Bytes::from(TxBaseConfigAuth::encode(config, &signatures)),
+            Bytes::new(),
+        )
+    }
+
+    /// Stores `config_hash` for `account` in the configurable-account
+    /// precompile of `validator`'s latest state.
+    fn store_config_hash(validator: &TestValidator, account: Address, config_hash: B256) {
+        let slot = B256::from(ConfigurableAccountsStorage::config_hash_slot(account));
+        validator.client().add_account(
+            ConfigurableAccountsStorage::ADDRESS,
+            ExtendedAccount::new(0, U256::ZERO)
+                .extend_storage([(slot, U256::from_be_bytes(config_hash.0))]),
+        );
+    }
+
+    /// A configurable account is admitted when it is new (version-0
+    /// configuration) or its stored hash matches, and rejected when the stored
+    /// hash differs or before `PqTransactionAuth`. Admission watches the stored
+    /// hash.
+    #[test]
+    fn configurable_account_admission_follows_the_stored_config_hash() {
+        let (k1, pq, config) = two_of_two_account();
+        let account = config.account();
+        let signed = configurable_tx(&k1, &pq, &config);
+        let validator = || {
+            build_test_validator_with_spec_and_account(
+                zenith_chain_spec(),
+                account,
+                funded_account(),
+            )
+        };
+
+        let new_account = validator();
+        let state = new_account.validate_base_tx_full(&signed).expect("new account is admitted");
+        assert_eq!(state.sender, account);
+        let slot = B256::from(ConfigurableAccountsStorage::config_hash_slot(account));
+        assert!(
+            state.watch_set.contains(&InvalidationKey::Slot {
+                address: ConfigurableAccountsStorage::ADDRESS,
+                slot
+            }),
+            "admission watches the configuration hash"
+        );
+
+        let matching = validator();
+        store_config_hash(&matching, account, config.hash());
+        matching.validate_base_tx_full(&signed).expect("matching stored hash is admitted");
+
+        let changed = validator();
+        store_config_hash(&changed, account, B256::repeat_byte(0xee));
+        let err = changed.validate_base_tx_full(&signed).expect_err("stale configuration");
+        assert!(err.to_string().contains("stored configuration hash"), "got {err:?}");
+
+        let everest = build_test_validator_with_account(account, funded_account());
+        assert_unsupported(everest.validate_base_tx_full(&signed).map(|_| ()));
     }
 
     /// Builds a K1 authenticator-prefixed auth blob (`K1(20) || r || s || v`,

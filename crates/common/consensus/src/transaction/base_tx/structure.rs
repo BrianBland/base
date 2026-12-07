@@ -3,7 +3,7 @@
 //! Shared by pool admission and RPC simulation, so a request the pool would
 //! reject as malformed is not priced or simulated either.
 
-use super::{TxBaseConstants, TxBasePqAuth, TxBaseSigned};
+use super::{TxBaseConfigAuth, TxBaseConstants, TxBasePqAuth, TxBaseSigned};
 
 /// Why a Base transaction fails the stateless structural rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -79,15 +79,16 @@ impl TxBaseStructure {
         Ok(())
     }
 
-    /// Whether `auth` is `K1_AUTHENTICATOR || r || s || v` or a
-    /// [`TxBasePqAuth`] of exact length.
+    /// Whether `auth` is `K1_AUTHENTICATOR || r || s || v`, a [`TxBasePqAuth`]
+    /// of exact length, or a well-formed [`TxBaseConfigAuth`].
     ///
-    /// A post-quantum blob passes this shape check before `PqTransactionAuth`
-    /// is active; authorization rejects it there.
-    fn is_named_auth(auth: &[u8]) -> bool {
+    /// A post-quantum or configurable-account blob passes this shape check
+    /// before `PqTransactionAuth` is active; authorization rejects it there.
+    pub fn is_named_auth(auth: &[u8]) -> bool {
         auth.strip_prefix(TxBaseConstants::K1_AUTHENTICATOR.as_slice())
             .is_some_and(|signature| signature.len() == Self::K1_SIGNATURE_LEN)
             || TxBasePqAuth::parse(auth).is_some()
+            || TxBaseConfigAuth::parse(auth).is_some()
     }
 }
 
@@ -161,11 +162,6 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            auth(PqScheme::Falcon512.authenticator(), 897 + 665).len(),
-            1582,
-            "the spec's truncated Falcon-512 example"
-        );
     }
 
     /// The bare paths recover a secp256k1 key, so they never accept a
@@ -187,6 +183,30 @@ mod tests {
                 Err(TxBaseStructuralError::MalformedPayerAuth)
             );
         }
+    }
+
+    /// A configurable-account blob is well formed only on the named paths, and
+    /// only when it parses.
+    #[test]
+    fn config_auth_is_named_only_and_must_parse() {
+        let config = crate::TxBaseAccountConfig {
+            salt: alloy_primitives::B256::ZERO,
+            version: 0,
+            threshold: 1,
+            owners: alloc::vec![crate::TxBaseAccountOwner { owner: ACCOUNT, weight: 1 }],
+        };
+        let blob = Bytes::from(TxBaseConfigAuth::encode(&config, &[&[0x1b; 65]]));
+        assert_eq!(TxBaseStructure::validate(&named_sender(blob.clone())), Ok(()));
+        assert_eq!(TxBaseStructure::validate(&payer(ACCOUNT, blob.clone())), Ok(()));
+        assert_eq!(
+            TxBaseStructure::validate(&TxBaseSigned::new(TxBase::default(), blob, Bytes::new())),
+            Err(TxBaseStructuralError::MalformedSenderAuth)
+        );
+        let garbage = auth(TxBaseConstants::CONFIGURABLE_ACCOUNT_AUTHENTICATOR, 100);
+        assert_eq!(
+            TxBaseStructure::validate(&named_sender(garbage)),
+            Err(TxBaseStructuralError::MalformedSenderAuth)
+        );
     }
 
     #[test]

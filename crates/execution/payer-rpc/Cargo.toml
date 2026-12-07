@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 # base
 base-common-consensus = { workspace = true, features = ["k256"] }
+base-execution-base-tx.workspace = true
 base-execution-base-tx-rpc.workspace = true
 base-execution-rpc.workspace = true
 base-common-chains.workspace = true
@@ -53,6 +54,7 @@ alloy-signer.workspace = true
 
 # misc
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+base-common-pq = { workspace = true, features = ["std"] }
 httpmock.workspace = true
 mockall.workspace = true
 eyre.workspace = true

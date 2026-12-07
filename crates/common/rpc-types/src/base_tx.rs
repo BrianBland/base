@@ -6,7 +6,7 @@ use alloy_evm::FromRecoveredTx;
 use alloy_primitives::{Address, B256, Bytes, TxKind, U256};
 use alloy_rpc_types_eth::state::StateOverride;
 use base_common_consensus::{
-    BaseTxEnvelope, Call, TxBase, TxBaseConstants, TxBasePqAuth, TxBaseSigned,
+    BaseTxEnvelope, Call, TxBase, TxBaseConfigAuth, TxBaseConstants, TxBasePqAuth, TxBaseSigned,
     TxBaseStructuralError, TxBaseStructure,
 };
 use base_common_evm::{BaseTransaction as BaseRevm, TxBaseExecutionMode};
@@ -112,10 +112,14 @@ impl BaseTransactionRequest {
         let sender_declared = aa.sender.is_some();
 
         let (sender, sender_auth) = match &aa.sender_auth {
-            Some(blob) => {
-                let prefixed = Self::is_prefixed_auth(blob);
-                (prefixed.then_some(account), Self::stub_supplied_auth(blob, prefixed))
+            Some(blob) if Self::is_prefixed_auth(blob) => (
+                Some(account),
+                Self::stub_named_auth(blob, TxBaseStructuralError::MalformedSenderAuth)?,
+            ),
+            Some(blob) if blob.len() == K1_SIGNATURE_LEN => {
+                (None, Self::stub_supplied_auth(blob, false))
             }
+            Some(_) => return Err(TxBaseStructuralError::MalformedSenderAuth.into()),
             None if sender_declared => (Some(account), Self::default_prefixed_auth()),
             None => (None, Self::default_bare_auth()),
         };
@@ -133,7 +137,11 @@ impl BaseTransactionRequest {
                         }
                         // An open payer is whoever its signature recovers to, so
                         // its bytes are kept to publish that payer.
-                        if named { Self::stub_supplied_auth(blob, true) } else { blob.clone() }
+                        if named {
+                            Self::stub_named_auth(blob, TxBaseStructuralError::MalformedPayerAuth)?
+                        } else {
+                            blob.clone()
+                        }
                     }
                     None if named => Self::default_prefixed_auth(),
                     // The sender estimates before any payer has signed, so an
@@ -211,11 +219,31 @@ impl BaseTransactionRequest {
     }
 
     /// Whether the blob is a named-account authorization: its leading 20 bytes
-    /// name the k1 or a post-quantum authenticator. Any other blob is treated
-    /// as a bare EOA signature.
+    /// name the k1, a post-quantum or the configurable-account authenticator,
+    /// and it is not 65 bytes long. A 65-byte blob is always a bare EOA
+    /// signature, whatever its leading bytes.
     fn is_prefixed_auth(blob: &Bytes) -> bool {
-        blob.starts_with(TxBaseConstants::K1_AUTHENTICATOR.as_slice())
-            || TxBasePqAuth::scheme_of(blob).is_some()
+        blob.len() != K1_SIGNATURE_LEN
+            && (blob.starts_with(TxBaseConstants::K1_AUTHENTICATOR.as_slice())
+                || TxBasePqAuth::scheme_of(blob).is_some()
+                || TxBaseConfigAuth::is_selected_by(blob))
+    }
+
+    /// The stand-in for a supplied named blob, which must have the exact shape
+    /// of its authenticator (rejected as `malformed` otherwise, before anything
+    /// is copied). A configurable-account blob is kept as supplied, since its
+    /// structure prices it; any other keeps only its authenticator.
+    fn stub_named_auth(
+        blob: &Bytes,
+        malformed: TxBaseStructuralError,
+    ) -> Result<Bytes, TxBaseSimulationRequestError> {
+        if !TxBaseStructure::is_named_auth(blob) {
+            return Err(malformed.into());
+        }
+        if TxBaseConfigAuth::is_selected_by(blob) {
+            return Ok(blob.clone());
+        }
+        Ok(Self::stub_supplied_auth(blob, true))
     }
 
     /// A supplied blob is used for its shape and length only: the
@@ -349,6 +377,56 @@ mod tests {
                 assert_eq!(TxBasePqAuth::parse(auth).map(|auth| auth.scheme), Some(scheme));
             }
         }
+    }
+
+    /// A 65-byte `senderAuth` is a bare EOA signature even when its leading
+    /// bytes name a post-quantum authenticator.
+    #[test]
+    fn sixty_five_byte_sender_auth_stays_bare() {
+        let mut blob = PqScheme::Falcon512.authenticator().to_vec();
+        blob.resize(K1_SIGNATURE_LEN, 0x11);
+        let tx = simulation(json!({
+            "from": FROM,
+            "calls": [],
+            "senderAuth": hex::encode_prefixed(blob),
+        }));
+        assert_eq!(signed(&tx).tx().sender, None);
+        assert_eq!(signed(&tx).sender_auth().len(), K1_SIGNATURE_LEN);
+    }
+
+    /// A named blob of the wrong length for its authenticator is malformed.
+    #[test]
+    fn oversized_named_pq_payer_auth_is_malformed() {
+        let scheme = PqScheme::LeanSphincs;
+        let mut blob = scheme.authenticator().to_vec();
+        blob.resize(20 + scheme.public_key_len() + scheme.signature_len() + 1, 0x11);
+        let request: BaseTransactionRequest = serde_json::from_value(json!({
+            "sender": SENDER,
+            "calls": [],
+            "payer": address!("00000000000000000000000000000000000000b2"),
+            "payerAuth": hex::encode_prefixed(blob),
+        }))
+        .unwrap();
+        assert_eq!(
+            request.to_base_tx_simulation_tx(CHAIN_ID, GAS_CAP).unwrap_err(),
+            TxBaseSimulationRequestError::Structural(TxBaseStructuralError::MalformedPayerAuth)
+        );
+    }
+
+    /// A supplied configurable-account blob is kept as is: its configuration
+    /// and signature entries price it.
+    #[test]
+    fn supplied_config_auth_is_kept() {
+        let config = base_common_consensus::TxBaseAccountConfig {
+            salt: B256::ZERO,
+            version: 0,
+            threshold: 1,
+            owners: vec![base_common_consensus::TxBaseAccountOwner { owner: FROM, weight: 1 }],
+        };
+        let blob = Bytes::from(TxBaseConfigAuth::encode(&config, &[&[0x1b; 65]]));
+        let tx = simulation(json!({ "sender": SENDER, "calls": [], "senderAuth": blob }));
+        assert_eq!(signed(&tx).tx().sender, Some(SENDER));
+        assert_eq!(signed(&tx).sender_auth(), &blob);
     }
 
     #[test]

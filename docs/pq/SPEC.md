@@ -131,7 +131,14 @@ account    = config_hash(config with version = 0)[12..]
 - The account address is fixed for the life of the account: it commits to the version-0 configuration.
 
 State lives in the configurable-account precompile at `0x813000000000000000000000000000000000aa03`:
-`config_hash_of[account]`, zero until the account's first transaction.
+`config_hash_of[account]`, zero until the account's first transaction. It is the Solidity mapping
+`mapping(address => bytes32)` at the ERC-7201 root of namespace `base.configurable_accounts`:
+`slot(account) = keccak256(pad32(account) || root)`.
+
+Encoding details: `config` is an RLP list, embedded as the first element of the auth list (its encoding
+is the `config` hashed by `config_hash`); every integer is canonical RLP; `uint64(version)` in
+`owner_digest` is 8 bytes big-endian. A blob with trailing bytes or a non-canonical encoding is
+malformed.
 
 ### Authorizing a transaction
 
@@ -149,7 +156,9 @@ owner_digest = keccak256("base:configurable-account:signature" || signature_hash
 
 where `signature_hash` is the transaction's sender (or payer) signature hash. Validation, in order:
 
-1. `config` is well formed (limits above).
+1. `config` is well formed (limits above), `signatures` has 1 to 8 entries and each is exactly 65
+   bytes or an exact-length PQ blob. A malformed blob is rejected before any signature work. A
+   version-0 `config` must derive the named account (`ConfigAccountMismatch` otherwise).
 2. If `config_hash_of[account]` is zero: `version == 0` and `account == config_hash(config)[12..]`.
    Otherwise `config_hash(config) == config_hash_of[account]`.
 3. `signatures` has 1 to 8 entries, each resolves to an owner in `owners`, in strictly ascending owner
@@ -159,11 +168,31 @@ where `signature_hash` is the transaction's sender (or payer) signature hash. Va
    the last signature. A superfluous signature is rejected, so a third party cannot strip one to mint
    a second transaction hash.
 
+Steps 1 and 3 to 5 read no state. Each signature's owner is resolved and checked for membership, order
+and the threshold rules before any PQ signature is verified (a secp256k1 owner is known only by
+recovery). Rejections are distinct: malformed (`MalformedConfigAuth`), owner not in `owners`
+(`NotAnOwner`), owner repeated (`DuplicateSigner`), descending order (`SignersNotAscending`),
+threshold met before the last signature (`SuperfluousSignature`), threshold not met
+(`ThresholdNotMet`), a PQ signature that does not verify (`SignatureRecovery`), and step 2
+(`StaleAccountConfig`). A secp256k1 signature over the wrong digest (plain signature hash, or another
+`version`) recovers to a non-owner and is `NotAnOwner`.
+
 On the account's first included transaction the execution layer writes `config_hash_of[account]`. The
-write persists even if the transaction's calls revert.
+write persists even if the transaction's calls revert. It applies to a configurable payer as to a
+configurable sender.
 
 Unlike single-key authentication, step 2 reads state. The pool validates against the latest state;
-block execution re-validates and a transaction whose configuration is stale is not includable.
+block execution re-validates and a transaction whose configuration is stale is not includable (it is
+an invalid transaction, like one with a stale nonce: the builder skips it, and a block containing it
+is invalid).
+
+Configurable-account authorization is gated on `PqTransactionAuth`. Before it, the authenticator is
+`UnsupportedAuthenticator` and the precompile address is an empty account.
+
+Example (2-of-2 with one secp256k1 owner and one PQ owner, both weight 1, threshold 2, signatures in
+ascending owner order): the Falcon-512 blob is 1,763 bytes and costs
+`2,100 + 2,100 + 16 × 1,763 + 3,000 + 3,000 = 38,408` gas; the leanSPHINCS blob is 7,972 bytes and
+costs `2,100 + 2,100 + 16 × 7,972 + 3,000 + 6,000 = 140,752` gas.
 
 ### Changing the configuration
 
@@ -183,7 +212,8 @@ interface IConfigurableAccounts {
 `updateConfig` requires `msg.sender` to be the account, `config_hash(currentConfig)` to equal the stored
 hash, and the new owner set to be well formed. It stores the hash of
 `[salt, version + 1, threshold, owners]` and emits `ConfigUpdated`. Because owners sign over `version`,
-signatures made for an old configuration do not authorize under the new one.
+signatures made for an old configuration do not authorize under the new one. `deriveAccount` reverts
+for a malformed owner set or threshold. All three functions are nonpayable.
 
 ### Solidity account
 
@@ -206,8 +236,11 @@ configurable accounts.
 
 ## 6. Transaction pool and block building
 
-- A PQ Base transaction is at most 7,792 + ordinary fields bytes, well under the pool's default
-  128 KiB input limit. No limit changes.
+- A transaction carries at most two auth blobs (sender and payer). Each single-key PQ blob is at most
+  7,792 bytes (15,584 for a leanSPHINCS sender and payer). A configurable-account blob is at most
+  63,541 bytes (48 owners, 8 leanSPHINCS signatures), so two maximal ones (127,082 bytes) come close
+  to the pool's default 128 KiB input limit; a transaction over the limit is rejected by the pool as
+  today. No limit changes.
 - Signature verification cost moves from about one secp256k1 recovery to one PQ verification per auth
   blob. The pool verifies at admission; block execution verifies again. Measured in `MEASUREMENTS.md`.
 

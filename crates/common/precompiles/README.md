@@ -36,7 +36,9 @@ verification with ECRECOVER, P256VERIFY, and Keccak-256 of the two PQ input size
 `precompiles()` returns only the static precompile table. `install()` and `install_with_observer()`
 build the execution map, and for Beryl they add the native dynamic precompiles. The dynamic layer
 installs the B-20 factory, the dynamic B-20 token lookup, the policy registry, and the activation
-registry.
+registry. Zenith also installs the configurable-account precompile at `0x8130…aa03`
+(`IConfigurableAccounts`), which stores each configurable (multi-owner) account's configuration
+hash, as specified in [the PQ specification](../../../docs/pq/SPEC.md#4-configurable-accounts).
 
 The activation registry lives at `0x8453000000000000000000000000000000000001`. It stores feature
 flags keyed by `bytes32`, defaults every feature to inactive, and exposes `isActivated(bytes32)`,

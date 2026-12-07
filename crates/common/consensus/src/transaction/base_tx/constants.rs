@@ -73,10 +73,18 @@ impl TxBaseConstants {
     pub const ACCOUNT_CHANGE_TYPE_DELEGATION: u8 = 0x01;
 
     /// The native secp256k1 ("k1") authenticator selector, fixed at
-    /// `address(1)` and the only accepted one. A named sender or payer
+    /// `address(1)`. A named sender or payer
     /// authenticates with `K1_AUTHENTICATOR || r || s || v`, recovered with
     /// native `ecrecover` to that exact address.
     pub const K1_AUTHENTICATOR: Address = address!("0x0000000000000000000000000000000000000001");
+
+    /// The configurable-account authenticator selector, also the address of the
+    /// configurable-account precompile that stores each account's configuration
+    /// hash. A named sender or payer authenticates with
+    /// `CONFIGURABLE_ACCOUNT_AUTHENTICATOR || rlp([config, signatures])`; see
+    /// [`TxBaseConfigAuth`](super::TxBaseConfigAuth).
+    pub const CONFIGURABLE_ACCOUNT_AUTHENTICATOR: Address =
+        address!("0x813000000000000000000000000000000000aa03");
 
     /// In-memory `payer` value for open payer mode, encoded on the wire as the
     /// single byte `0x00`. The payer is recovered from a raw 65-byte

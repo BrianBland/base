@@ -17,6 +17,9 @@ pub use nonce_error::NonceError;
 mod validate;
 pub use validate::{NonceMode, NonceStatus, NonceValidator};
 
+mod config_claim;
+pub use config_claim::AccountConfigClaim;
+
 mod transaction;
 pub use transaction::{AuthorizedTransaction, ResolvedSender, TransactionAuthorizer};
 

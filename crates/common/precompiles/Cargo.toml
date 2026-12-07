@@ -26,6 +26,7 @@ base-common-base-tx.workspace = true
 base-precompile-macros.workspace = true
 base-precompile-storage.workspace = true
 base-precompile-abi.workspace = true
+base-common-consensus = { workspace = true, default-features = false }
 
 # revm
 revm.workspace = true
@@ -90,6 +91,7 @@ std = [
 	"alloy-sol-types/std",
 	"base-common-base-tx/std",
 	"base-common-chains/std",
+	"base-common-consensus/std",
 	"base-common-genesis/std",
 	"base-precompile-abi/std",
 	"base-precompile-storage/std",

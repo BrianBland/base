@@ -7,8 +7,8 @@ modes, is specified as EIP-8430. Base calls it Base transactions.
 
 This crate owns the reusable Base transaction validation pipeline:
 
-- transaction sender and payer authorization with the native secp256k1
-  authenticator (`ResolvedSender`, `TransactionAuthorizer`),
+- transaction sender and payer authorization (`ResolvedSender`,
+  `TransactionAuthorizer`, `AccountConfigClaim`),
 - the delegation account change (`DelegationEffect`),
 - 2D nonce validation (`NonceValidator`), and
 - intrinsic gas accounting and fee/balance validation (`IntrinsicGas`,
@@ -20,8 +20,12 @@ This crate owns the reusable Base transaction validation pipeline:
   signatures. A recovered (EOA) sender carries a bare 65-byte signature; a
   named sender or payer carries `K1_AUTHENTICATOR || r || s || v` and must
   recover to the named address. In open payer mode the payer is whoever the
-  bare `payer_auth` signature recovers to. No other authenticator is accepted,
-  and authorization reads no state.
+  bare `payer_auth` signature recovers to. Once `PqTransactionAuth` is active a
+  named sender or payer may also use a post-quantum key or a configurable
+  (weighted multi-owner) account ([`docs/pq/SPEC.md`](../../../docs/pq/SPEC.md),
+  sections 3 and 4). Authorization reads no state; for a configurable account it
+  returns an `AccountConfigClaim` that the caller checks against the stored
+  configuration hash.
 - **Delegation** allows at most one account change, a delegation, which sets or
   clears the sender's EIP-7702-style delegation indicator. It only replaces
   empty code or an existing indicator, never deployed contract code.

@@ -393,12 +393,15 @@ mod tests {
     use alloy_primitives::{
         Address, B256, Bytes, Signature, TxKind, U256, address, bytes, keccak256, uint,
     };
+    use alloy_sol_types::SolCall;
     use base_common_chains::{BaseUpgradeExt, ChainUpgrades};
     use base_common_consensus::{
-        BaseTxEnvelope, Call, Predeploys, TxBase, TxBaseConstants, TxBaseSigned, TxDeposit,
+        BaseTxEnvelope, Call, Predeploys, TxBase, TxBaseAccountConfig, TxBaseAccountOwner,
+        TxBaseConfigAuth, TxBaseConstants, TxBaseSigned, TxDeposit,
     };
     use base_common_genesis::BaseUpgrade;
     use base_common_pq::{PqScheme, PqSigner};
+    use base_common_precompiles::{ConfigurableAccountsStorage, IConfigurableAccounts};
     use base_execution_base_tx::TxBaseGasSchedule;
     use k256::ecdsa::SigningKey;
     use revm::{
@@ -972,6 +975,362 @@ mod tests {
             db.basic(recipient).unwrap().unwrap().balance,
             U256::ONE + value * U256::from(2u64)
         );
+    }
+
+    // ---- Configurable accounts (docs/pq/SPEC.md, section 4) ----
+
+    const CONFIG_CHAIN_ID: u64 = 8453;
+    const CONFIG_BASE_FEE: u64 = 1_000_000_000;
+    const CONFIG_MAX_FEE: u128 = 5_000_000_000;
+    const CONFIG_PRIORITY_FEE: u128 = 1_000_000_000;
+    const CONFIG_RECIPIENT: Address = address!("0x00000000000000000000000000000000000000e8");
+    /// Code that always reverts: `PUSH1 0 PUSH1 0 REVERT`.
+    const REVERTER: Address = address!("0x00000000000000000000000000000000000000e9");
+
+    /// A configurable-account owner: a secp256k1 key or a post-quantum signer.
+    enum Owner {
+        K1(SigningKey),
+        Pq(PqSigner),
+    }
+
+    impl Owner {
+        fn address(&self) -> Address {
+            match self {
+                Self::K1(key) => {
+                    let point = key.verifying_key().to_encoded_point(false);
+                    Address::from_slice(&keccak256(&point.as_bytes()[1..])[12..])
+                }
+                Self::Pq(signer) => signer.address(),
+            }
+        }
+
+        /// The owner's proof over `digest`, or a dummy of the same size.
+        fn sign(&self, digest: Option<B256>) -> Vec<u8> {
+            match (self, digest) {
+                (Self::K1(key), Some(digest)) => {
+                    let (signature, recid) =
+                        key.sign_prehash_recoverable(digest.as_slice()).unwrap();
+                    [signature.to_bytes().as_slice(), &[recid.to_byte() + 27]].concat()
+                }
+                (Self::K1(_), None) => vec![0; 65],
+                (Self::Pq(signer), digest) => [
+                    signer.scheme().authenticator().as_slice(),
+                    signer.public_key(),
+                    &digest.map_or_else(
+                        || vec![0; signer.scheme().signature_len()],
+                        |digest| signer.sign(&digest),
+                    ),
+                ]
+                .concat(),
+            }
+        }
+    }
+
+    /// The configuration `[salt, version, threshold, owners]`, each owner of
+    /// weight 1.
+    fn account_config(owners: &[&Owner], threshold: u8, version: u64) -> TxBaseAccountConfig {
+        let mut owners: Vec<TxBaseAccountOwner> = owners
+            .iter()
+            .map(|owner| TxBaseAccountOwner { owner: owner.address(), weight: 1 })
+            .collect();
+        owners.sort_by_key(|owner| owner.owner);
+        TxBaseAccountConfig { salt: B256::repeat_byte(0x5a), version, threshold, owners }
+    }
+
+    fn config_auth(
+        config: &TxBaseAccountConfig,
+        signers: &[&Owner],
+        digest: Option<B256>,
+    ) -> Bytes {
+        let mut signers = signers.to_vec();
+        signers.sort_by_key(|owner| owner.address());
+        let signatures: Vec<Vec<u8>> = signers.iter().map(|owner| owner.sign(digest)).collect();
+        let signatures: Vec<&[u8]> = signatures.iter().map(Vec::as_slice).collect();
+        Bytes::from(TxBaseConfigAuth::encode(config, &signatures))
+    }
+
+    /// A self-paid transaction from `account` at protocol nonce `nonce`,
+    /// authorized by `signers` under `config`, with a gas limit of its sender
+    /// floor plus `call_gas`.
+    fn config_tx(
+        account: Address,
+        config: &TxBaseAccountConfig,
+        signers: &[&Owner],
+        nonce: u64,
+        calls: Vec<Call>,
+        call_gas: u64,
+    ) -> Recovered<BaseTxEnvelope> {
+        let mut tx = TxBase {
+            chain_id: CONFIG_CHAIN_ID,
+            sender: Some(account),
+            nonce_sequence: nonce,
+            max_priority_fee_per_gas: CONFIG_PRIORITY_FEE,
+            max_fee_per_gas: CONFIG_MAX_FEE,
+            calls: vec![calls],
+            ..Default::default()
+        };
+        let unsigned =
+            TxBaseSigned::new(tx.clone(), config_auth(config, signers, None), Bytes::new());
+        let intrinsic = IntrinsicGas::compute(&unsigned, account);
+        tx.gas_limit = intrinsic.sender_floor().max(intrinsic.sender_intrinsic()) + call_gas;
+        let digest = config.owner_digest(tx.sender_signature_hash(), account);
+        let signed =
+            TxBaseSigned::new(tx, config_auth(config, signers, Some(digest)), Bytes::new());
+        assert_eq!(
+            IntrinsicGas::compute(&signed, account),
+            intrinsic,
+            "dummy signatures price the same"
+        );
+        Recovered::new_unchecked(BaseTxEnvelope::Base(signed), account)
+    }
+
+    fn transfer(value: u64) -> Vec<Call> {
+        vec![Call { to: CONFIG_RECIPIENT, value: U256::from(value), data: Bytes::new() }]
+    }
+
+    /// A state with `accounts` funded, the recipient existing and the reverter
+    /// deployed.
+    fn config_db(accounts: &[Address]) -> revm::database::State<InMemoryDB> {
+        let mut db = revm::database::State::builder().with_database(InMemoryDB::default()).build();
+        for account in accounts {
+            db.insert_account(
+                *account,
+                AccountInfo {
+                    balance: U256::from(10u64).pow(U256::from(18u64)),
+                    ..Default::default()
+                },
+            );
+        }
+        db.insert_account(
+            CONFIG_RECIPIENT,
+            AccountInfo { balance: U256::ONE, ..Default::default() },
+        );
+        let reverter = Bytecode::new_raw(bytes!("60006000fd"));
+        db.insert_account(
+            REVERTER,
+            AccountInfo {
+                code_hash: reverter.hash_slow(),
+                code: Some(reverter),
+                ..Default::default()
+            },
+        );
+        db
+    }
+
+    fn build_upgrade_executor<'a>(
+        db: &'a mut revm::database::State<InMemoryDB>,
+        receipt_builder: &'a AlloyReceiptBuilder,
+        chain_upgrades: &'a ChainUpgrades,
+        upgrade: BaseUpgrade,
+    ) -> BaseBlockExecutor<
+        BaseEvm<&'a mut revm::database::State<InMemoryDB>, NoOpInspector, PrecompilesMap>,
+        &'a AlloyReceiptBuilder,
+        &'a ChainUpgrades,
+    > {
+        let evm = Context::base()
+            .with_db(db)
+            .with_block(BlockEnv {
+                number: U256::from(1u64),
+                timestamp: U256::from(1_000u64),
+                gas_limit: 30_000_000,
+                basefee: CONFIG_BASE_FEE,
+                ..Default::default()
+            })
+            .modify_cfg_chained(|cfg| {
+                cfg.spec = BaseSpecId::new(upgrade);
+                cfg.chain_id = CONFIG_CHAIN_ID;
+            })
+            .build_with_inspector(NoOpInspector {});
+        BaseBlockExecutor::new(
+            evm,
+            BaseBlockExecutionCtx::default(),
+            chain_upgrades,
+            receipt_builder,
+        )
+    }
+
+    fn stored_config_hash(db: &mut revm::database::State<InMemoryDB>, account: Address) -> B256 {
+        let slot = ConfigurableAccountsStorage::config_hash_slot(account);
+        B256::from(db.storage(ConfigurableAccountsStorage::ADDRESS, slot).unwrap().to_be_bytes())
+    }
+
+    /// A block with a 2-of-2 (secp256k1 + Falcon-512) transfer and a 2-of-2
+    /// (secp256k1 + leanSPHINCS) transfer executes: each moves its value, is
+    /// charged its `gas_limit`, whose authentication term is the spec's 38,408
+    /// and 140,752 gas, and records its configuration hash on first use.
+    #[test]
+    fn block_with_configurable_account_transfers_executes() {
+        let value = 1_000_000u64;
+        let accounts = [(PqScheme::Falcon512, 38_408), (PqScheme::LeanSphincs, 140_752)].map(
+            |(scheme, auth_cost)| {
+                let k1 = Owner::K1(SigningKey::from_slice(&[0x81; 32]).unwrap());
+                let pq = Owner::Pq(PqSigner::from_seed(scheme, [0x82; 32]));
+                let config = account_config(&[&k1, &pq], 2, 0);
+                let account = config.account();
+                let tx = config_tx(account, &config, &[&k1, &pq], 0, transfer(value), 0);
+                let signed = tx.as_base_tx().unwrap();
+                assert_eq!(IntrinsicGas::compute(signed, account).sender_auth, auth_cost);
+                (account, config.hash(), tx)
+            },
+        );
+
+        let mut db = config_db(&accounts.each_ref().map(|(account, _, _)| *account));
+        let funding = db.basic(accounts[0].0).unwrap().unwrap().balance;
+        let receipt_builder = AlloyReceiptBuilder::default();
+        let chain_upgrades = ChainUpgrades::mainnet();
+        let mut executor =
+            build_upgrade_executor(&mut db, &receipt_builder, &chain_upgrades, BaseUpgrade::Zenith);
+        for (_, _, tx) in &accounts {
+            let gas = executor.execute_transaction(tx).expect("configurable transfer is included");
+            assert_eq!(gas.tx_gas_used(), tx.as_base_tx().unwrap().tx().gas_limit);
+        }
+        drop(executor);
+
+        let price =
+            U256::from(CONFIG_MAX_FEE.min(u128::from(CONFIG_BASE_FEE) + CONFIG_PRIORITY_FEE));
+        for (account, config_hash, tx) in &accounts {
+            let gas_limit = U256::from(tx.as_base_tx().unwrap().tx().gas_limit);
+            let balance = db.basic(*account).unwrap().unwrap().balance;
+            assert_eq!(balance, funding - U256::from(value) - gas_limit * price);
+            assert_eq!(stored_config_hash(&mut db, *account), *config_hash);
+        }
+        assert_eq!(
+            db.basic(CONFIG_RECIPIENT).unwrap().unwrap().balance,
+            U256::ONE + U256::from(value * 2)
+        );
+    }
+
+    /// The first-use write persists when the transaction's calls revert.
+    #[test]
+    fn configurable_account_first_use_survives_reverting_calls() {
+        let k1 = Owner::K1(SigningKey::from_slice(&[0x83; 32]).unwrap());
+        let pq = Owner::Pq(PqSigner::from_seed(PqScheme::Falcon512, [0x84; 32]));
+        let config = account_config(&[&k1, &pq], 2, 0);
+        let account = config.account();
+        let call = vec![Call { to: REVERTER, value: U256::ZERO, data: Bytes::new() }];
+        let tx = config_tx(account, &config, &[&k1, &pq], 0, call, 50_000);
+
+        let mut db = config_db(&[account]);
+        let receipt_builder = AlloyReceiptBuilder::default();
+        let chain_upgrades = ChainUpgrades::mainnet();
+        let mut executor =
+            build_upgrade_executor(&mut db, &receipt_builder, &chain_upgrades, BaseUpgrade::Zenith);
+        executor.execute_transaction(&tx).expect("included although its call reverts");
+        assert!(!executor.receipts()[0].status(), "the call reverted");
+        drop(executor);
+        assert_eq!(stored_config_hash(&mut db, account), config.hash());
+    }
+
+    /// A version-0 configuration whose derived address is not the named account
+    /// does not authorize it.
+    #[test]
+    fn configurable_account_must_be_derived_from_its_version_0_config() {
+        let k1 = Owner::K1(SigningKey::from_slice(&[0x85; 32]).unwrap());
+        let pq = Owner::Pq(PqSigner::from_seed(PqScheme::Falcon512, [0x86; 32]));
+        let config = account_config(&[&k1, &pq], 2, 0);
+        let other = Address::repeat_byte(0x77);
+        let tx = config_tx(other, &config, &[&k1, &pq], 0, transfer(1), 0);
+
+        let mut db = config_db(&[other]);
+        let receipt_builder = AlloyReceiptBuilder::default();
+        let chain_upgrades = ChainUpgrades::mainnet();
+        let mut executor =
+            build_upgrade_executor(&mut db, &receipt_builder, &chain_upgrades, BaseUpgrade::Zenith);
+        let err = executor.execute_transaction(&tx).unwrap_err();
+        assert!(err.to_string().contains("does not derive the named account"), "got {err}");
+    }
+
+    /// After `updateConfig` to a new owner set, the old owners' configuration is
+    /// stale and the new owners authorize under version 1. Another caller's
+    /// `updateConfig` reverts.
+    #[test]
+    fn update_config_rotates_the_owners() {
+        let k1 = Owner::K1(SigningKey::from_slice(&[0x87; 32]).unwrap());
+        let pq = Owner::Pq(PqSigner::from_seed(PqScheme::Falcon512, [0x88; 32]));
+        let new_owner = Owner::K1(SigningKey::from_slice(&[0x89; 32]).unwrap());
+        let config = account_config(&[&k1, &pq], 2, 0);
+        let account = config.account();
+        let update = |current: &TxBaseAccountConfig| Call {
+            to: ConfigurableAccountsStorage::ADDRESS,
+            value: U256::ZERO,
+            data: IConfigurableAccounts::updateConfigCall {
+                currentConfig: current.encoded().into(),
+                threshold: 1,
+                owners: vec![IConfigurableAccounts::Owner {
+                    owner: new_owner.address(),
+                    weight: 1,
+                }],
+            }
+            .abi_encode()
+            .into(),
+        };
+        let stranger = SigningKey::from_slice(&[0x8a; 32]).unwrap();
+        let stranger_address = Owner::K1(stranger.clone()).address();
+
+        let mut db = config_db(&[account, stranger_address]);
+        let receipt_builder = AlloyReceiptBuilder::default();
+        let chain_upgrades = ChainUpgrades::mainnet();
+        let mut executor =
+            build_upgrade_executor(&mut db, &receipt_builder, &chain_upgrades, BaseUpgrade::Zenith);
+
+        let rotate = config_tx(account, &config, &[&k1, &pq], 0, vec![update(&config)], 200_000);
+        executor.execute_transaction(&rotate).expect("rotation is included");
+        assert!(executor.receipts()[0].status(), "updateConfig succeeded");
+
+        let tx = TxBase {
+            chain_id: CONFIG_CHAIN_ID,
+            max_priority_fee_per_gas: CONFIG_PRIORITY_FEE,
+            max_fee_per_gas: CONFIG_MAX_FEE,
+            gas_limit: 300_000,
+            calls: vec![vec![update(&TxBaseAccountConfig { version: 1, ..config.clone() })]],
+            ..Default::default()
+        };
+        let (signature, recid) =
+            stranger.sign_prehash_recoverable(tx.sender_signature_hash().as_slice()).unwrap();
+        let sender_auth = [signature.to_bytes().as_slice(), &[recid.to_byte() + 27]].concat();
+        let signed = TxBaseSigned::new(tx, Bytes::from(sender_auth), Bytes::new());
+        let foreign = Recovered::new_unchecked(BaseTxEnvelope::Base(signed), stranger_address);
+        executor.execute_transaction(&foreign).expect("included, with a reverting call");
+        assert!(!executor.receipts()[1].status(), "only the account can update its configuration");
+
+        let stale = config_tx(account, &config, &[&k1, &pq], 1, transfer(1), 0);
+        let err = executor.execute_transaction(&stale).unwrap_err();
+        assert!(err.to_string().contains("stored configuration hash"), "got {err}");
+
+        let rotated = TxBaseAccountConfig {
+            version: 1,
+            threshold: 1,
+            owners: vec![TxBaseAccountOwner { owner: new_owner.address(), weight: 1 }],
+            ..config
+        };
+        let fresh = config_tx(account, &rotated, &[&new_owner], 1, transfer(1), 0);
+        executor.execute_transaction(&fresh).expect("the new owner authorizes under version 1");
+        drop(executor);
+        assert_eq!(stored_config_hash(&mut db, account), rotated.hash());
+    }
+
+    /// Before `PqTransactionAuth` block execution rejects the
+    /// configurable-account authenticator, and its precompile is not installed.
+    #[test]
+    fn configurable_accounts_are_rejected_before_activation() {
+        let k1 = Owner::K1(SigningKey::from_slice(&[0x8b; 32]).unwrap());
+        let pq = Owner::Pq(PqSigner::from_seed(PqScheme::Falcon512, [0x8c; 32]));
+        let config = account_config(&[&k1, &pq], 2, 0);
+        let account = config.account();
+        let tx = config_tx(account, &config, &[&k1, &pq], 0, transfer(1), 0);
+
+        let mut db = config_db(&[account]);
+        let receipt_builder = AlloyReceiptBuilder::default();
+        let chain_upgrades = ChainUpgrades::mainnet();
+        let mut executor = build_upgrade_executor(
+            &mut db,
+            &receipt_builder,
+            &chain_upgrades,
+            BaseUpgrade::Everest,
+        );
+        let err = executor.execute_transaction(&tx).unwrap_err();
+        assert!(err.to_string().contains("unsupported authenticator"), "got {err}");
+        assert!(executor.evm().precompiles().get(&ConfigurableAccountsStorage::ADDRESS).is_none());
     }
 
     // ---- Gas-limit billing (BaseFeature::GasLimitBilling) ----

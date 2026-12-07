@@ -51,7 +51,7 @@ use alloc::{boxed::Box, rc::Rc};
 use alloy_evm::{Database as AlloyDatabase, EvmInternals};
 use alloy_primitives::{Address, B256, Bytes, U256, address};
 use base_common_consensus::{Predeploys, TxBaseConstants};
-use base_common_precompiles::{NonceManagerStorage, TxContextStorage};
+use base_common_precompiles::{ConfigurableAccountsStorage, NonceManagerStorage, TxContextStorage};
 use base_execution_base_tx::{
     FeeCheck, FeeError, IntrinsicGas, NonceMode, NonceValidator, ResolvedSender,
     TransactionAuthorizer, TxBaseGasSchedule,
@@ -1015,9 +1015,11 @@ impl TxBaseExecutor {
             // transaction, so these earlier writes never persist for a rejected
             // transaction.
 
-            // 1. Validate the nonce against the pre-transaction state, before any
+            // 1. Reject a malformed auth blob before any signature work, then
+            //    validate the nonce against the pre-transaction state, before any
             //    authentication or delegation work, so a stale transaction fails
             //    on a single read.
+            TransactionAuthorizer::check(signed, pq_auth).map_err(BaseTransactionError::base_tx)?;
             let resolved_sender =
                 ResolvedSender::resolve(signed).map_err(BaseTransactionError::base_tx)?;
             let sender = resolved_sender.account();
@@ -1034,11 +1036,27 @@ impl TxBaseExecutor {
             )
             .map_err(BaseTransactionError::base_tx)?;
 
-            // 2. Authenticate the sender and payer by secp256k1 recovery or
-            //    post-quantum verification. This reads no state.
+            // 2. Authenticate the sender and payer by secp256k1 recovery,
+            //    post-quantum verification or configurable-account owner
+            //    signatures. This reads no state.
             let authorized = TransactionAuthorizer::authorize(signed, resolved_sender, pq_auth)
                 .map_err(BaseTransactionError::base_tx)?;
             let payer = authorized.payer;
+
+            // 2b. A configurable sender or payer must have authorized under the
+            //     configuration stored for it. Its first included transaction
+            //     records that configuration's hash; like the nonce advance, the
+            //     write is outside the calls' checkpoints and survives a revert.
+            for claim in authorized.account_configs() {
+                let mut accounts = ConfigurableAccountsStorage::new(sctx);
+                let stored =
+                    accounts.config_hash(claim.account).map_err(BaseTransactionError::base_tx)?;
+                if claim.check(stored).map_err(BaseTransactionError::base_tx)? {
+                    accounts
+                        .initialize_config_hash(claim.account, claim.config_hash)
+                        .map_err(BaseTransactionError::base_tx)?;
+                }
+            }
 
             // 3. Install the delegation indicator.
             if let Some(delegation) = &authorized.delegation {
@@ -4197,6 +4215,22 @@ mod tests {
                 assert!(err.to_string().contains(reason), "{scheme:?}: got {err}");
             }
         }
+    }
+
+    /// Block execution rejects a malformed auth blob before any other check:
+    /// an open payer signature of the wrong length is reported even when the
+    /// nonce is also stale, so no signature is recovered for it.
+    #[test]
+    fn malformed_payer_auth_is_rejected_before_the_nonce_and_signature_work() {
+        let key = signing_key(0x9d);
+        let sender = eoa_address(&key);
+        let tx =
+            TxBase { payer: Some(TxBaseConstants::OPEN_PAYER), nonce_sequence: 7, ..base_tx() };
+        let sender_auth = eoa_sig(&key, tx.sender_signature_hash());
+        let signed = TxBaseSigned::new(tx, sender_auth, Bytes::from(vec![0x1b; 64]));
+        let mut evm = evm_with(U256::from(10u64).pow(U256::from(18u64)), sender);
+        let err = evm.transact_raw(into_base_tx(&signed)).unwrap_err();
+        assert!(err.to_string().contains("open payer signature"), "got {err}");
     }
 
     /// Estimation prices a post-quantum sender from its authenticator and blob

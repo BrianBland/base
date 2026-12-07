@@ -1,7 +1,9 @@
 //! Base transaction intrinsic gas: the total cost to include an AA transaction.
 
 use alloy_primitives::Address;
-use base_common_consensus::{AccountChange, TxBaseConstants, TxBasePqAuth, TxBaseSigned};
+use base_common_consensus::{
+    AccountChange, TxBaseConfigAuth, TxBaseConstants, TxBasePqAuth, TxBaseSigned,
+};
 
 use crate::TxBaseGasSchedule;
 
@@ -201,22 +203,42 @@ impl IntrinsicGas {
     /// The authentication gas of a named sender's or payer's auth blob:
     ///
     /// ```text
-    /// auth_cost(k1) = AUTH_EXEC_K1 + COLD_SLOAD
-    /// auth_cost(pq) = AUTH_EXEC[scheme] + COLD_SLOAD + AUTH_BYTE_COST * len(auth)
+    /// auth_cost(k1)     = AUTH_EXEC_K1 + COLD_SLOAD
+    /// auth_cost(pq)     = AUTH_EXEC[scheme] + COLD_SLOAD + AUTH_BYTE_COST * len(auth)
+    /// auth_cost(config) = COLD_SLOAD + CONFIG_SLOAD_COST + AUTH_BYTE_COST * len(auth)
+    ///                     + sum of AUTH_EXEC[scheme] over the owner signatures
     /// ```
     ///
-    /// The scheme is read from the authenticator and the length is the whole
-    /// blob's. A blob selecting no post-quantum scheme is priced as k1;
-    /// authorization rejects every blob that is not well formed.
+    /// The cost is read from the authenticator, the whole blob's length and,
+    /// for a configurable account, the scheme of each signature entry, so a
+    /// blob with correctly sized dummy signatures prices the same as the signed
+    /// one. A blob selecting no other authenticator is priced as k1; a
+    /// malformed configurable-account blob is priced without signatures.
+    /// Authorization rejects every blob that is not well formed.
     #[must_use]
     pub fn named_auth_cost(auth: &[u8]) -> u64 {
+        let auth_len = u64::try_from(auth.len()).unwrap_or(u64::MAX);
+        let byte_cost = TxBaseGasSchedule::AUTH_BYTE_COST.saturating_mul(auth_len);
+        if TxBaseConfigAuth::is_selected_by(auth) {
+            let signatures_exec = TxBaseConfigAuth::parse(auth).map_or(0, |parsed| {
+                parsed.signatures.iter().fold(0u64, |total, signature| {
+                    let exec = signature
+                        .scheme()
+                        .map_or(TxBaseGasSchedule::AUTH_EXEC_K1, TxBaseGasSchedule::auth_exec);
+                    total.saturating_add(exec)
+                })
+            });
+            return TxBaseGasSchedule::COLD_SLOAD
+                .saturating_add(TxBaseGasSchedule::CONFIG_SLOAD_COST)
+                .saturating_add(byte_cost)
+                .saturating_add(signatures_exec);
+        }
         let Some(scheme) = TxBasePqAuth::scheme_of(auth) else {
             return TxBaseGasSchedule::K1_AUTH_COST;
         };
-        let auth_len = u64::try_from(auth.len()).unwrap_or(u64::MAX);
         TxBaseGasSchedule::auth_exec(scheme)
             .saturating_add(TxBaseGasSchedule::COLD_SLOAD)
-            .saturating_add(TxBaseGasSchedule::AUTH_BYTE_COST.saturating_mul(auth_len))
+            .saturating_add(byte_cost)
     }
 
     /// Standard EIP-2028 and EIP-7623 floor data costs of a payload with the
@@ -515,6 +537,55 @@ mod tests {
         let gas = intrinsic(&signed(tx, auth.clone(), auth));
         assert_eq!(gas.sender_auth, K1_AUTH);
         assert_eq!(gas.payer_auth_cost, K1_AUTH);
+    }
+
+    /// The spec's configurable-account `auth_cost` for a 2-of-2 account with a
+    /// secp256k1 owner and a post-quantum owner, priced from dummy signatures
+    /// of the right size: `2,100 + 2,100 + 16 * len + 3,000 + AUTH_EXEC[pq]`.
+    /// Falcon-512's 1,763-byte blob costs 38,408 and leanSPHINCS's 7,972-byte
+    /// blob 140,752, as sender and as payer.
+    #[test]
+    fn configurable_account_authentication_follows_the_spec_formula() {
+        let config = base_common_consensus::TxBaseAccountConfig {
+            salt: alloy_primitives::B256::ZERO,
+            version: 0,
+            threshold: 2,
+            owners: vec![
+                base_common_consensus::TxBaseAccountOwner {
+                    owner: Address::repeat_byte(0x01),
+                    weight: 1,
+                },
+                base_common_consensus::TxBaseAccountOwner {
+                    owner: Address::repeat_byte(0x02),
+                    weight: 1,
+                },
+            ],
+        };
+        for (scheme, pq_exec, len, expected) in [
+            (PqScheme::Falcon512, 3_000, 1_763, 38_408),
+            (PqScheme::LeanSphincs, 6_000, 7_972, 140_752),
+        ] {
+            let auth = TxBaseConfigAuth::encode(&config, &[&[0xab; 65], &pq_auth(scheme)]);
+            assert_eq!(auth.len(), len);
+            assert_eq!(expected, 2_100 + 2_100 + 16 * len as u64 + 3_000 + pq_exec);
+
+            let tx = TxBase {
+                sender: Some(ACCOUNT),
+                payer: Some(Address::repeat_byte(0x22)),
+                ..Default::default()
+            };
+            let gas = intrinsic(&signed(tx, auth.clone(), auth.clone()));
+            assert_eq!(gas.sender_auth, expected, "{scheme:?} sender");
+            assert_eq!(gas.payer_auth_cost, expected, "{scheme:?} payer");
+
+            let mut malformed = auth;
+            malformed.push(0);
+            assert_eq!(
+                IntrinsicGas::named_auth_cost(&malformed),
+                2_100 + 2_100 + 16 * malformed.len() as u64,
+                "a malformed blob is priced without signatures"
+            );
+        }
     }
 
     /// k1 auth bytes are covered by the k1 authentication cost: they change

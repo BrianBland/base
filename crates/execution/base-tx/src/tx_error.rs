@@ -28,7 +28,8 @@ pub enum TxAuthError {
 
     /// A named sender or payer selects an authenticator other than
     /// [`K1_AUTHENTICATOR`](base_common_consensus::TxBaseConstants::K1_AUTHENTICATOR),
-    /// or a post-quantum one before `PqTransactionAuth` is active.
+    /// a post-quantum one and the configurable-account one, or one of the
+    /// latter before `PqTransactionAuth` is active.
     #[error("unsupported authenticator")]
     UnsupportedAuthenticator,
 
@@ -38,7 +39,8 @@ pub enum TxAuthError {
     MalformedPqAuth,
 
     /// A named sender or payer's native secp256k1 signature was malformed or
-    /// did not recover, or its post-quantum signature did not verify.
+    /// did not recover, or a post-quantum signature (its own or an owner's)
+    /// did not verify.
     #[error("signature could not be recovered or verified")]
     SignatureRecovery,
 
@@ -46,6 +48,43 @@ pub enum TxAuthError {
     /// public key controls, a different address than the one named.
     #[error("signature does not recover to the named account")]
     SignerMismatch,
+
+    /// A named sender or payer's configurable-account auth blob is malformed:
+    /// bad RLP, trailing bytes, a configuration outside the limits, no or more
+    /// than eight signatures, or a signature of the wrong length.
+    #[error("malformed configurable-account authorization")]
+    MalformedConfigAuth,
+
+    /// A version-0 configuration does not derive the named account.
+    #[error("configuration does not derive the named account")]
+    ConfigAccountMismatch,
+
+    /// A configurable-account signature resolves to an address that is not an
+    /// owner, including a secp256k1 signature over the wrong digest.
+    #[error("signer is not an owner of the configurable account")]
+    NotAnOwner,
+
+    /// Two configurable-account signatures resolve to the same owner.
+    #[error("owner signed twice")]
+    DuplicateSigner,
+
+    /// Configurable-account signatures are not in ascending owner order.
+    #[error("signatures are not in ascending owner order")]
+    SignersNotAscending,
+
+    /// The threshold was already met before the last signature.
+    #[error("superfluous signature after the threshold is met")]
+    SuperfluousSignature,
+
+    /// The signers' weights do not reach the threshold.
+    #[error("signer weights do not reach the threshold")]
+    ThresholdNotMet,
+
+    /// The configuration does not match the configuration hash stored for the
+    /// account: a stale configuration, or a first transaction whose
+    /// configuration is not version 0.
+    #[error("configuration does not match the stored configuration hash")]
+    StaleAccountConfig,
 
     /// More than [`base_common_consensus::TxBaseConstants::MAX_ACCOUNT_CHANGES_PER_TX`]
     /// account changes in a single transaction.

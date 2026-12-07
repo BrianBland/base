@@ -96,3 +96,8 @@ pub use tx_context::{ITransactionContext, TxContext, TxContextStorage};
 
 mod nonce;
 pub use nonce::{INonceManager, NonceManager, NonceManagerStorage};
+
+mod configurable_accounts;
+pub use configurable_accounts::{
+    ConfigurableAccounts, ConfigurableAccountsStorage, IConfigurableAccounts,
+};

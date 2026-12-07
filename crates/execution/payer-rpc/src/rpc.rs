@@ -70,19 +70,20 @@ where
         self.provider.chain_spec().chain().id()
     }
 
-    /// Rejects the call unless Everest is active at the latest block.
-    fn check_everest(&self) -> RpcResult<()> {
+    /// Rejects the call unless Everest is active at the latest block, returning
+    /// that block's timestamp.
+    fn check_everest(&self) -> RpcResult<u64> {
         let header = self.provider.latest_header().map_err(|error| {
             warn!(error = %error, "failed to read latest header for payer fork gate");
             PayerRejection::temporarily_unavailable("failed to resolve latest header")
         })?;
         header
-            .filter(|header| {
+            .map(|header| header.timestamp())
+            .filter(|timestamp| {
                 self.provider
                     .chain_spec()
-                    .is_feature_active_at_timestamp(BaseFeature::Eip8430, header.timestamp())
+                    .is_feature_active_at_timestamp(BaseFeature::Eip8430, *timestamp)
             })
-            .map(|_| ())
             .ok_or_else(|| invalid_params(PAYER_PRE_EVEREST_RPC_ERROR))
     }
 
@@ -94,11 +95,20 @@ where
     /// payment with a more specific rejection than the node could, such as
     /// `SENDER_BALANCE_INSUFFICIENT` with other offers to switch to. A nonce that cannot be read
     /// passes the transaction on, since the payer checks it too.
-    async fn check_transaction(&self, raw: &[u8]) -> RpcResult<()> {
-        let transaction = PayerTransaction::decode(raw, self.chain_id()).map_err(|error| {
-            debug!(error = %error, "rejected payer_sendTransaction transaction before forward");
-            PayerRejection::invalid_transaction(error)
-        })?;
+    ///
+    /// The sender is authenticated as at `timestamp`, the latest block's, so a
+    /// post-quantum or configurable-account sender is accepted once
+    /// `PqTransactionAuth` is active there.
+    async fn check_transaction(&self, raw: &[u8], timestamp: u64) -> RpcResult<()> {
+        let pq_auth = self
+            .provider
+            .chain_spec()
+            .is_feature_active_at_timestamp(BaseFeature::PqTransactionAuth, timestamp);
+        let transaction =
+            PayerTransaction::decode(raw, self.chain_id(), pq_auth).map_err(|error| {
+                debug!(error = %error, "rejected payer_sendTransaction transaction before forward");
+                PayerRejection::invalid_transaction(error)
+            })?;
         let Some((sender, nonce_key)) = transaction.nonce_channel() else {
             return Ok(());
         };
@@ -143,12 +153,12 @@ where
     }
 
     async fn send_transaction(&self, request: Value) -> RpcResult<Value> {
-        self.check_everest()?;
+        let timestamp = self.check_everest()?;
         let raw = PayerRequestFilter::validate_send_transaction(&request).map_err(|error| {
             debug!(error = %error, "rejected payer_sendTransaction before forward");
             invalid_params(error)
         })?;
-        self.check_transaction(&raw).await?;
+        self.check_transaction(&raw, timestamp).await?;
         self.forward("payer_sendTransaction", &request).await
     }
 }

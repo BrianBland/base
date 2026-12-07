@@ -31,5 +31,10 @@ pub use signed::{TxBaseSigned, TxBaseStaticError, TxBaseTimestampError};
 mod pq_auth;
 pub use pq_auth::TxBasePqAuth;
 
+mod config_auth;
+pub use config_auth::{
+    TxBaseAccountConfig, TxBaseAccountOwner, TxBaseConfigAuth, TxBaseOwnerSignature,
+};
+
 mod structure;
 pub use structure::{TxBaseStructuralError, TxBaseStructure};

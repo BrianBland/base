@@ -11,8 +11,9 @@ use revm::{
 
 use crate::{
     ActivationAdminConfig, ActivationRegistry, B20Factory, BasePrecompileSpec, BerylLookup,
-    NonceManager, NoopPrecompileCallObserver, PolicyRegistryPrecompile, PqVerifyPrecompiles,
-    PrecompileCallObserver, TxContext, UpgradeGatedStorageFeatures, bls12_381, bn254_pair,
+    ConfigurableAccounts, NonceManager, NoopPrecompileCallObserver, PolicyRegistryPrecompile,
+    PqVerifyPrecompiles, PrecompileCallObserver, TxContext, UpgradeGatedStorageFeatures, bls12_381,
+    bn254_pair,
 };
 
 /// Static Base precompile table for a [`BasePrecompileSpec`].
@@ -260,6 +261,9 @@ impl<S: BasePrecompileSpec> BasePrecompiles<S> {
         if self.spec.upgrade().is_feature_enabled(BaseFeature::NonceManagerPrecompile) {
             NonceManager::install(&mut precompiles, self.spec.upgrade());
         }
+        if self.spec.upgrade().is_feature_enabled(BaseFeature::PqTransactionAuth) {
+            ConfigurableAccounts::install(&mut precompiles, self.spec.upgrade());
+        }
         precompiles
     }
 }
@@ -287,7 +291,8 @@ mod tests {
 
     use crate::{
         ActivationRegistryStorage, B20FactoryStorage, B20Variant, BasePrecompiles,
-        NonceManagerStorage, PolicyRegistryStorage, TxContextStorage, bls12_381, bn254_pair,
+        ConfigurableAccountsStorage, NonceManagerStorage, PolicyRegistryStorage, TxContextStorage,
+        bls12_381, bn254_pair,
     };
 
     type TestPrecompiles = BasePrecompiles<BaseUpgrade>;
@@ -674,6 +679,18 @@ mod tests {
         let precompiles = BasePrecompiles::new_with_spec(spec).install();
 
         assert_eq!(precompiles.get(&NonceManagerStorage::ADDRESS).is_some(), expected);
+    }
+
+    #[rstest]
+    #[case::everest(BaseUpgrade::Everest, false)]
+    #[case::zenith(BaseUpgrade::Zenith, true)]
+    fn configurable_accounts_are_installed_from_pq_transaction_auth(
+        #[case] spec: BaseUpgrade,
+        #[case] expected: bool,
+    ) {
+        let precompiles = BasePrecompiles::new_with_spec(spec).install();
+
+        assert_eq!(precompiles.get(&ConfigurableAccountsStorage::ADDRESS).is_some(), expected);
     }
 
     #[test]

@@ -116,6 +116,9 @@ impl TxBaseGasSchedule {
     /// EIP-2028 non-zero calldata byte, as the key and signature bytes are high
     /// entropy. A secp256k1 blob is not metered per byte.
     pub const AUTH_BYTE_COST: u64 = 16;
+    /// One cold read of a configurable account's stored configuration hash,
+    /// charged once per configurable-account auth blob.
+    pub const CONFIG_SLOAD_COST: u64 = Self::COLD_SLOAD;
 
     /// Verification gas of `scheme`, `AUTH_EXEC[scheme]`.
     pub const fn auth_exec(scheme: PqScheme) -> u64 {

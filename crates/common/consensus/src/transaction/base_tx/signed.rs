@@ -38,7 +38,8 @@ pub struct TxBaseSigned {
     /// On the EOA path (`tx.sender == None`) this is a 65-byte ECDSA signature
     /// (`r || s || v`) over [`TxBase::sender_signature_hash`].
     /// On the named-sender path (`tx.sender == Some(_)`) this is
-    /// `K1_AUTHENTICATOR(20) || r || s || v` or a [`super::TxBasePqAuth`].
+    /// `K1_AUTHENTICATOR(20) || r || s || v`, a [`super::TxBasePqAuth`] or a
+    /// [`super::TxBaseConfigAuth`].
     sender_auth: Bytes,
     /// Payer authentication payload, or empty for self-pay.
     ///
@@ -48,8 +49,8 @@ pub struct TxBaseSigned {
     ///
     /// - Open payer mode: a raw 65-byte `r || s || v` signature, from which the
     ///   payer is recovered.
-    /// - Named payer: `K1_AUTHENTICATOR(20) || r || s || v` or a
-    ///   [`super::TxBasePqAuth`].
+    /// - Named payer: `K1_AUTHENTICATOR(20) || r || s || v`, a
+    ///   [`super::TxBasePqAuth`] or a [`super::TxBaseConfigAuth`].
     ///
     /// When `tx.payer.is_none()` this is empty.
     payer_auth: Bytes,
