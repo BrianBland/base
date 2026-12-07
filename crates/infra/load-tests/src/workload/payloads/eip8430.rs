@@ -40,8 +40,22 @@ impl Payload for Eip8430TransferPayload {
 pub struct Eip8430NamedTransferPayload(pub crate::NamedAuthKind);
 
 impl Eip8430NamedTransferPayload {
-    /// Ceiling for single-call value transfers, including named auth and first-use account costs.
-    pub const GAS_LIMIT: u64 = 300_000;
+    /// Largest declared ceiling of any named workload.
+    pub const GAS_LIMIT: u64 = 200_000;
+
+    /// Declared ceiling for one value transfer under `kind`.
+    ///
+    /// Gas-limit billing charges a block for the declared limit, so each workload declares what its
+    /// authentication needs plus a margin rather than one shared ceiling; otherwise every workload
+    /// would fill blocks at the same rate and their costs could not be compared.
+    pub const fn gas_limit(kind: crate::NamedAuthKind) -> u64 {
+        match kind {
+            crate::NamedAuthKind::NamedK1 => 40_000,
+            crate::NamedAuthKind::Falcon512 => 70_000,
+            crate::NamedAuthKind::Config2Of2Falcon512 => 110_000,
+            crate::NamedAuthKind::LeanSphincs => Self::GAS_LIMIT,
+        }
+    }
 }
 
 #[async_trait]
@@ -55,7 +69,7 @@ impl Payload for Eip8430NamedTransferPayload {
     }
 
     fn generate(&self, rng: &mut SeededRng, from: Address, to: Address) -> TransactionRequest {
-        Eip8430TransferPayload.generate(rng, from, to).with_gas_limit(Self::GAS_LIMIT)
+        Eip8430TransferPayload.generate(rng, from, to).with_gas_limit(Self::gas_limit(self.0))
     }
 }
 
