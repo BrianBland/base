@@ -624,6 +624,10 @@ impl LocalBenchmarkArgs {
                 }
                 TxTypeConfig::Transfer
                 | TxTypeConfig::Eip8430Transfer
+                | TxTypeConfig::Eip8430TransferNamedK1
+                | TxTypeConfig::Eip8430TransferFalcon512
+                | TxTypeConfig::Eip8430TransferLeansphincs
+                | TxTypeConfig::Eip8430TransferConfig2of2Falcon512
                 | TxTypeConfig::X402
                 | TxTypeConfig::TokenMove { .. }
                 | TxTypeConfig::Calldata { .. }
