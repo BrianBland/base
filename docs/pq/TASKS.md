@@ -33,7 +33,7 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 | C6 | Part 0: C2 review fixes. Part 1: configurable accounts (Tempo model): config-hash precompile `0x8130…aa03`, multi-owner auth, `updateConfig` | builder (Opus 5.5) | running | Spec section 4 |
 | FIX-C4 | Review fixes for PQ block signing (7 findings) | builder (Opus 5.5) | running | |
 | V1 | Workspace-wide validation on Linux | orchestrator | complete for `6919f7b8e1` | `cargo check --workspace --all-targets --locked` passes on the devbox. It cannot run on the Mac: the `sqlx_macros` proc-macro library fails to load there in every checkout, which blocks every crate that depends on `sqlx`, including the node binaries |
-| T1A | End-to-end action tests (in-memory sequencer, batcher, L1, verifier) for PQ transactions, payer, precompiles, 2-of-2 contract, PQ-signed unsafe blocks; L1 DA measurements | builder (GPT Sol 6.2) | running | The only end-to-end tier that runs without containers |
+| T1A | End-to-end action tests (in-memory sequencer, batcher, L1, verifier) for PQ transactions, payer, precompiles, 2-of-2 contract, PQ-signed unsafe blocks; L1 DA measurements | builder (GPT Sol 6.2) | complete | Committed `4443e7d202`. Builder reports 11 PQ cases pass, fail with Zenith off, and the verifier rejects an injected pre-Zenith batch. Not yet re-run by the orchestrator. [DA report](reports/da-measurements.md) |
 | W1 | PQ playground website: in-browser keys (WebAssembly from the node crates), faucet, PQ transactions, precompiles, 2-of-2, recovery tab | builder (Opus 5.5) | running | Owner request. Recovery proving is a hook until X2 lands |
 | C7 | Load-test PQ signers | builder | planned | after C6 |
 
@@ -42,10 +42,10 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 | ID | Task | Owner | Status | Notes |
 |---|---|---|---|---|
 | X1a | Measure leanVM leanSPHINCS aggregation (prove time, proof size, memory, verify) | builder (GPT Sol 6.2) | complete | [Report](reports/leanvm-aggregation.md). Orchestrator spot-checked the N=500 row against the raw log. All timings taken at load average 13 to 42 on 14 cores, so they are upper-ish bounds, not capacity |
-| X1b | leanVM aggregation scaling on the quiet 16-core devbox: time and memory against N, threads, concurrent proofs, recursion, throughput at 16 and 32 threads | builder (GPT Sol 6.2) writes the script, orchestrator runs it | running | Owner questions. Subagent sandboxes cannot reach the devbox, so the orchestrator executes remote runs |
+| X1b | leanVM aggregation scaling on the quiet 16-core devbox: time and memory against N, threads, concurrent proofs, recursion, throughput at 16 and 32 threads | builder (GPT Sol 6.2) writes the script, orchestrator runs it | running | Round 1 done (size sweep to 4,096, most of thread scaling); results below. Round 2 (concurrent processes) running |
 | X1 | Signature segregation and STARK aggregation of leanSPHINCS Base transaction signatures | builder | planned | Design in Stretch findings; needs X1b |
 | X2a | Spike: leanVM proof of BIP-32 derivation (SHA-512 in zkDSL, Schnorr link, zero-knowledge check) | builder (Opus 5.5) | complete | [Report](reports/seed-recovery-spike.md). The circuit works and is cheap; leanVM does not hide the witness. Owner decision needed, see Open decisions |
-| X2b | Choose a witness-hiding, hash-based prover for seed ownership and prove the BIP-32 statement end to end (RISC Zero is the first candidate; survey includes SP1, OpenVM, ZisK, Plonky3) | builder (Opus 5.5) writes, orchestrator runs on devbox | running | Owner asked for a hiding circuit; slow local proving is acceptable. Statement follows Buterin's recovery-fork post |
+| X2b | Choose a witness-hiding, hash-based prover for seed ownership and prove the BIP-32 statement end to end | builder (Opus 5.5) writes, orchestrator runs on devbox | running | Working choice: RISC Zero 3.1.0 STARK receipt, hiding evidence still to be confirmed. Owner asked about OpenVM and other Ethereum provers: from a first web check none documents a hiding proof without an elliptic-curve wrap; the builder is confirming from primary sources. Node side stays prover-agnostic |
 | X2 | secp256k1 account recovery transaction verified by the node | builder | planned | needs X2b and C6 |
 
 ## Phase 3: devnet, measurement, docs
@@ -152,10 +152,58 @@ Decisions taken by the orchestrator (say so to change any):
 |---|---|---|
 | Seed recovery prover, given leanVM has no zero knowledge | (1) Build the recovery transaction on leanVM anyway for one hardened step, documented as unsafe for production until leanVM gains hiding. (2) Move the same circuit to a prover that hides the witness. (3) Drop recovery from the prototype | (1), started after C2 lands. The transaction type and verifier hook are the same either way |
 
+## Aggregation scaling on the devbox (X1b round 1)
+
+leanVM at `b813e679`, experimental prover, rate 1/2, AMD Ryzen AI Max+ 395 (16 cores, 32 threads, AVX-512),
+median of 5, load average 2.3 to 7.3 from the live mainnet node. Analysed by the orchestrator from the raw
+results; the builder's full report follows round 2.
+
+| leanSPHINCS signatures | Prove, 32 threads | Prove, 16 threads | Peak memory | Proof bytes | Verify |
+|---|---|---|---|---|---|
+| 1 | 37 ms | 33 ms | 0.3 GB | 236,304 | 7.4 ms |
+| 32 | 89 ms | 90 ms | 0.6 GB | 259,008 | 7.8 ms |
+| 64 | 121 ms | 139 ms | 0.9 GB | 278,336 | 7.9 ms |
+| 128 | 200 ms | 297 ms | 1.6 GB | 289,888 | 8.2 ms |
+| 256 | 354 ms | 432 ms | 3.1 GB | 299,328 | 8.0 ms |
+| 512 | 669 ms | 954 ms | 5.7 GB | 312,496 | 8.2 ms |
+| 1,024 | 1.32 s | 1.45 s | 10.9 GB | 334,736 | 8.4 ms |
+| 2,048 | 2.57 s | 2.85 s | 21.4 GB | 346,624 | 8.7 ms |
+| 4,096 | 4.92 s | 5.21 s | 43.2 GB | 361,520 | 9.0 ms |
+
+- **Proving time is linear in the number of signatures** above about 128: fitted exponent 0.93 to 0.96 on
+  32 threads over 128 to 4,096, about 1.2 to 1.3 ms per signature. Below 128 a fixed cost of about 35 ms
+  dominates.
+- **Memory is linear:** fitted exponent 0.94, about 10.5 MB per signature. 4,096 signatures need 43 GB.
+- **Proof size grows logarithmically:** about 12 KB per doubling above 128 signatures.
+- **Verification is nearly flat:** 7.4 ms for one signature, 9.0 ms for 4,096.
+- **Threads inside one proof scale poorly past 8.** At 512 signatures: 5.27 s on 1 thread, 1.03 s on 8,
+  0.67 s on 32, so 32 threads give 7.9 times one thread. One thread proves about 86 to 111 signatures per
+  second. Whether 16 independent single-thread provers reach 16 times that is what round 2 measures.
+- **One prover on this machine sustains about 800 signatures per second**, and a block's worth of up to 128
+  leanSPHINCS signatures is proven in 200 ms, one block time after the block exists.
+
+## L1 data per transaction (T1A)
+
+Production batcher, single batches, Brotli quality 9, 100 distinct transfers per batch, measured through the
+in-memory sequencer, batcher, L1 and verifier.
+
+| Transaction | Raw bytes | Bytes posted to L1 | Against EIP-1559 | Transactions per blob |
+|---|---|---|---|---|
+| EIP-1559 transfer, secp256k1 | 112 | 88.6 | 1× | 1,467 |
+| Base transaction, bare secp256k1 | 123 | 87.7 | 1× | 1,482 |
+| Base transaction, named secp256k1 | 163 | 109.1 | 1.2× | 1,192 |
+| Base transaction, Falcon-512 sender | 1,663 | 1,600.3 | 18× | 81 |
+| Base transaction, secp256k1 sender + Falcon-512 payer | 1,729 | 1,665.4 | 19× | 78 |
+| Base transaction, leanSPHINCS sender | 7,872 | 7,875.9 | 89× | 16.5 |
+
+PQ signatures and keys do not compress. Computed, not run: leanSPHINCS with signatures replaced by one
+290 KB proof per batch is 3,029 bytes per transaction at 100 per batch, 419 at 1,000 and 158 at 10,000;
+Falcon-512 with public keys registered once is 766.
+
 ## Measurements on the devbox (M1, first pass)
 
 AMD Ryzen AI Max+ 395, criterion, commit `6919f7b8e1`, one run, 1-minute load average 5.8 to 8.3 from the
-live mainnet node and a concurrent build, so treat the last digit as soft. A second run is queued.
+live mainnet node and a concurrent build. A second run at load 3 to 4 agreed within 4%.
 
 | Operation | secp256k1 | Falcon-512 | leanSPHINCS |
 |---|---|---|---|
