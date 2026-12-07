@@ -267,8 +267,108 @@ encryption. They are classical and are listed in `REPORT.md` as follow-up work.
 
 ## 8. Stretch: signature aggregation and seed-ownership recovery
 
-Specified in their own sections once the measurements in `TASKS.md` items X1a and X2a decide their
-shape.
+Status: design only. Nothing in this section is implemented. Numbers marked "measured" come from
+`reports/leanvm-aggregation.md`; they were taken on a loaded machine and are being re-measured.
+
+### 8.1 Segregated signatures and aggregate proofs
+
+A leanSPHINCS signature is 7,740 bytes. leanVM can replace any number of them with one proof of about
+240 to 330 KB (measured) that verifies in 5 to 11 ms (measured), but proving takes about 3 to 5 ms per
+signature on 14 cores (measured), far longer than a 200 ms block allows. The design therefore keeps
+signatures in unsafe blocks and removes them only where they are expensive: in L1 batches and in stored
+history.
+
+**Why not "block B without signatures, proof in block B+n".** Followers could not validate B until the
+proof arrived, so they would either build on unverified blocks or lag by n blocks, and an invalid B found
+late reorgs n blocks. Nothing below ever asks a node to accept a block it cannot check.
+
+**Consensus and network encodings.** Today the transaction hash and the transactions root cover both auth
+blobs. With `PqSignatureSegregation` active, a PQ auth blob has two encodings, the way blob transactions do:
+
+```text
+consensus encoding (transaction hash, transactions root, L1 batch):  authenticator || public_key
+network encoding (pool, unsafe-block gossip, local storage):         authenticator || public_key || signature
+```
+
+- The signature becomes a *witness*: required to admit a transaction to the pool and to import an unsafe
+  block, not part of the transaction hash. A side effect is that re-signing (Falcon signatures are
+  randomized) no longer changes the transaction hash.
+- An unsafe block is gossiped with every witness. A follower verifies each one natively (about 0.1 ms
+  for leanSPHINCS, measured) before adopting the block; a block with a missing or invalid witness is
+  invalid.
+- The sequencer never waits for a prover.
+
+**L1 batches.** The batcher posts transactions in consensus encoding and, for each batch, one of:
+
+1. an aggregate proof whose public claims are the ordered list of `(public_key, signature_hash)` for every
+   leanSPHINCS-authenticated sender and payer in the batch; or
+2. the raw witnesses, as a fallback.
+
+Derivation recomputes the claims from the transactions and verifies the proof (or the witnesses). A batch
+with neither, or with an invalid one, is an invalid batch. The fallback means liveness never depends on
+the prover: if proving falls behind, data cost degrades to today's and nothing stalls.
+
+Falcon-512 witnesses are always posted raw: leanVM has no Falcon verifier. A Falcon public key is 897
+bytes of every transaction; registering keys onchain once and naming them by address would cut a Falcon
+transaction to its 666-byte signature (not designed here).
+
+**Proving.** A proving service runs beside the batcher, off the block path, on dedicated cores. It proves
+leaf batches in separate processes (leanVM serializes proofs inside one process) and can merge leaves
+recursively. Its throughput, not the block time, bounds how many leanSPHINCS transactions per second can
+be aggregated; above it, the batcher falls back to raw witnesses for the excess.
+
+**Storage.** A node keeps witnesses in their own segment and may prune them once the batch that covers
+them is on L1 with a proof. History then costs about 32 bytes of public key per leanSPHINCS transaction
+plus one proof per batch.
+
+**What changes for verifiability.** A node syncing from L1 checks one proof per batch instead of each
+signature. It therefore also relies on the soundness of the proof system and the correctness of the
+aggregation program, both newer and less reviewed than the signature scheme, and a single historical
+transaction can no longer be authenticated on its own, only as part of its batch's claims. Unsafe-block
+verification is unchanged.
+
+### 8.2 Recovering a secp256k1 account with a proof of seed ownership
+
+This follows Buterin's recovery-fork proposal (ethresear.ch/t/18901): prove knowledge of a private
+preimage `x` and a hash function `hashes[i]` from an approved list such that
+`keccak(priv_to_pub(hashes[i](x)))[12:] = A`, with the new validation rule as a public input.
+
+**The proof must hide `x`.** `x` controls the same accounts on every other chain, and the proposal keeps
+it private even from an aggregator. leanVM proofs are not zero knowledge, so recovery uses a different
+prover (being selected; requirements: hash-based soundness, a documented hiding property, native
+verification in milliseconds, proving on one machine in minutes).
+
+**`x` must be the BIP-32 seed or the mnemonic, not a parent key.** Wallets export account-level extended
+public keys (key and chain code, typically at `m/44'/60'/0'`). A quantum attacker turns an exposed
+extended public key into the extended private key, which is a valid witness for any statement that
+starts at or below that level. Only a statement that starts from the seed excludes it.
+
+| `hash_id` | Witness | Derivation |
+|---|---|---|
+| 1 | BIP-32 seed (16 to 64 bytes) and a path of at most 10 indices | `HMAC-SHA512("Bitcoin seed", seed)`, then `CKDpriv` per index |
+| 2 | BIP-39 mnemonic, optional passphrase, and a path | `PBKDF2-HMAC-SHA512` (2,048 iterations) to the seed, then as 1 |
+
+Public values: `account` (20 bytes), `new_owner` (32 bytes, the configuration hash of the configurable
+account that takes over), `chain_id`, `hash_id`.
+
+**Transaction.** A Base transaction whose named sender is the account being recovered, with
+
+```text
+sender_auth = 0x813000000000000000000000000000000000aa04 || rlp([hash_id, new_config, proof])
+```
+
+It is authorized if the proof verifies for `(sender, config_hash(new_config), chain_id, hash_id)`. On
+inclusion the node stores `config_hash_of[sender] = config_hash(new_config)`; from then on the account
+transacts as a configurable account (section 4), and secp256k1 signatures from it are rejected in every
+transaction type. The transaction pays its own gas from the recovered account, or names a payer.
+
+- Binding `new_owner` in the proof stops a mempool observer from redirecting a recovery. Replaying the
+  same proof is harmless: it sets the same configuration.
+- Gas is the measured verification time priced like `ECRECOVER`, plus the per-byte charge of section 3.
+- Not covered: keys that were not derived through BIP-32; accounts whose public key was never revealed
+  and that never migrate (they stay safe only until they sign); and a chain-wide switch that disables
+  secp256k1 for accounts that have not migrated, which the proposal also calls for and which is a
+  governance decision outside this prototype.
 
 ## 9. Security notes
 
