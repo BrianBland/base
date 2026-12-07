@@ -272,8 +272,8 @@ than in isolation (4.5 ms per signature):
 
 The lag stayed near one second. This shows stability at a rate the load generator could reach, not the
 prover's ceiling; the ceiling is the 584 to 973 signatures per second measured above. The tool's own
-`queue_growing` flag reported true for this run although the queue shrank; that flag is wrong and has not
-been fixed.
+`queue_growing` flag reported true for this run although the queue shrank from 12 to 4 over it: the flag
+looks only at the last few windows, where the queue ticked up, so read the queue figures instead.
 
 ## 8. Seed-ownership recovery proof
 
