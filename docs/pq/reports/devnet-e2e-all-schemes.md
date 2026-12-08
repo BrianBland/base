@@ -21,6 +21,10 @@ later repriced to 175,000 and 161,000.
 The runner passed again, 63 of 63, after the devnet was rebuilt at `58d4766f47` (leanSPHINCS verification
 priced at 17,000 gas); the table below is from the first run.
 
+It passed a third time, 63 of 63, at `bd9e695d83`, with SLH-DSA-SHA2-128s verification repriced to 175,000
+gas and P-521 to 161,000. At that commit, on Linux: the workspace-wide compile check, the tests of every
+crate this work touches (including the node CLI's), and the aggregator's locked build all passed.
+
 ## Playground in a browser
 
 Headless Chrome driving the local playground against the devnet at `58d4766f47`, one run:
