@@ -8,7 +8,7 @@ This is the summary of a one-day prototype. The design is in [SPEC.md](SPEC.md),
 
 | Area | State | Evidence |
 |---|---|---|
-| Falcon-512, leanSPHINCS, SLH-DSA-SHA2-128s and P-521 (classical) as Base transaction (type `0x79`) signature schemes, for named senders and named payers | Works on a devnet | [End-to-end runner, 63 of 63 steps](reports/devnet-e2e-all-schemes.md); in-memory sequencer, batcher, L1 and verifier tests for the first two |
+| Falcon-512, leanSPHINCS, SLH-DSA-SHA2-128s and P-521 (classical) as Base transaction (type `0x79`) signature schemes, for named senders and named payers | Works on a devnet | [End-to-end runner, 69 of 69 steps including the key registry](reports/devnet-e2e-all-schemes.md); in-memory sequencer, batcher, L1 and verifier tests for the first two |
 | Falcon-512 public key registry: register a key once, then send the signature alone | Works on a devnet, from the runner, the load test and the playground | Runner steps, load runs to 10,000 TPS offered, browser drive; independent review, findings fixed |
 | SHRINCS | **Not implemented** | No Rust implementation matched the specification's test vectors |
 | Verify precompiles at `0x…0201`, `0x…0202`, `0x…0203` and `0x…0205` | Works on a devnet | Same runs; independent reviews, findings fixed |
@@ -50,21 +50,23 @@ having. Move them to 2-of-2 configurable accounts once that code has cleared rev
 
 ### 2-of-2 accounts: native, not a contract
 
-The native account cost 60,128 gas for a Falcon-512 2-of-2 transfer against 116,199 for the Solidity
-contract, and 162,472 against 410,122 for leanSPHINCS. Keep the contract as the reference for what the
-precompiles cost to use from Solidity.
+The native account cost 60,128 gas for a Falcon-512 2-of-2 transfer against 116,184 for the Solidity
+contract, and 162,472 against 410,304 for leanSPHINCS (both recorded with leanSPHINCS verification at
+6,000). Keep the contract as the reference for what the precompiles cost to use from Solidity.
 
 ### Gas
 
-| Operation | Suggested | Now in code |
+| Operation | Adopted gas | Basis |
 |---|---|---|
-| Falcon-512 verification (precompile and transaction auth) | 3,000 | 3,000 |
-| leanSPHINCS verification | 17,000 | 17,000 |
-| SLH-DSA-SHA2-128s verification (worst case, computed from a measured average) | 175,000 | 175,000 |
-| P-521 verification (classical; with the `aws-lc-rs` verifier, 161,000 before it) | 40,000 | 40,000 |
-| Each byte of a PQ auth blob | 16 | 16 |
-| First use of a configurable account (new storage slot) | 20,000 | 20,000 |
-| Recovery proof verification | 1,800,000 | 1,800,000 (provisional) |
+| Falcon-512 verification (precompile and transaction auth) | 3,000 | `ECRECOVER` parity; by time 985 (devbox) to 3,220 (Mac) |
+| leanSPHINCS verification | 17,000 | by time against `ECRECOVER` |
+| SLH-DSA-SHA2-128s verification | 175,000 | worst case, computed as 1.78 times a measured average |
+| P-521 verification (classical) | 40,000 | by time against `ECRECOVER`, with the `aws-lc-rs` verifier |
+| Each byte of a PQ auth blob | 16 | EIP-2028 non-zero calldata byte |
+| Loading a registered Falcon-512 key | 2,700 | one cold account access plus copying the 899-byte entry |
+| Registering a Falcon-512 key | 204,800 | a new account plus the code-deposit price for 899 bytes |
+| First use of a configurable account (new storage slot) | 20,000 | `SSTORE` of a zero slot |
+| Recovery proof verification | 1,800,000 (provisional) | about 13 ms priced like `ECRECOVER` |
 
 Verification is priced by time against `ECRECOVER`. Data is the larger cost for both schemes: the per-byte
 charge is 83% of Falcon-512's authentication gas and 87% of leanSPHINCS's.

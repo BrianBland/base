@@ -11,7 +11,7 @@ Recommendations that follow from them are in [REPORT.md](REPORT.md).
 | Mac | Apple M4 Max, 14 cores, 36 GB, macOS | builder-run benchmarks, the recovery prover, the browser |
 
 - The devbox also runs a live Base mainnet node, and during the load tests another benchmark was running on
-  it. Its 1-minute load average was 2 to 8 for the benchmarks and the aggregation sweep, and higher during
+  it. Its 1-minute load average was 2 to 11 for the benchmarks and the aggregation sweep, and higher during
   the load tests. Treat load-test latencies as indicative.
 - The Mac was heavily loaded throughout (load average 15 to 200). Mac timings are rough; sizes, gas and cycle
   counts do not depend on load.
@@ -19,19 +19,25 @@ Recommendations that follow from them are in [REPORT.md](REPORT.md).
 
 ## 1. Signature operations
 
-Criterion, release build, devbox, two runs (range shown). Source: `crates/common/pq/benches/pq_signatures.rs`.
+Criterion, release builds, two runs per machine where a range is shown. Sources:
+`crates/common/pq/benches/pq_signatures.rs` (secp256k1, Falcon-512, leanSPHINCS) and
+`crates/common/precompiles/benches/pq_verify.rs` (SLH-DSA-SHA2-128s and P-521 verification, see section 2).
 
-| Operation | secp256k1 | Falcon-512 | leanSPHINCS |
-|---|---|---|---|
-| Verify (secp256k1: recover) | 22.3 to 23.1 µs | 7.5 to 7.7 µs | 130.5 to 134.9 µs |
-| Sign | 15.0 to 15.3 µs | 129.7 to 135.1 µs | 126.6 to 126.8 ms |
-| Key generation | n/a | 2.54 to 2.56 ms | 65.8 to 66.8 ms |
-| Address from public key | n/a | 1.6 µs | 0.24 µs |
-| Signature bytes | 65 | 666 | 7,740 |
-| Public key bytes in the transaction | 0 (recovered) | 897 | 32 |
+| Operation | secp256k1 | Falcon-512 | leanSPHINCS | SLH-DSA-SHA2-128s | P-521 (classical) |
+|---|---|---|---|---|---|
+| Verify, devbox (secp256k1: recover) | 22.3 to 23.1 µs | 7.5 to 7.7 µs | 130.5 to 134.9 µs | 198 to 200 µs | 251 µs (`aws-lc-rs`); 828 µs (RustCrypto `p521`) |
+| Verify, Mac | 17.1 µs | 13.3 µs | 119.4 µs | 524 µs | 218 µs (`aws-lc-rs`); 676 µs (RustCrypto `p521`) |
+| Sign, devbox | 15.0 to 15.3 µs | 129.7 to 135.1 µs | 126.6 to 126.8 ms | n/a (about 0.6 s, [SPEC section 9](SPEC.md#9-security-notes)) | n/a |
+| Key generation, devbox | n/a | 2.54 to 2.56 ms | 65.8 to 66.8 ms | n/a | n/a |
+| Address from public key, devbox | n/a | 1.6 µs | 0.24 µs | n/a | n/a |
+| Signature bytes | 65 | 666 | 7,740 | 7,856 | 132 |
+| Public key bytes in the transaction | 0 (recovered) | 897 (0 once registered) | 32 | 32 | 67 (compressed) |
 
-On the Mac under load the same benchmark gave verify 17.1 / 13.3 / 119.4 µs: Falcon-512 is about 3 times
-cheaper than recovery on the x86 machine and only slightly cheaper on the ARM one.
+- Falcon-512 verification is about 3 times cheaper than recovery on the devbox and only slightly cheaper on
+  the Mac.
+- SLH-DSA-SHA2-128s verification is one fixed signature; its time depends on the signature (section 2).
+- Native builds verify P-521 with `aws-lc-rs` 1.17.3; browser and `no_std` builds use RustCrypto `p521`
+  0.13.3. Both columns are standalone verification of a compressed key.
 
 In a browser (WebAssembly build of the same crates, headless Chrome on the Mac, one sample each):
 
@@ -41,148 +47,146 @@ In a browser (WebAssembly build of the same crates, headless Chrome on the Mac, 
 | Sign | 1.5 ms | 3.2 ms | 127 ms |
 | Verify | 1.1 ms | 0.2 ms | 0.4 ms |
 
-## 2. Verify precompiles and suggested gas
+The playground's M-of-N tab signed a P-521 owner's share in 3.6 ms, Falcon-512 + P-521 in 6.4 ms and
+Falcon-512 + SLH-DSA-SHA2-128s in 697 ms ([devnet run](reports/devnet-e2e-all-schemes.md#playground-in-a-browser)).
 
-Criterion on the precompile entry point with valid inputs, same run as `ECRECOVER`. Source:
-`crates/common/precompiles/benches/pq_verify.rs`.
+<a id="2-verify-precompiles-and-suggested-gas"></a>
 
-| Precompile | devbox (two runs) | Mac (load about 30) | Gas during benchmark |
-|---|---|---|---|
-| `ECRECOVER` | 23.0 to 23.3 µs | 19.5 µs | 3,000 |
-| `P256VERIFY` | 131.9 to 133.1 µs | 172.6 µs | 6,900 |
-| Falcon-512 verify (`0x…0201`) | 7.59 to 7.63 µs | 20.9 µs | 3,000 (provisional) |
-| leanSPHINCS verify (`0x…0202`) | 128.5 to 130.9 µs | 100.4 µs | 6,000 (provisional) |
-| Keccak-256 of 1,595 bytes | 2.66 to 2.69 µs | 1.7 µs | n/a |
-| Keccak-256 of 7,804 bytes | 12.7 to 12.9 µs | 10.2 µs | n/a |
+## 2. Verify precompiles and adopted gas
 
-Priced by time against `ECRECOVER` (3,000 gas):
+Criterion on the precompile entry point with valid inputs, `ECRECOVER` measured in the same runs. Gas by
+time is `3,000 × t / t_ECRECOVER`. Source: `crates/common/precompiles/benches/pq_verify.rs`.
 
-| Operation | devbox | Mac | Suggested | Why |
-|---|---|---|---|---|
-| Falcon-512 verification | 985 gas | 3,220 gas | **3,000** | Parity with `ECRECOVER` covers the slower machine. About 1,000 would be justified on x86 alone |
-| leanSPHINCS verification | 16,800 gas | 15,450 gas | **17,000** | The former provisional 6,000 underpriced it by almost 3 times |
+### Precompile verification and adopted gas
 
-`P256VERIFY` takes the same time as leanSPHINCS verification and is priced at 6,900, so by that precedent
-leanSPHINCS would be about 6,800 and Falcon-512 about 400. The `ECRECOVER` anchor is the conservative one
-and is the basis for the adopted 3,000 (Falcon-512) and 17,000 (leanSPHINCS) prices.
-
-**SLH-DSA-SHA2-128s and P-521**, measured later at `58d4766f47` with the same benches (devbox load 4 to 8
-with another benchmark running, two runs; Mac load about 20, one run):
-
-| Operation | devbox | Mac | Gas by time, devbox | Gas by time, Mac | Adopted |
+| Precompile | devbox | Mac | Gas by time, devbox | Gas by time, Mac | Adopted gas |
 |---|---|---|---|---|---|
-| `ECRECOVER` | 22.8 to 23.1 µs | 16.4 µs | 3,000 | 3,000 | |
-| leanSPHINCS verify | 130.1 to 130.5 µs | 87.7 µs | 16,900 to 17,200 | 16,100 | 17,000 (unchanged) |
-| SLH-DSA-SHA2-128s verify, one fixed signature | 198 to 200 µs | 524 µs | 26,200 | 96,100 | |
-| SLH-DSA-SHA2-128s verify, worst case (computed) | | | 46,700 | 171,400 | **175,000** |
-| P-521 verify, precompile, RustCrypto `p521` (replaced) | 1.217 to 1.220 ms | 0.641 ms | 159,800 | 117,500 | 161,000 until `14869184d6` |
-| P-521 verify, called directly | 0.839 to 0.840 ms | 0.628 ms | 110,500 | 115,200 | |
+| `ECRECOVER` | 22.8 to 23.9 µs | 16.3 to 19.5 µs | 3,000 | 3,000 | 3,000 (existing) |
+| `P256VERIFY` | 131.9 to 133.1 µs | 172.6 µs | n/a | n/a | 6,900 (existing) |
+| Falcon-512 (`0x…0201`) | 7.59 to 7.63 µs | 20.9 µs | 985 | 3,220 | **3,000** |
+| leanSPHINCS (`0x…0202`) | 128.5 to 130.9 µs | 87.7 to 100.4 µs | 16,800 to 17,200 | 15,450 to 16,100 | **17,000** |
+| SLH-DSA-SHA2-128s (`0x…0203`), one fixed signature | 198 to 200 µs | 524 µs | 26,200 | 96,100 | |
+| SLH-DSA-SHA2-128s (`0x…0203`), worst case (computed) | | | 46,700 | 171,400 | **175,000** |
+| P-521 (`0x…0205`, `aws-lc-rs`) | 252 to 254 µs | 216 to 217 µs | 31,600 to 32,700 | 39,500 to 39,900 | **40,000** |
 
-- **SLH-DSA worst case.** Verification walks 35 hash chains at each of 7 layers, and how far it walks
-  depends on the data: about 270 chain hashes per layer on average and at most 510. Counting the fixed
-  hashes as well, that is about 2,143 hashes on average and 3,823 at most, a factor of 1.78. The worst case
-  is that factor applied to the measured time. It is computed, not measured: reaching it needs hash outputs
-  nobody can choose, but an invalid signature can be ground part of the way there, and the precompile does
-  the work before it fails. The adopted price adds about 2% for not knowing where the one benchmarked
-  signature sits around the average.
-- **SLH-DSA is 2.6 times slower on the Mac than on the devbox**, the reverse of leanSPHINCS. Not
-  investigated; the price follows the slower machine.
-- **P-521 through the precompile was 45% slower than the direct call on the devbox** with the RustCrypto
-  crate, and the same on the Mac. Not explained, and it no longer matters: see below.
+- **Prices follow the slower machine.** Falcon-512 stays at `ECRECOVER` parity: about 1,000 would be
+  justified on the devbox alone. By the `P256VERIFY` precedent (6,900 for the time leanSPHINCS takes)
+  leanSPHINCS would be about 6,800 and Falcon-512 about 400; the `ECRECOVER` anchor is the conservative one.
+- **SLH-DSA worst case, a factor of 1.78.** Verification walks 35 hash chains at each of 7 layers, and how
+  far it walks depends on the data: about 270 chain hashes per layer on average and at most 510. With the
+  fixed hashes that is about 2,143 hashes on average and 3,823 at most, a factor of 1.78 applied to the
+  measured time. It is computed, not measured: reaching it needs hash outputs nobody can choose, but an
+  invalid signature can be ground part of the way there and the precompile does the work before it fails.
+  The adopted price adds about 2% for not knowing where the one benchmarked signature sits around the
+  average. SLH-DSA is 2.6 times slower on the Mac than on the devbox, the reverse of leanSPHINCS; not
+  investigated.
+- **P-521 verifier.** `aws-lc-rs` 1.17.3 replaced RustCrypto `p521` on native builds (828 µs to 252 µs
+  standalone on the devbox; OpenSSL 3.6 / 4.0 was also tested at 305 µs). The same accept and reject rules
+  are enforced before either library is called, and the two are compared on Wycheproof vectors and on
+  mutated generated signatures.
+- Whether leanSPHINCS verification time depends on the data was not checked.
+- Keccak-256 of the precompile inputs, for scale: 2.66 to 2.69 µs for 1,595 bytes and 12.7 to 12.9 µs for
+  7,804 bytes on the devbox.
 
-**P-521 with a faster verifier.** The RustCrypto `p521` crate's field arithmetic is generic. Native builds
-now verify with `aws-lc-rs` 1.17.3 (`14869184d6`); browser and `no_std` builds keep the RustCrypto crate.
-The same accept and reject rules are enforced before either is called, and both are compared on Wycheproof
-vectors and on generated signatures with mutations.
+### Transaction authentication intrinsic gas
 
-| P-521 verification, compressed key | devbox | Mac |
+Transaction authentication ([SPEC section 3](SPEC.md#intrinsic-gas)) charges the scheme's verification gas,
+2,100, and 16 gas per byte of the auth blob. The per-byte charge dominates.
+
+| Authentication | Auth blob bytes | Verification | Reads | Per-byte charge | Total | Against secp256k1 |
+|---|---|---|---|---|---|---|
+| secp256k1 | 65 (not metered) | 3,000 | 2,100 | 0 | 5,100 | 1× |
+| Falcon-512, full form | 1,583 | 3,000 | 2,100 | 25,328 | 30,428 | 6.0× |
+| Falcon-512, registered key | 686 | 3,000 | 2,100 + 2,700 key load | 10,976 | 18,776 | 3.7× |
+| leanSPHINCS | 7,792 | 17,000 | 2,100 | 124,672 | 143,772 | 28× |
+| SLH-DSA-SHA2-128s | 7,908 | 175,000 | 2,100 | 126,528 | 303,628 | 60× |
+| P-521 (classical) | 219 | 40,000 | 2,100 | 3,504 | 45,604 | 8.9× |
+| 2-of-2, secp256k1 + Falcon-512 | 1,763 | 6,000 | 4,200 | 28,208 | 38,408 | 7.5× |
+| 2-of-2, secp256k1 + leanSPHINCS | 7,972 | 20,000 | 4,200 | 127,552 | 151,752 | 30× |
+
+Configurable accounts pay one more cold storage read (2,100), of the stored configuration hash, and 20,000
+more at configuration version 0.
+
+Stateful and proof operations:
+
+| Operation | Measured | Adopted gas |
 |---|---|---|
-| RustCrypto `p521` 0.13.3, standalone | 828 µs | 676 µs |
-| OpenSSL 3.6 / 4.0, standalone | 305 µs | 287 µs |
-| `aws-lc-rs` 1.17.3, standalone | 251 µs | 218 µs |
-| Through the precompile at `14869184d6` | 252 to 254 µs | 216 to 217 µs |
-| `ECRECOVER` in the same runs | 23.3 to 23.9 µs | 16.3 to 16.4 µs |
-| Gas by time | 31,600 to 32,700 | 39,500 to 39,900 |
-
-Adopted: **40,000**, down from 161,000. Devbox load was 7 to 11 and Mac load about 20, two runs each.
-- Whether leanSPHINCS verification time also depends on the data was not checked.
-
-Transaction authentication (SPEC section 3) charges the same verification gas plus 2,100 and 16 gas per
-byte of the auth blob. The per-byte charge dominates:
-
-| Authentication | Blob bytes | Verification | Per-byte charge | Total with suggested values | Against secp256k1 (5,100) |
-|---|---|---|---|---|---|
-| Falcon-512 | 1,583 | 3,000 | 25,328 | 30,428 | 6.0× |
-| leanSPHINCS | 7,792 | 17,000 | 124,672 | 143,772 | 28× |
-| 2-of-2, secp256k1 + Falcon-512 | 1,763 | 6,000 | 28,208 | 38,408 | 7.5× |
-| 2-of-2, secp256k1 + leanSPHINCS | 7,972 | 20,000 | 127,552 | 151,752 | 30× |
-| SLH-DSA-SHA2-128s | 7,908 | 175,000 | 126,528 | 303,628 | 60× |
-| P-521 (classical) | 219 | 40,000 | 3,504 | 45,604 | 8.9× |
-
-The 2-of-2 totals include 4,200 rather than 2,100: one more cold storage read, of the stored configuration
-hash.
-
-Other operations, priced the same way:
-
-| Operation | Measured | Suggested gas |
-|---|---|---|
-| Seed-ownership recovery proof verification | 13.2 ms (Mac, load about 150) | 1,800,000 provisional, plus 16 per byte of a 223 KB proof: about 5.4 million in total |
-| Aggregate proof verification, if it were charged onchain | 7.4 to 9.0 ms for 1 to 4,096 signatures | about 1.0 to 1.2 million per proof; about 1,200 per signature at 1,000 per proof, against 17,000 native |
-| Configurable account: read of the stored configuration hash | one cold storage read | 2,100 |
-| Configurable account: first-use write of the hash | one new storage slot | 20,000 |
+| Register a Falcon-512 key (`0x…aa05`), new entry | one new account and an 899-byte code deposit | 204,800 (2,600 if already registered) |
+| Configurable account: first-use write of the configuration hash | one new storage slot | 20,000 |
+| Configurable account: read of the configuration hash | one cold storage read | 2,100 |
+| Seed-ownership recovery proof verification | 13.2 ms (Mac, load about 150) | 1,800,000 (provisional), plus 16 per byte of a 223 KB proof: about 5.4 million in total |
+| Aggregate proof verification, if it were charged onchain | 7.4 to 9.0 ms for 1 to 4,096 signatures | not charged; by time about 1.0 to 1.2 million per proof, about 1,200 per signature at 1,000 per proof |
 
 ## 3. Transactions on the devnet
 
-Receipts from `base-pq e2e` on the Docker devnet (release build, 200 ms blocks), with the provisional
-constants. Sources: [secp256k1 sequencer run](reports/devnet-e2e-k1-sequencer.md),
-[Falcon-512 sequencer run](reports/devnet-e2e-falcon-sequencer.md).
+Receipts from `base-pq e2e` on the Docker devnet (release build, 200 ms blocks, Falcon-512 sequencer).
+Sources: [all-schemes run](reports/devnet-e2e-all-schemes.md) (63 steps at `4548be9e17`; key registry steps
+of the 69-step run at `fd2643507e`), [Falcon-512 sequencer run](reports/devnet-e2e-falcon-sequencer.md)
+for the system-owner row.
+
+Base bills the declared gas limit, so gas used depends on the limit the runner declares. Rows marked † were
+recorded before repricing, when verification was priced at 6,000 (leanSPHINCS), 103,000 (SLH-DSA-SHA2-128s)
+and 101,000 (P-521); section 2 has the adopted authentication gas.
 
 | Operation | Gas used | Transaction bytes | Auth bytes |
 |---|---|---|---|
 | EIP-1559 transfer | 25,200 | 112 | 65 |
 | Base transaction, bare secp256k1 | 26,820 | 122 | 65 |
-| Falcon-512 transfer | 52,148 | 1,662 | 1,583 |
-| leanSPHINCS transfer | 154,492 | 7,872 | 7,792 |
+| Falcon-512 transfer, full form | 52,148 | 1,662 | 1,583 |
+| Falcon-512 transfer, registered key | 40,496 | 765 | 686 |
+| Falcon-512 key registration | 265,124 | 2,699 | n/a |
+| leanSPHINCS transfer † | 154,492 | 7,872 | 7,792 |
+| SLH-DSA-SHA2-128s transfer † | 253,348 | 7,988 | 7,908 |
+| P-521 transfer † | 128,324 | 298 | 219 |
 | secp256k1 sender, Falcon-512 payer | 59,848 | 1,728 | 65 + 1,583 |
-| secp256k1 sender, leanSPHINCS payer | 162,192 | 7,937 | 65 + 7,792 |
+| secp256k1 sender, Falcon-512 payer, registered key | 48,196 | 831 | 65 + 686 |
+| secp256k1 sender, leanSPHINCS payer † | 162,192 | 7,937 | 65 + 7,792 |
+| secp256k1 sender, SLH-DSA-SHA2-128s payer † | 261,048 | 8,053 | 65 + 7,908 |
+| secp256k1 sender, P-521 payer † | 136,024 | 363 | 65 + 219 |
 | Native 2-of-2 transfer, secp256k1 + Falcon-512 | 60,128 | 1,842 | 1,763 |
-| Native 2-of-2 transfer, secp256k1 + leanSPHINCS | 162,472 | 8,052 | 7,972 |
-| Native 2-of-2 `updateConfig`, Falcon-512 | 106,564 | 2,239 | 1,763 |
-| Solidity 2-of-2 `execute`, Falcon-512 | 116,199 | 2,136 | n/a |
-| Solidity 2-of-2 `execute`, leanSPHINCS | 410,122 | 8,312 | n/a |
+| Native 2-of-2 transfer, secp256k1 + Falcon-512, first (stores the configuration hash) | 80,128 | 1,843 | 1,763 |
+| Native 2-of-2 `updateConfig`, secp256k1 + Falcon-512 | 126,564 | 2,239 | 1,763 |
+| Native 2-of-2 transfer, secp256k1 + leanSPHINCS † | 162,472 | 8,052 | 7,972 |
+| Native 2-of-2 `updateConfig`, secp256k1 + leanSPHINCS † | 228,908 | 8,448 | 7,972 |
+| 2-of-3 (Falcon-512, SLH-DSA, P-521), Falcon-512 + P-521 † | 180,976 | 2,021 | 1,941 |
+| 2-of-3, Falcon-512 + SLH-DSA-SHA2-128s † | 306,016 | 9,711 | 9,631 |
+| 2-of-3, SLH-DSA-SHA2-128s + P-521 † | 382,176 | 8,346 | 8,266 |
+| Weighted 2-1-1 account, heavy owner alone | 52,104 | 277 | 199 |
 | Solidity 2-of-2 deployment | 946,088 | 4,249 | n/a |
-| leanSPHINCS system owner calling `FeeVault.setRecipient` | 348,084 | 7,911 | 7,792 |
+| Solidity 2-of-2 `execute`, Falcon-512 | 116,184 | 2,136 | n/a |
+| Solidity 2-of-2 `execute`, leanSPHINCS † | 410,304 | 8,312 | n/a |
+| leanSPHINCS system owner calling `SequencerFeeVault.setRecipient` † | 348,084 | 7,911 | 7,792 |
+
+The pool rejected, as it should: a corrupted signature of every scheme; a signature-only Falcon-512
+transfer before registration; a 2-of-3 with one signature ("signer weights do not reach the threshold");
+a 2-of-3 with all three and a weighted account's heavy plus light owner ("superfluous signature"); and the
+old configuration after `updateConfig`.
 
 The native 2-of-2 costs about half the gas of the contract for Falcon-512 and about 40% for leanSPHINCS.
-`eth_estimateGas` for a bare call to the verify precompiles returned 84,033 (Falcon-512, 1,595 bytes of
-calldata) and 335,157 (leanSPHINCS, 7,804 bytes): calldata, not verification, is the cost.
+`eth_estimateGas` for a bare call to each verify precompile returned 84,334 (Falcon-512, 1,595 bytes of
+calldata), 334,945 (leanSPHINCS, 7,804 bytes) †, 339,713 (SLH-DSA-SHA2-128s, 7,920 bytes) † and 126,344
+(P-521, 231 bytes) †: for the PQ schemes calldata, not verification, is the cost.
 
 ## 4. L1 data
 
 Production batcher path in the in-memory harness: single batches, Brotli quality 9, 100 distinct transfers
-per batch. Source: [reports/da-measurements.md](reports/da-measurements.md).
+per batch. Source: [reports/da-measurements.md](reports/da-measurements.md). Aggregated rows are computed
+from these figures and the proof sizes in section 7, with one 290 KB proof per batch.
 
-| Transaction | Raw bytes | Bytes posted to L1 | Against EIP-1559 | Per 130,020-byte blob |
-|---|---|---|---|---|
-| EIP-1559 transfer | 112 | 88.6 | 1× | 1,467 |
-| Base transaction, bare secp256k1 | 123 | 87.7 | 1× | 1,482 |
-| Base transaction, named secp256k1 | 163 | 109.1 | 1.2× | 1,192 |
-| Falcon-512 sender | 1,663 | 1,600.3 | 18× | 81 |
-| secp256k1 sender + Falcon-512 payer | 1,729 | 1,665.4 | 19× | 78 |
-| leanSPHINCS sender | 7,872 | 7,875.9 | 89× | 16.5 |
+| Transaction | Raw bytes | Bytes posted to L1 | Against EIP-1559 | Per 130,020-byte blob | Transactions per second at 6 / 14 / 21 blobs per 12 s | Method |
+|---|---|---|---|---|---|---|
+| EIP-1559 transfer | 112 | 88.6 | 1× | 1,467 | 734 / 1,712 / 2,568 | measured |
+| Base transaction, bare secp256k1 | 123 | 87.7 | 1× | 1,482 | 741 / 1,729 / 2,594 | measured |
+| Base transaction, named secp256k1 | 163 | 109.1 | 1.2× | 1,192 | 596 / 1,391 / 2,086 | measured |
+| Falcon-512 sender, full form | 1,663 | 1,600.3 | 18× | 81 | 41 / 95 / 142 | measured |
+| Falcon-512 sender, registered key | 766 | 704 | 7.9× | 185 | 92 / 215 / 323 | measured at `1853b2a25c` |
+| secp256k1 sender + Falcon-512 payer | 1,729 | 1,665.4 | 19× | 78 | 39 / 91 / 137 | measured |
+| leanSPHINCS sender | 7,872 | 7,875.9 | 89× | 16.5 | 8 / 19 / 29 | measured |
+| leanSPHINCS, one proof per 100 signatures | n/a | 3,029 | 34× | 42.9 | 21 / 50 / 75 | computed |
+| leanSPHINCS, one proof per 1,000 signatures | n/a | 419 | 4.7× | 310 | 155 / 362 / 543 | computed |
+| leanSPHINCS, one proof per 10,000 signatures | n/a | 158 | 1.8× | 823 | 411 / 960 / 1,440 | computed |
 
-PQ keys and signatures do not compress at all. Computed from those figures, not run, except the
-registered-key row, which was measured the same way as the first three (100 transfers in one batch, at
-`1853b2a25c`):
-
-| What | Bytes per transaction | Per blob | Transactions per second at 6 / 14 / 21 blobs per 12 s |
-|---|---|---|---|
-| EIP-1559 | 88.6 | 1,467 | 734 / 1,712 / 2,568 |
-| Falcon-512 | 1,600 | 81 | 41 / 95 / 142 |
-| Falcon-512, key registered once (measured; 766 raw bytes) | 704 | 185 | 92 / 215 / 323 |
-| leanSPHINCS | 7,876 | 16.5 | 8 / 19 / 29 |
-| leanSPHINCS, one 290 KB proof per 1,000 signatures | 419 | 310 | 155 / 362 / 543 |
-| leanSPHINCS, one 290 KB proof per 10,000 signatures | 158 | 823 | 411 / 960 / 1,440 |
+PQ keys and signatures do not compress at all.
 
 ## 5. Unsafe block signing
 
@@ -212,97 +216,80 @@ thin margin is not.
 
 ## 6. Load on the devnet
 
-Docker devnet on the devbox, release build, 200 ms blocks, 30-second runs, L2 gas limit raised so runs are
-not gas-bound. Latency is submission to inclusion as seen by the load generator. Build timings are the
-builder's own metrics.
+Docker devnet on the devbox, release build, 200 ms blocks, 30-second runs, L2 gas limit 400,000,000 so runs
+are not gas-bound. Latency is submission to inclusion as seen by the load generator; build timings are the
+builder's own metrics. Every transaction offered was eventually confirmed in every unthrottled run.
 
-### With the batcher's data throttle disabled
+### Throughput and ceiling, batcher data throttle disabled
 
-| Sequencer | Workload | Achieved | Confirmed | Latency p50 / p99 | Block build p50 | of which execution | Block bytes, mean / max |
-|---|---|---|---|---|---|---|---|
-| Falcon-512 | named secp256k1 | 1,000 TPS | 100% | 201 / 218 ms | 11.5 ms | 7.6 ms | 29 KB / 43 KB |
-| Falcon-512 | named secp256k1 | 3,000 TPS | 100% | 148 / 212 ms | 25.3 ms | 19.6 ms | 73 KB / 128 KB |
-| Falcon-512 | Falcon-512 | 1,000 TPS | 100% | 138 / 201 ms | 8.5 ms | 4.4 ms | 280 KB / 448 KB |
-| Falcon-512 | Falcon-512 | 2,000 TPS | 100% | 210 / 227 ms | 14.8 ms | 8.2 ms | 458 KB / 801 KB |
-| Falcon-512 | native 2-of-2, secp256k1 + Falcon-512 | 499 TPS | 100% | 199 / 250 ms | n/a | n/a | n/a |
-| Falcon-512 | leanSPHINCS | 50 TPS | 100% | 114 / 218 ms | n/a | n/a | 58 KB / 119 KB |
-| Falcon-512 | leanSPHINCS | 96 TPS | 100% | 181 / 305 ms | n/a | n/a | 104 KB / 805 KB |
-| leanSPHINCS | named secp256k1 | 998 TPS | 100% | 150 / 211 ms | 11.2 ms | 7.5 ms | 29 KB / 43 KB |
-| leanSPHINCS | Falcon-512 | 999 TPS | 100% | 126 / 201 ms | 8.5 ms | 4.4 ms | 279 KB / 510 KB |
-| leanSPHINCS | Falcon-512 | 1,997 TPS | 100% | 200 / 237 ms | 16.0 ms | 9.5 ms | 457 KB / 781 KB |
-| leanSPHINCS | leanSPHINCS | 50 TPS | 100% | 116 / 230 ms | n/a | n/a | 58 KB / 127 KB |
+| Workload | Highest rate kept up with | Plateau when offered more | Transactions per block at the ceiling | Limit |
+|---|---|---|---|---|
+| named secp256k1 | 3,000 TPS (highest offered) | not reached | 10,000 (computed from the footprint) | not reached |
+| Falcon-512, full form | 1,998 TPS at 2,000 offered | 3,615 TPS at 4,000 and 6,000 offered | 723 | data-availability footprint |
+| Falcon-512, registered key | 7,947 TPS at 8,000 offered | 8,176 TPS at 10,000 offered | 1,644 | data-availability footprint |
+| native 2-of-2, secp256k1 + Falcon-512 | 499 TPS (only rate run) | not measured | not measured | not measured |
+| leanSPHINCS | 99 TPS at 100 offered | not measured | 148 (computed from the footprint) | the load generator's signing, 127 ms per transaction |
 
-- Block-to-block time stayed at 200 ms at the median in every run. Its p99 was 204 to 217 ms, except
-  273 ms during the 96 TPS leanSPHINCS run, when the load generator's signing was competing for CPU.
-- At equal transaction rates, blocks of Falcon-512 transfers built faster than blocks of secp256k1
-  transfers (8.5 ms against 11.5 ms at 1,000 TPS).
-- The leanSPHINCS rows are limited by the load generator: signing takes 127 ms per transaction, and it
-  reached 94 to 99 signatures per second. The 96 TPS row's latency reflects that signing competing with
-  the node for CPU.
-- L1 fell far behind in every run (for example 330 of 1,754 blocks safe), because this devnet posts one
-  blob per L1 block.
+All runs. Achieved rate with the offered rate in brackets where they differ; build is p50 / p99, with
+execution p50 in brackets where recorded.
 
-### Where Falcon-512 throughput stops at 200 ms blocks
-
-Same devnet at `c90fe07a83` (Falcon-512 sequencer, throttle disabled, L2 gas limit 400,000,000), 30-second
-runs, load average 4 to 13 while they ran.
-
-| Workload | Offered | Achieved | Confirmed | Latency p50 / p99 | Transactions per block, p50 | Block build p50 / p99 | Block-to-block p99 / max | Largest block |
+| Workload | Sequencer | Achieved (offered) | Latency p50 / p99 | Transactions per block, p50 | Block build | Block-to-block p99 / max | Block bytes, mean / max | Run |
 |---|---|---|---|---|---|---|---|---|
-| named secp256k1 | 3,000 TPS | 3,000 TPS | 100% | 201 / 242 ms | 599 | 27.9 / 35.8 ms | 210 / 233 ms | 122 KB |
-| Falcon-512 | 2,000 TPS | 1,998 TPS | 100% | 203 / 231 ms | 399 | 15.2 / 23.2 ms | 208 / 229 ms | 978 KB |
-| Falcon-512 | 4,000 TPS | 3,613 TPS | 100% | 422 ms / 5.8 s | 722 | 19.7 / 32.9 ms | 214 / 235 ms | 1,209 KB |
-| Falcon-512 | 6,000 TPS | 3,615 TPS | 100% | 590 ms / 13.0 s | 722 | 20.4 / 34.8 ms | 214 / 247 ms | 1,209 KB |
-| leanSPHINCS | 100 TPS | 99 TPS | 100% | 195 / 316 ms | n/a | n/a | 267 / 302 ms | 821 KB |
+| named secp256k1 | Falcon-512 | 1,000 TPS | 201 / 218 ms | n/a | 11.5 ms (7.6 ms) | n/a | 29 KB / 43 KB | matrix |
+| named secp256k1 | Falcon-512 | 3,000 TPS | 148 / 212 ms | n/a | 25.3 ms (19.6 ms) | n/a | 73 KB / 128 KB | matrix |
+| named secp256k1 | Falcon-512 | 3,000 TPS | 201 / 242 ms | 599 | 27.9 / 35.8 ms | 210 / 233 ms | n/a / 122 KB | `c90fe07a83` |
+| named secp256k1 | leanSPHINCS | 998 TPS | 150 / 211 ms | n/a | 11.2 ms (7.5 ms) | n/a | 29 KB / 43 KB | matrix |
+| Falcon-512, full form | Falcon-512 | 1,000 TPS | 138 / 201 ms | n/a | 8.5 ms (4.4 ms) | n/a | 280 KB / 448 KB | matrix |
+| Falcon-512, full form | Falcon-512 | 2,000 TPS | 210 / 227 ms | n/a | 14.8 ms (8.2 ms) | n/a | 458 KB / 801 KB | matrix |
+| Falcon-512, full form | Falcon-512 | 1,998 TPS (2,000) | 203 / 231 ms | 399 | 15.2 / 23.2 ms | 208 / 229 ms | n/a / 978 KB | `c90fe07a83` |
+| Falcon-512, full form | Falcon-512 | 1,997 TPS (2,000) | 134 / 211 ms | 399 | 14.3 / 17.3 ms | 204 / 219 ms | 666 KB / 717 KB | `fd2643507e` |
+| Falcon-512, full form | Falcon-512 | 3,613 TPS (4,000) | 422 ms / 5.8 s | 722 | 19.7 / 32.9 ms | 214 / 235 ms | n/a / 1,209 KB | `c90fe07a83` |
+| Falcon-512, full form | Falcon-512 | 3,615 TPS (6,000) | 590 ms / 13.0 s | 722 | 20.4 / 34.8 ms | 214 / 247 ms | n/a / 1,209 KB | `c90fe07a83` |
+| Falcon-512, full form | leanSPHINCS | 999 TPS | 126 / 201 ms | n/a | 8.5 ms (4.4 ms) | n/a | 279 KB / 510 KB | matrix |
+| Falcon-512, full form | leanSPHINCS | 1,997 TPS | 200 / 237 ms | n/a | 16.0 ms (9.5 ms) | n/a | 457 KB / 781 KB | matrix |
+| Falcon-512, registered key | Falcon-512 | 1,997 TPS (2,000) | 130 / 201 ms | 400 | 14.8 / 17.1 ms | 205 / 302 ms | 294 KB / 387 KB | `fd2643507e` |
+| Falcon-512, registered key | Falcon-512 | 3,995 TPS (4,000) | 196 / 220 ms | 799 | 25.6 / 30.6 ms | 209 / 241 ms | 579 KB / 711 KB | `fd2643507e` |
+| Falcon-512, registered key | Falcon-512 | 5,996 TPS (6,000) | 210 / 231 ms | 1,199 | 37.1 / 44.6 ms | 207 / 253 ms | 857 KB / 1,243 KB | `fd2643507e` |
+| Falcon-512, registered key | Falcon-512 | 7,947 TPS (8,000) | 199 ms / 1.05 s | 1,470 | 47.0 / 67.2 ms | 224 / 303 ms | 1,115 KB / 1,271 KB | `fd2643507e` |
+| Falcon-512, registered key | Falcon-512 | 8,176 TPS (10,000) | 379 ms / 7.2 s | 1,640 | 44.5 / 64.2 ms | 227 / 247 ms | 1,186 KB / 1,271 KB | `fd2643507e` |
+| native 2-of-2, secp256k1 + Falcon-512 | Falcon-512 | 499 TPS | 199 / 250 ms | n/a | n/a | n/a | n/a | matrix |
+| leanSPHINCS | Falcon-512 | 50 TPS | 114 / 218 ms | n/a | n/a | n/a | 58 KB / 119 KB | matrix |
+| leanSPHINCS | Falcon-512 | 96 TPS | 181 / 305 ms | n/a | n/a | n/a | 104 KB / 805 KB | matrix |
+| leanSPHINCS | Falcon-512 | 99 TPS (100) | 195 / 316 ms | n/a | n/a | 267 / 302 ms | n/a / 821 KB | `c90fe07a83` |
+| leanSPHINCS | leanSPHINCS | 50 TPS | 116 / 230 ms | n/a | n/a | n/a | 58 KB / 127 KB | matrix |
 
 - **The ceiling is the data-availability footprint, not CPU.** Each block's footprint (the estimated
   compressed size of its transactions times a scalar, 400 here, the default) may not exceed the block gas
-  limit. A full block had 723 Falcon-512 transfers and a footprint of 399,764,400 against the 400,000,000
-  limit, while building took 20 ms of the 200 ms slot.
-- Footprint per transaction, read from receipts:
-
-| Transfer | Raw bytes | Footprint gas | Gas billed in these runs (the declared limit) | Transactions per block at a 400M limit |
-|---|---|---|---|---|
-| named secp256k1 | 166 | 40,000 (the 100-byte minimum) | 40,000 | 10,000 |
-| Falcon-512 | 1,667 | 552,800 | 70,000 | 723 |
-| leanSPHINCS | 7,876 | 2,695,600 | 200,000 | 148 |
-
-  So at any gas limit, a block bound by its footprint holds 13.8 times fewer Falcon-512 transfers and 67
-  times fewer leanSPHINCS transfers than secp256k1 transfers. With a registered key a Falcon-512 transfer's
-  footprint is 243,600 and 1,644 fit per block (next section): 6.1 times fewer than secp256k1.
+  limit. A full block of full-form Falcon-512 transfers had 723 of them and a footprint of 399,764,400;
+  one of registered-key transfers carried 399,841,600. Building took 20 ms of the 200 ms slot at the first
+  ceiling and 47 ms at the median (67 ms at p99) near the second, about a quarter of the slot.
 - Past the ceiling the excess queued and was all included later; nothing was dropped in these 30-second
-  runs. The 200 ms cadence held throughout.
-- The leanSPHINCS row's cadence p99 reflects the load generator's signing competing with the node for CPU.
+  runs. Block-to-block time stayed at 200 ms at the median in every run.
+- Blocks at either Falcon-512 ceiling are about 1.2 MB every 200 ms. Bytes per transaction in blocks are
+  1,668 for the full form and 777 with a registered key.
+- At equal rates, blocks of Falcon-512 transfers built faster than blocks of secp256k1 transfers (8.5 ms
+  against 11.5 ms at 1,000 TPS).
+- The leanSPHINCS rows are limited by the load generator, which reached 94 to 99 signatures per second.
+  Its signing competed with the node for CPU, which is why the 96 and 99 TPS rows show higher latency and
+  block-to-block p99 of 267 to 273 ms, against 204 to 217 ms elsewhere.
+- Run "matrix" is the first load matrix, under both sequencer keys; `c90fe07a83` and `fd2643507e` are the
+  ceiling runs, at load average 3 to 14. L1 fell far behind in every run (for example 693 of 3,725 blocks
+  safe), because this devnet posts one blob per L1 block.
 
-### Falcon-512 with registered keys
+### Data-availability footprint per transaction
 
-Same devnet at `fd2643507e`, rebuilt, 30-second runs, load average 3 to 14 while they ran. In the
-registered-key runs each sender registered its key during setup and then sent signature-only transfers.
+Read from receipts.
 
-| Workload | Offered | Achieved | Confirmed | Latency p50 / p99 | Transactions per block, p50 | Block build p50 / p99 | Block-to-block p99 / max | Block bytes, mean / max |
-|---|---|---|---|---|---|---|---|---|
-| Falcon-512, full form | 2,000 TPS | 1,997 TPS | 100% | 134 / 211 ms | 399 | 14.3 / 17.3 ms | 204 / 219 ms | 666 KB / 717 KB |
-| Falcon-512, key registered | 2,000 TPS | 1,997 TPS | 100% | 130 / 201 ms | 400 | 14.8 / 17.1 ms | 205 / 302 ms | 294 KB / 387 KB |
-| Falcon-512, key registered | 4,000 TPS | 3,995 TPS | 100% | 196 / 220 ms | 799 | 25.6 / 30.6 ms | 209 / 241 ms | 579 KB / 711 KB |
-| Falcon-512, key registered | 6,000 TPS | 5,996 TPS | 100% | 210 / 231 ms | 1,199 | 37.1 / 44.6 ms | 207 / 253 ms | 857 KB / 1,243 KB |
-| Falcon-512, key registered | 8,000 TPS | 7,947 TPS | 100% | 199 ms / 1.05 s | 1,470 | 47.0 / 67.2 ms | 224 / 303 ms | 1,115 KB / 1,271 KB |
-| Falcon-512, key registered | 10,000 TPS | 8,176 TPS | 100% | 379 ms / 7.2 s | 1,640 | 44.5 / 64.2 ms | 227 / 247 ms | 1,186 KB / 1,271 KB |
+| Transfer | Raw bytes | Footprint gas | Gas billed (the declared limit) | Transactions per block at a 400M limit | Against secp256k1 |
+|---|---|---|---|---|---|
+| named secp256k1 | 166 | 40,000 (the 100-byte minimum) | 40,000 | 10,000 | 1× |
+| Falcon-512, registered key | 770 | 243,600 | n/a | 1,644 | 6.1× fewer |
+| Falcon-512, full form | 1,667 | 552,800 | 70,000 | 723 | 13.8× fewer |
+| leanSPHINCS | 7,876 | 2,695,600 | 200,000 | 148 | 67× fewer |
 
-- **The ceiling moved from 723 to 1,644 transfers per block** (about 3,600 to about 8,200 per second), and
-  it is still the data-availability footprint: a full block carried a footprint of 399,841,600 against the
-  400,000,000 limit. A registered-key transfer is 770 raw bytes with a footprint of 243,600, against 1,667
-  bytes and 552,800 for the full form. The earlier estimate of 2,060 per block assumed the footprint would
-  fall in proportion to the raw size; it fell less, because the bytes that remain are the incompressible
-  signature.
-- Block building reached 47 ms at the median (67 ms at p99) near the ceiling, so CPU is no longer far
-  behind: about a quarter of the slot at 1,470 transfers per block.
-- Blocks at the ceiling are about 1.2 MB every 200 ms, the same size as full-form blocks at their ceiling.
-- Bytes per transaction in blocks fell from 1,668 to 777.
-- Transaction data on disk: about 1,756 bytes per full-form transfer and about 850 per registered-key
-  transfer (section 9).
-- L1 fell far behind in every run, as before (693 of 3,725 blocks safe at the end).
+These ratios do not depend on the gas limit.
 
-### With the batcher's data throttle as configured
+### Default batcher data throttle
 
 | Workload | Offered | Result | Latency p50 / p99 |
 |---|---|---|---|
@@ -312,9 +299,11 @@ registered-key runs each sender registered its key during setup and then sent si
 | leanSPHINCS, 2-of-2, Falcon-512 again | n/a | did not start: the calibration transaction was never included | n/a |
 
 The batcher (`op-batcher`) limits the builder's block and transaction data size once the data it has not
-yet posted exceeds 3.2 MB, reaching its tightest limits at 12.8 MB. Its log showed the per-transaction
-limit falling from 19,999 bytes to about 1,110 and the per-block limit from 129,997 bytes to about 8,200
-within seconds of the Falcon-512 run starting. No PQ transaction fits under 1,110 bytes.
+yet posted exceeds 3.2 MB, reaching its tightest limits at 12.8 MB. Falcon-512 at 1,000 TPS produces 1.6 MB
+of incompressible data per second; within seconds the batcher's log showed the per-transaction limit
+falling from 19,999 bytes to about 1,110 and the per-block limit from 129,997 bytes to about 8,200. No PQ
+transaction fits under 1,110 bytes, so PQ transactions stopped while 112-byte secp256k1 transactions
+still flowed.
 
 ## 7. Aggregation of leanSPHINCS signatures
 
@@ -394,32 +383,23 @@ RISC Zero 3.1.0 succinct receipt, CPU prover. Source:
 
 ## 9. Storage
 
-Computed from transaction sizes in section 3, for transfers only:
-
-| 100 transactions per second of | Transaction bytes per day |
-|---|---|
-| EIP-1559 | 1.0 GB |
-| Falcon-512 | 14.4 GB |
-| leanSPHINCS | 68.0 GB |
-| leanSPHINCS with signatures pruned, one proof per 1,000 | about 3.6 GB |
-
-Measured on the devnet during the runs above, from the growth of the builder's static files (the follower's
+Measured on the devnet during the load runs, from the growth of the builder's static files (the follower's
 agree within 0.1%). The database itself grew by less than 1 MB per run: nearly all growth is transaction
-data in static files, which are not compressed.
+data in static files, which are not compressed. Raw bytes per day are computed from transaction sizes.
 
-| Transfer | Raw bytes | Transaction file bytes per transaction | All static files, bytes per transaction | At 100 TPS, per day |
-|---|---|---|---|---|
-| named secp256k1 | 166 | 243 | 317 | 2.7 GB |
-| Falcon-512 | 1,667 | 1,756 | 1,820 to 1,850 | 15.9 GB |
-| Falcon-512, key registered | 770 | about 850 | about 940 | 8.1 GB |
-| leanSPHINCS | 7,876 | about 8,030 | about 8,210 | 71 GB |
+| Transfer | Raw bytes | Raw bytes per day at 100 TPS (computed) | Transaction file bytes per transaction | All static files, bytes per transaction | Static files per day at 100 TPS (measured) |
+|---|---|---|---|---|---|
+| EIP-1559 | 112 | 1.0 GB | n/a | n/a | n/a |
+| named secp256k1 | 166 | 1.4 GB | 243 | 317 | 2.7 GB |
+| Falcon-512, registered key | 770 | 6.7 GB | about 850 | about 940 | 8.1 GB |
+| Falcon-512, full form | 1,667 | 14.4 GB | 1,756 | 1,820 to 1,850 | 15.9 GB |
+| leanSPHINCS | 7,876 | 68.0 GB | about 8,030 | about 8,210 | 71 GB |
+| leanSPHINCS, signatures pruned, one proof per 1,000 | 419 | about 3.6 GB | n/a | n/a | n/a |
 
-Each figure is the file growth over a run divided by the transfers confirmed in it (four Falcon-512 runs,
-five registered-key runs, one each of the others). The secp256k1 row is a named Base transaction, not an
-EIP-1559 one (112 bytes). The registered-key and leanSPHINCS rows subtract an estimate for the setup
-transactions in the same blocks (funding, and 400 registrations per registered-key run), so they are
-approximate. An earlier version of this table gave 1,726 and 1,800 bytes and 15.5 GB for Falcon-512: it
-had divided by a count that included the small funding transactions.
+Each measured figure is the file growth over a run divided by the transfers confirmed in it (four
+full-form Falcon-512 runs, five registered-key runs, one each of the others). The registered-key and
+leanSPHINCS rows subtract an estimate for the setup transactions in the same blocks (funding, and 400
+registrations per registered-key run), so they are approximate.
 
 ### Follower catching up after a restart
 

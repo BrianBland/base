@@ -24,13 +24,13 @@ rustdocflags = ["-D", "warnings"]
 [target.'cfg(all())']
 rustflags = ["-C", "target-cpu=native"]
 $ cargo build --release --locked -p leanvm-bench -vv [initial attempt, tool timed out after 5s]
-pendency=/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps --cap-lints warn -C target-cpu=native`
+pendency=<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps --cap-lints warn -C target-cpu=native`
 error
 $ cargo build --release --locked -p leanvm-bench [retry]
    Compiling proc-macro2 v1.0.106
-   Compiling keccak256 v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/keccak256)
-   Compiling verifier v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/verifier)
-   Compiling stable_parallel v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/parallel)
+   Compiling keccak256 v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/keccak256)
+   Compiling verifier v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/verifier)
+   Compiling stable_parallel v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/parallel)
    Compiling quote v1.0.46
    Compiling libc v0.2.186
    Compiling zerocopy v0.8.52
@@ -50,41 +50,41 @@ $ cargo build --release --locked -p leanvm-bench [retry]
    Compiling heck v0.5.0
    Compiling clap_builder v4.6.0
    Compiling regex-automata v0.4.16
-   Compiling experimental_parallel v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/parallel)
+   Compiling experimental_parallel v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/parallel)
    Compiling syn v2.0.118
    Compiling rand_core v0.9.5
    Compiling matchers v0.2.0
    Compiling ppv-lite86 v0.2.21
    Compiling rand_chacha v0.9.0
-   Compiling lean_xmss v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_xmss)
-   Compiling lean_sphincs v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_sphincs)
+   Compiling lean_xmss v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_xmss)
+   Compiling lean_sphincs v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_sphincs)
    Compiling rand v0.9.4
-   Compiling fiat_shamir_prover v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/fiat_shamir_prover)
-   Compiling isa v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/isa)
+   Compiling fiat_shamir_prover v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/fiat_shamir_prover)
+   Compiling isa v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/isa)
    Compiling tracing-attributes v0.1.31
    Compiling thiserror-impl v2.0.18
    Compiling clap_derive v4.6.1
    Compiling tracing v0.1.44
-   Compiling claims v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/claims)
+   Compiling claims v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/claims)
    Compiling clap v4.6.1
-   Compiling stable_primitives v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/primitives)
-   Compiling experimental_primitives v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/primitives)
-   Compiling zkdsl_compiler v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/zkdsl_compiler)
+   Compiling stable_primitives v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/primitives)
+   Compiling experimental_primitives v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/primitives)
+   Compiling zkdsl_compiler v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/zkdsl_compiler)
    Compiling tracing-subscriber v0.3.23
    Compiling tracing-forest v0.3.1
-   Compiling bench_harness v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/bench_harness)
-   Compiling stable_pcs v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/pcs)
-   Compiling experimental_pcs v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/pcs)
-   Compiling stable_keccak_gkr v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/keccak_gkr)
-   Compiling lean_da v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_da)
-   Compiling experimental_keccak_gkr v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/keccak_gkr)
-   Compiling stable_lean_vm_core v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/lean_vm_core)
-   Compiling experimental_lean_vm_core v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/lean_vm_core)
-   Compiling aggregation v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/aggregation)
-   Compiling experimental_dispatch v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_dispatch)
+   Compiling bench_harness v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/bench_harness)
+   Compiling stable_pcs v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/pcs)
+   Compiling experimental_pcs v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/pcs)
+   Compiling stable_keccak_gkr v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/keccak_gkr)
+   Compiling lean_da v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_da)
+   Compiling experimental_keccak_gkr v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/keccak_gkr)
+   Compiling stable_lean_vm_core v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/lean_vm_core)
+   Compiling experimental_lean_vm_core v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/lean_vm_core)
+   Compiling aggregation v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/aggregation)
+   Compiling experimental_dispatch v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_dispatch)
    Compiling tikv-jemallocator v0.7.0
-   Compiling allocator v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/allocator)
-   Compiling leanvm-bench v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/bench)
+   Compiling allocator v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/allocator)
+   Compiling leanvm-bench v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/bench)
     Finished `release` profile [optimized] target(s) in 1m 05s
 $ cargo build --release --locked -p leanvm-bench --example measure_sphincs -v
     Blocking waiting for file lock on package cache
@@ -96,18 +96,18 @@ unable to open database file
 Caused by:
   Error code 14: unable to open database file
        Fresh unicode-ident v1.0.24
-       Fresh keccak256 v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/keccak256)
+       Fresh keccak256 v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/keccak256)
        Fresh once_cell v1.21.4
-       Fresh verifier v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/verifier)
+       Fresh verifier v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/verifier)
        Fresh pin-project-lite v0.2.17
        Fresh cfg-if v1.0.4
        Fresh shlex v2.0.1
        Fresh find-msvc-tools v0.1.11
-       Fresh stable_parallel v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/parallel)
+       Fresh stable_parallel v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/parallel)
        Fresh proc-macro2 v1.0.106
        Fresh tracing-core v0.1.36
-       Fresh fiat_shamir_prover v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/fiat_shamir_prover)
-       Fresh isa v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/isa)
+       Fresh fiat_shamir_prover v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/fiat_shamir_prover)
+       Fresh isa v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/isa)
        Fresh cc v1.4.4
        Fresh regex-syntax v0.8.11
        Fresh lazy_static v1.5.0
@@ -115,7 +115,7 @@ Caused by:
        Fresh log v0.4.33
        Fresh quote v1.0.46
        Fresh libc v0.2.186
-       Fresh stable_primitives v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/primitives)
+       Fresh stable_primitives v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/primitives)
        Fresh zerocopy v0.8.52
        Fresh regex-automata v0.4.16
        Fresh anstyle-parse v1.0.0
@@ -126,50 +126,50 @@ Caused by:
        Fresh anstyle-query v1.1.5
        Fresh colorchoice v1.0.5
        Fresh syn v2.0.118
-       Fresh experimental_parallel v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/parallel)
+       Fresh experimental_parallel v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/parallel)
        Fresh getrandom v0.3.4
        Fresh ppv-lite86 v0.2.21
        Fresh matchers v0.2.0
        Fresh nu-ansi-term v0.50.3
        Fresh anstyle v1.0.14
        Fresh is_terminal_polyfill v1.70.2
-       Fresh lean_xmss v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_xmss)
-       Fresh lean_sphincs v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_sphincs)
+       Fresh lean_xmss v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_xmss)
+       Fresh lean_sphincs v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_sphincs)
        Fresh clap_lex v1.1.0
        Fresh heck v0.5.0
        Fresh strsim v0.11.1
        Fresh tracing-attributes v0.1.31
-       Fresh experimental_primitives v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/primitives)
+       Fresh experimental_primitives v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/primitives)
        Fresh rand_core v0.9.5
        Fresh thiserror-impl v2.0.18
        Fresh anstream v1.0.0
        Fresh tikv-jemalloc-sys v0.7.1+5.3.1-0-g81034ce1f1373e37dc865038e1bc8eeecf559ce8
        Fresh ansi_term v0.12.1
-       Fresh claims v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/claims)
+       Fresh claims v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/claims)
        Fresh clap_derive v4.6.1
-       Fresh zkdsl_compiler v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/zkdsl_compiler)
+       Fresh zkdsl_compiler v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/zkdsl_compiler)
        Fresh tracing v0.1.44
        Fresh thiserror v2.0.18
        Fresh rand_chacha v0.9.0
        Fresh clap_builder v4.6.0
        Fresh tikv-jemallocator v0.7.0
-       Fresh stable_pcs v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/pcs)
-       Fresh experimental_pcs v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/pcs)
+       Fresh stable_pcs v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/pcs)
+       Fresh experimental_pcs v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/pcs)
        Fresh tracing-subscriber v0.3.23
        Fresh rand v0.9.4
        Fresh clap v4.6.1
-       Fresh allocator v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/allocator)
-       Fresh stable_keccak_gkr v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/keccak_gkr)
-       Fresh experimental_keccak_gkr v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/keccak_gkr)
+       Fresh allocator v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/allocator)
+       Fresh stable_keccak_gkr v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/keccak_gkr)
+       Fresh experimental_keccak_gkr v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/keccak_gkr)
        Fresh tracing-forest v0.3.1
-       Fresh lean_da v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_da)
-       Fresh experimental_lean_vm_core v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/lean_vm_core)
-       Fresh stable_lean_vm_core v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/lean_vm_core)
-       Fresh bench_harness v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/bench_harness)
-       Fresh aggregation v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/aggregation)
-       Fresh experimental_dispatch v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_dispatch)
-   Compiling leanvm-bench v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/bench)
-     Running `kache /Users/brianbland/.rustup/toolchains/nightly-aarch64-apple-darwin/bin/rustc --crate-name measure_sphincs --edition=2024 bench/examples/measure_sphincs.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type bin --emit=dep-info,link -C opt-level=3 -C lto=thin -C codegen-units=1 --warn=unexpected_cfgs '--allow=clippy::too_many_arguments' '--allow=clippy::needless_range_loop' --check-cfg 'cfg(leanvm_tier)' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=d4158c1893b10341 -C extra-filename=-4bfcd98deb17a1cf --out-dir /Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/examples -C strip=debuginfo -L dependency=/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps --extern aggregation=/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libaggregation-8c113eedaea6646e.rlib --extern allocator=/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/liballocator-e501e377aae1754e.rlib --extern bench_harness=/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libbench_harness-0a5c2cf45b329848.rlib --extern clap=/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libclap-9ccc92d63013dd0c.rlib --extern experimental_dispatch=/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libexperimental_dispatch-6caa517868187126.rlib --extern isa=/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libisa-6be58e0c95acce4f.rlib --extern lean_da=/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/liblean_da-82382dec34162943.rlib --extern lean_sphincs=/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/liblean_sphincs-fc5fd34efec6d468.rlib --extern lean_xmss=/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/liblean_xmss-d2999696dd55a992.rlib --extern rand=/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/librand-492c9ce7571049e6.rlib --extern stable_lean_vm_core=/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libstable_lean_vm_core-00897adb95b1d9ff.rlib --extern tracing=/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libtracing-73778f6bbed9da3c.rlib --extern verifier=/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libverifier-bc563bebfb7a64ec.rlib --extern zkdsl_compiler=/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libzkdsl_compiler-bbcef8a35c0889d7.rlib -C target-cpu=native -L native=/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/build/tikv-jemalloc-sys-4bea1b8e1bfeb77d/out/lib`
+       Fresh lean_da v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_da)
+       Fresh experimental_lean_vm_core v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_prover/lean_vm_core)
+       Fresh stable_lean_vm_core v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/lean_vm_core)
+       Fresh bench_harness v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/bench_harness)
+       Fresh aggregation v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/aggregation)
+       Fresh experimental_dispatch v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/experimental_dispatch)
+   Compiling leanvm-bench v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/bench)
+     Running `kache <mac-workspace>/.rustup/toolchains/nightly-aarch64-apple-darwin/bin/rustc --crate-name measure_sphincs --edition=2024 bench/examples/measure_sphincs.rs --error-format=json --json=diagnostic-rendered-ansi,artifacts,future-incompat --crate-type bin --emit=dep-info,link -C opt-level=3 -C lto=thin -C codegen-units=1 --warn=unexpected_cfgs '--allow=clippy::too_many_arguments' '--allow=clippy::needless_range_loop' --check-cfg 'cfg(leanvm_tier)' --check-cfg 'cfg(docsrs,test)' --check-cfg 'cfg(feature, values())' -C metadata=d4158c1893b10341 -C extra-filename=-4bfcd98deb17a1cf --out-dir <mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/examples -C strip=debuginfo -L dependency=<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps --extern aggregation=<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libaggregation-8c113eedaea6646e.rlib --extern allocator=<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/liballocator-e501e377aae1754e.rlib --extern bench_harness=<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libbench_harness-0a5c2cf45b329848.rlib --extern clap=<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libclap-9ccc92d63013dd0c.rlib --extern experimental_dispatch=<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libexperimental_dispatch-6caa517868187126.rlib --extern isa=<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libisa-6be58e0c95acce4f.rlib --extern lean_da=<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/liblean_da-82382dec34162943.rlib --extern lean_sphincs=<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/liblean_sphincs-fc5fd34efec6d468.rlib --extern lean_xmss=<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/liblean_xmss-d2999696dd55a992.rlib --extern rand=<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/librand-492c9ce7571049e6.rlib --extern stable_lean_vm_core=<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libstable_lean_vm_core-00897adb95b1d9ff.rlib --extern tracing=<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libtracing-73778f6bbed9da3c.rlib --extern verifier=<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libverifier-bc563bebfb7a64ec.rlib --extern zkdsl_compiler=<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/deps/libzkdsl_compiler-bbcef8a35c0889d7.rlib -C target-cpu=native -L native=<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/target/release/build/tikv-jemalloc-sys-4bea1b8e1bfeb77d/out/lib`
     Finished `release` profile [optimized] target(s) in 10.16s
 $ rustfmt --edition 2024 --check bench/examples/measure_sphincs.rs
 $ uptime; target/release/examples/measure_sphincs prepare experimental 2000 14 1 false
@@ -1236,79 +1236,79 @@ result proof_bytes=308896 claims_bytes=18577 cycles=1601244 peak_rss_bytes=34456
 status=0
 + cargo tree --locked -p aggregation -e normal --prefix none
 + sort -u
-aggregation v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/aggregation)
-claims v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/claims)
-fiat_shamir_prover v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/fiat_shamir_prover)
-fiat_shamir_prover v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/fiat_shamir_prover) (*)
-isa v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/isa)
-isa v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/isa) (*)
-keccak256 v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/keccak256)
-lean_da v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_da)
-lean_sphincs v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_sphincs)
-lean_sphincs v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_sphincs) (*)
-lean_xmss v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_xmss)
-lean_xmss v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_xmss) (*)
+aggregation v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/aggregation)
+claims v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/claims)
+fiat_shamir_prover v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/fiat_shamir_prover)
+fiat_shamir_prover v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/fiat_shamir_prover) (*)
+isa v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/isa)
+isa v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/isa) (*)
+keccak256 v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/keccak256)
+lean_da v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_da)
+lean_sphincs v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_sphincs)
+lean_sphincs v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_sphincs) (*)
+lean_xmss v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_xmss)
+lean_xmss v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_xmss) (*)
 once_cell v1.21.4
 pin-project-lite v0.2.17
 proc-macro2 v1.0.106
 proc-macro2 v1.0.106 (*)
 quote v1.0.46
 quote v1.0.46 (*)
-stable_keccak_gkr v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/keccak_gkr)
-stable_lean_vm_core v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/lean_vm_core)
-stable_parallel v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/parallel)
-stable_pcs v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/pcs)
-stable_pcs v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/pcs) (*)
-stable_primitives v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/primitives)
-stable_primitives v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/primitives) (*)
+stable_keccak_gkr v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/keccak_gkr)
+stable_lean_vm_core v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/lean_vm_core)
+stable_parallel v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/parallel)
+stable_pcs v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/pcs)
+stable_pcs v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/pcs) (*)
+stable_primitives v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/primitives)
+stable_primitives v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/primitives) (*)
 syn v2.0.118
 tracing v0.1.44
 tracing v0.1.44 (*)
 tracing-attributes v0.1.31 (proc-macro)
 tracing-core v0.1.36
 unicode-ident v1.0.24
-verifier v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/verifier)
-zkdsl_compiler v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/zkdsl_compiler)
+verifier v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/verifier)
+zkdsl_compiler v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/zkdsl_compiler)
 + cargo tree --locked -p lean_vm -e normal --prefix none
 + sort -u
-aggregation v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/aggregation)
-claims v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/claims)
-claims v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/claims) (*)
-fiat_shamir_prover v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/fiat_shamir_prover)
-fiat_shamir_prover v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/fiat_shamir_prover) (*)
-isa v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/isa)
-isa v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/isa) (*)
-keccak256 v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/keccak256)
-lean_da v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_da)
-lean_da v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_da) (*)
-lean_sphincs v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_sphincs)
-lean_sphincs v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_sphincs) (*)
-lean_vm v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_vm)
-lean_vrf v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_vrf)
-lean_xmss v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_xmss)
-lean_xmss v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_xmss) (*)
+aggregation v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/aggregation)
+claims v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/claims)
+claims v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/claims) (*)
+fiat_shamir_prover v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/fiat_shamir_prover)
+fiat_shamir_prover v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/fiat_shamir_prover) (*)
+isa v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/isa)
+isa v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/isa) (*)
+keccak256 v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/keccak256)
+lean_da v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_da)
+lean_da v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_da) (*)
+lean_sphincs v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_sphincs)
+lean_sphincs v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_sphincs) (*)
+lean_vm v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_vm)
+lean_vrf v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_vrf)
+lean_xmss v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_xmss)
+lean_xmss v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/lean_xmss) (*)
 once_cell v1.21.4
 pin-project-lite v0.2.17
 proc-macro2 v1.0.106
 proc-macro2 v1.0.106 (*)
 quote v1.0.46
 quote v1.0.46 (*)
-stable_keccak_gkr v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/keccak_gkr)
-stable_lean_vm_core v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/lean_vm_core)
-stable_lean_vm_core v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/lean_vm_core) (*)
-stable_parallel v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/parallel)
-stable_pcs v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/pcs)
-stable_pcs v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/pcs) (*)
-stable_primitives v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/primitives)
-stable_primitives v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/primitives) (*)
+stable_keccak_gkr v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/keccak_gkr)
+stable_lean_vm_core v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/lean_vm_core)
+stable_lean_vm_core v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/lean_vm_core) (*)
+stable_parallel v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/parallel)
+stable_pcs v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/pcs)
+stable_pcs v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/pcs) (*)
+stable_primitives v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/primitives)
+stable_primitives v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/stable_prover/primitives) (*)
 syn v2.0.118
 tracing v0.1.44
 tracing v0.1.44 (*)
 tracing-attributes v0.1.31 (proc-macro)
 tracing-core v0.1.36
 unicode-ident v1.0.24
-verifier v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/verifier)
-zkdsl_compiler v0.1.0 (/Users/brianbland/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/zkdsl_compiler)
+verifier v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/verifier)
+zkdsl_compiler v0.1.0 (<mac-workspace>/.mux/workspaces/base-experiments/bb-implement-post-quantum-base-transaction-signature-schemes/scratch/leanVM/crates/zkdsl_compiler)
 + git diff --check
 + git status --short
 ?? bench/examples/
