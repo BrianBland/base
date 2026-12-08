@@ -44,7 +44,7 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 | ID | Task | Owner | Status | Notes |
 |---|---|---|---|---|
 | X1a | Measure leanVM leanSPHINCS aggregation (prove time, proof size, memory, verify) | builder (GPT Sol 6.2) | complete | [Report](reports/leanvm-aggregation.md). Orchestrator spot-checked the N=500 row against the raw log. All timings taken at load average 13 to 42 on 14 cores, so they are upper-ish bounds, not capacity |
-| X1b | leanVM aggregation scaling on the quiet 16-core devbox | builder (GPT Sol 6.2) writes the script, orchestrator runs it | running | Rounds 1 and 2 done: size sweep, thread scaling, most of concurrent provers. Recursion and verification detail not yet run. Report being written |
+| X1b | leanVM aggregation scaling on the quiet 16-core devbox | builder (GPT Sol 6.2) writes the script, orchestrator runs it | complete | Three rounds: size sweep, thread scaling, concurrent provers, recursion and verification. Five concurrent-prover cases were not measured. Reports: `reports/leanvm-aggregation.md`, `reports/leanvm-aggregation-devbox.md` |
 | X1c | Off-path aggregation service `base-pq-aggregator`: follows a chain, proves each window of leanSPHINCS signatures, reports lag and byte savings | builder (GPT Sol 6.2) | complete, devnet run pending | `9896302028`. Own workspace (leanVM needs a newer Rust). Builder's tests pass |
 | X1 | Signature segregation in consensus (signatures out of the transaction hash, sidecar in gossip, proof in the L1 batch) | none | not started | Design in SPEC section 8.1. Touches transaction encoding, the pool, the engine API, gossip, the batcher and derivation; not attempted in this prototype |
 | X2a | Spike: leanVM proof of BIP-32 derivation (SHA-512 in zkDSL, Schnorr link, zero-knowledge check) | builder (Opus 5.5) | complete | [Report](reports/seed-recovery-spike.md). The circuit works and is cheap; leanVM does not hide the witness. Owner decision needed, see Open decisions |
@@ -166,7 +166,7 @@ Decisions taken by the orchestrator (say so to change any):
 
 | Decision | Options | Default if no answer |
 |---|---|---|
-| Seed recovery prover, given leanVM has no zero knowledge | (1) Build the recovery transaction on leanVM anyway for one hardened step, documented as unsafe for production until leanVM gains hiding. (2) Move the same circuit to a prover that hides the witness. (3) Drop recovery from the prototype | (1), started after C2 lands. The transaction type and verifier hook are the same either way |
+| Seed recovery prover, given leanVM has no zero knowledge | (1) Build the recovery transaction on leanVM anyway for one hardened step, documented as unsafe for production until leanVM gains hiding. (2) Move the same circuit to a prover that hides the witness. (3) Drop recovery from the prototype | (1), started after C2 lands. The transaction type and verifier hook are the same either way. **Resolved:** option (2), RISC Zero 3.1.0 behind a pluggable verifier; the owner said the choice matters little for a prototype |
 
 ## Aggregation scaling on the devbox (X1b round 1)
 
@@ -284,12 +284,27 @@ expect M1 to replace them with quiet-machine numbers.
 | Signature bytes | 65 | 666 | 7,740 |
 | Public key bytes | recovered | 897 | 32 |
 
+## Closed out
+
+The devnet was taken down and the devbox's experiment lock released after the last run (`fd2643507e`).
+Nothing of this work is running on the devbox or on the Mac: no containers, tunnels, playground server or
+headless browser. The mainnet node, L1 clients and other containers on the devbox were not touched.
+
+Left on the devbox, under `~/work/pq-base` (160 GB, of which 152 GB is the validation clone's build
+directory): the clones, scripts, logs and load-test results. Also left: the devnet container images
+(`base:local`, `devnet-setup:local-v2`, `op-batcher:local`), and the Rust `stable` toolchain installed for
+the aggregator, with no default toolchain set, as it was found.
+
+Not done, by the owner's decision or for lack of time: further transaction-pool and payer-RPC hardening
+(open findings in `REPORT.md` section 6), SHRINCS, signature aggregation inside consensus, a
+multi-sequencer devnet, and a local Podman devnet.
+
 ## Blockers
 
 | Blocker | Observed | Needs |
 |---|---|---|
 | Local containers | Resolved: Podman is up (10 CPU, 15.5 GB) | |
-| Perf devbox | Resolved: reachable with `/usr/bin/ssh` (the Homebrew `ssh` fails with "No route to host" on this Mac). 16 cores / 32 threads, 125 GiB. The orchestrator holds the box's experiment lock; the live mainnet node is not touched | |
+| Perf devbox | Resolved: reachable with `/usr/bin/ssh` (the Homebrew `ssh` fails with "No route to host" on this Mac). 16 cores / 32 threads, 125 GiB. The experiment lock was released at the end; the live mainnet node was never touched | |
 | Subagent sandboxes | Builders cannot open connections to the devbox or Podman | Builders write scripts; the orchestrator runs them |
 | Mac cannot build `sqlx` dependents | `sqlx_macros` fails to load ("mis-aligned LINKEDIT string pool") in every checkout, including the primary one | Node binaries and workspace-wide checks run on the devbox |
 
