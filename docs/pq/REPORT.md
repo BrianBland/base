@@ -76,7 +76,24 @@ charge is 83% of Falcon-512's authentication gas and 87% of leanSPHINCS's.
 - It cannot be switched on without a consensus change: the transaction hash covers the signature today.
   That change (signatures as a sidecar, as blobs are) was designed but not attempted.
 - Falcon-512 cannot be aggregated with leanVM. Registering Falcon public keys onchain once would cut its
-  L1 data by about half and needs no prover.
+  L1 data by about half and needs no prover (next section).
+
+### Falcon public keys: store once, on first use (designed, not built)
+
+A Falcon-512 transaction carries its 897-byte public key every time. Storing the key once would cut L1 data
+per Falcon transfer from 1,600 to 766 bytes (computed, not run), still about 8.6 times an EIP-1559 transfer.
+
+- **No contract logic is needed.** A PQ address is the hash of the key, so a stored `address -> key` entry
+  checks itself: anyone may write it and nobody can write a wrong one.
+- **It must be protocol state.** The pool and block validation read the key before execution, so it lives
+  at a fixed, protocol-defined location, as the configuration hash of a configurable account already does
+  (`0x8130...aa03`). A deployed Solidity contract would not do.
+- **Register implicitly.** The first transaction carries the key and the node stores it; later ones omit
+  it. No registration transaction.
+- **The cost is permanent state**: 897 bytes per account, in exchange for transaction data that expires.
+  Priced as 29 storage slots that is about 580,000 gas once; priced as one code-style blob, about 180,000.
+  The key's calldata costs 14,352 gas per transaction today.
+- The same applies to the owners of a configurable account, whose keys are also sent each time.
 
 ### Recovery prover: RISC Zero for the prototype, a purpose-built circuit for production
 
@@ -86,6 +103,21 @@ open. OpenVM 2, SP1, ZisK, Airbender, Pico and Stwo document no hiding before an
 The statement is small and fixed, which suits a hand-written circuit on a hiding hash-based scheme; the
 estimate for that is 2 to 4 engineer-months plus audit. The node's verifier is keyed by proof system and
 program, so the prover can be replaced.
+
+**Proving in a browser** ([spike](reports/wasm-prover-feasibility.md)). RISC Zero's prover does not build
+for WebAssembly and needs 4 to 5 GiB per segment against a 4 GiB limit. Plonky3 with its hiding commitment
+scheme does run in single-threaded WebAssembly, unpatched: stand-in circuits (not the seed statement) proved
+in 3.7 to 8.1 s using 0.46 to 1.19 GiB under Node. The estimate for an optimised seed-ownership circuit is
+4 to 20 s and 0.5 to 3 GiB on a desktop; a straightforward circuit would not fit. It was not run in a
+browser or with threads, and the circuit does not exist.
+
+**Proof size.** 223 KB is already the output of RISC Zero's recursion; wrapping it again in the same kind
+of proof does not shrink it, because size comes from queries and Merkle paths, not from the statement. A
+sweep of Plonky3's parameters at 100 bits (its proven model) on a narrow stand-in circuit reached 253 KB
+at best (4.7 s to prove) and 281 KB at 0.36 s, so a purpose-built hash-based proof would not be smaller
+without a recursion step; with one, 100 to 200 KB is a design target, not a measurement. A pairing-based
+wrap is a few hundred bytes but is not post-quantum, which defeats a recovery proof. Folding many users'
+recoveries into one proof cuts bytes per user by an order of magnitude; it does not shrink a single proof.
 
 The witness must be the wallet seed, not a derived key: wallets export account-level extended public keys,
 and a quantum attacker turns those into valid witnesses for any statement that starts lower.
