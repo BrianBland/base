@@ -46,6 +46,7 @@ key request; keys live only in the module's memory and are lost when the page re
 | `op` | Fields | Result |
 |---|---|---|
 | `schemes` | none | one entry per scheme in `PlaygroundScheme::ALL` order: `scheme`, `label`, `public_key_len`, `signature_len`, `precompile` (verify precompile address, `null` for secp256k1), `solidity_pq_owner` (whether `multisig_init_code` accepts it as `pq_key`) |
+| `new_account_gas` | none | the `execution_gas` a value transfer needs when its recipient does not exist yet (the node's `NEW_ACCOUNT_COST`); without it the transfer runs out of gas and reverts |
 | `key_from_seed` | `scheme` (`secp256k1`, `falcon512`, `leansphincs`, `slh-dsa-sha2-128s`, `p521`), `seed` (32 bytes) | `key`, `scheme`, `address`, `public_key`, `public_key_len`, `signature_len` |
 | `key_from_mnemonic` | `mnemonic`, `index` | same, scheme `secp256k1` |
 | `sign` | `key`, `hash` | `signature`, `signature_len` |

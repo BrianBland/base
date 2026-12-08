@@ -217,7 +217,8 @@ onClick('faucet-refresh', 'faucet-out', refreshBalances);
 // ---------- send ----------
 
 async function sendBaseTransfer(key, to, value) {
-  const tx = { chain_id: chainId, nonce: await nonceOf(key.address), ...(await fees()), calls: [{ to, value: toHex(value) }] };
+  const call = { to, value: toHex(value) };
+  const tx = { chain_id: chainId, nonce: await nonceOf(key.address), ...(await fees()), calls: [call], execution_gas: await newAccountGas(call) };
   await nextFrame();
   const [built, signMs] = timed(() => wasm.call('base_tx', { key: key.key, tx }));
   await rpc('eth_sendRawTransaction', built.raw);
@@ -444,7 +445,7 @@ async function newAccountGas(call) {
   const [balance, nonce, code] = await Promise.all([
     rpc('eth_getBalance', call.to, 'latest'), nonceOf(call.to), rpc('eth_getCode', call.to, 'latest'),
   ]);
-  return BigInt(balance) === 0n && nonce === 0 && code === '0x' ? mofn.account.new_account_gas : 0;
+  return BigInt(balance) === 0n && nonce === 0 && code === '0x' ? wasm.call('new_account_gas') : 0;
 }
 
 onMofnClick('mofn-add-owner', async () => {

@@ -29,6 +29,7 @@ const hash = randomHex(32);
 
 console.log(`machine: ${cpus()[0].model}, ${platform()} ${arch()}, node ${process.version}`);
 const schemes = playground.call('schemes');
+assert.ok(playground.call('new_account_gas') > 0);
 assert.deepEqual(schemes.map((info) => info.scheme).sort(), Object.keys(expected).sort());
 assert.match(schemes.find((info) => info.scheme === 'p521').label, /not post-quantum/);
 const keys = {};

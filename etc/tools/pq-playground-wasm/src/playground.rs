@@ -15,6 +15,8 @@ use crate::{
 pub enum PlaygroundRequest {
     /// List every scheme keys can be generated for.
     Schemes,
+    /// Execution gas a value transfer needs when it creates its recipient.
+    NewAccountGas,
     /// Generate a key from 32 random bytes.
     KeyFromSeed {
         /// Scheme of the new key.
@@ -202,6 +204,7 @@ impl Playground {
     pub fn handle(&mut self, request: PlaygroundRequest) -> Result<Value, PlaygroundError> {
         let value = match request {
             PlaygroundRequest::Schemes => to_value(PlaygroundScheme::ALL.map(SchemeInfo::from)),
+            PlaygroundRequest::NewAccountGas => json!(BaseTxRequest::NEW_ACCOUNT_GAS),
             PlaygroundRequest::KeyFromSeed { scheme, seed } => {
                 self.insert(PlaygroundKey::from_seed(scheme, seed.0)?)
             }
