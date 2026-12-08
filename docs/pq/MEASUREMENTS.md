@@ -244,11 +244,11 @@ runs, load average 4 to 13 while they ran.
   limit, while building took 20 ms of the 200 ms slot.
 - Footprint per transaction, read from receipts:
 
-| Transfer | Raw bytes | Footprint gas | Execution gas | Transactions per block at a 400M limit |
+| Transfer | Raw bytes | Footprint gas | Gas billed in these runs (the declared limit) | Transactions per block at a 400M limit |
 |---|---|---|---|---|
-| named secp256k1 | 166 | 40,000 (the 100-byte minimum) | about 31,000 | 10,000 |
-| Falcon-512 | 1,667 | 552,800 | 52,148 | 723 |
-| leanSPHINCS | 7,876 | 2,695,600 | 164,492 | 148 |
+| named secp256k1 | 166 | 40,000 (the 100-byte minimum) | 40,000 | 10,000 |
+| Falcon-512 | 1,667 | 552,800 | 70,000 | 723 |
+| leanSPHINCS | 7,876 | 2,695,600 | 200,000 | 148 |
 
   So at any gas limit, a block bound by its footprint holds 13.8 times fewer Falcon-512 transfers and 67
   times fewer leanSPHINCS transfers than secp256k1 transfers. Falcon-512 with a registered key (766 raw
@@ -366,10 +366,10 @@ data in static files, which are not compressed.
 |---|---|---|---|---|
 | named secp256k1 | 166 | 240 | 313 | 2.7 GB |
 | Falcon-512 | 1,667 | 1,726 | 1,800 | 15.5 GB |
-| leanSPHINCS | 7,876 | about 8,050 | about 8,240 | 71 GB |
+| leanSPHINCS | 7,876 | about 8,030 | about 8,210 | 71 GB |
 
 The secp256k1 row is a named Base transaction, not an EIP-1559 one (112 bytes). The leanSPHINCS row is from
-2,980 transactions and includes a few hundred small funding transactions, so it is approximate.
+2,980 transactions, after subtracting an estimate for 359 small funding transactions, so it is approximate.
 
 ### Follower catching up after a restart
 

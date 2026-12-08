@@ -152,7 +152,7 @@ reached was the block's data-availability footprint (below), not CPU.
    being included within seconds while secp256k1 transactions still flowed.
 3. **The data-availability footprint limit.** A block's estimated compressed transaction data, times a
    scalar (400), may not exceed its gas limit. A Falcon-512 transfer counts 552,800 gas of footprint for
-   52,148 gas of execution, and a leanSPHINCS transfer 2,695,600, against 40,000 for a secp256k1 transfer.
+   about 52,000 gas of execution, and a leanSPHINCS transfer 2,695,600, against 40,000 for a secp256k1 transfer.
    So a block holds 13.8 times fewer Falcon-512 transfers, and 67 times fewer leanSPHINCS transfers, than
    secp256k1 transfers before this limit, at any gas limit: 723 Falcon-512 transfers per block at the
    devnet's 400,000,000. The scalar is set for secp256k1-sized transactions and would need revisiting.
