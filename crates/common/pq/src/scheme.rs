@@ -137,6 +137,11 @@ impl PqScheme {
                     .is_ok_and(|key| key.verify(message.as_slice(), signature, &[]))
             }
             Self::P521 => {
+                // SEC1 also defines a "compact" form (tag 0x05) of the same length, which the parser
+                // accepts: only the two compressed tags are valid here.
+                if !matches!(public_key[0], 0x02 | 0x03) {
+                    return false;
+                }
                 let (Ok(public_key), Ok(signature)) = (
                     P521VerifyingKey::from_sec1_bytes(public_key),
                     P521Signature::from_slice(signature),
@@ -334,6 +339,17 @@ mod tests {
         let uncompressed =
             P521VerifyingKey::from_sec1_bytes(&public_key).unwrap().to_encoded_point(false);
         assert!(!PqScheme::P521.verify(uncompressed.as_bytes(), &message, &signature));
+    }
+
+    #[test]
+    fn p521_rejects_a_compact_key() {
+        let (message, public_key, signature) =
+            known_answer(include_str!("../testdata/p521_known_answer.hex"));
+        let mut compact = public_key;
+        compact[0] = 0x05;
+        // The parser itself takes the compact form (and may resolve it to this very key).
+        assert!(P521VerifyingKey::from_sec1_bytes(&compact).is_ok());
+        assert!(!PqScheme::P521.verify(&compact, &message, &signature));
     }
 
     #[test]

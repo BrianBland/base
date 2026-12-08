@@ -273,7 +273,7 @@ for a malformed owner set or threshold. All three functions are nonpayable.
 The same 2-of-2 policy is also provided as a contract, `PqMultisigAccount`, which checks a secp256k1
 signature with `ecrecover` and a PQ signature with a verify precompile (section 5), then executes a
 call. Any account can relay to it. It exists to compare contract-level cost against native
-configurable accounts.
+configurable accounts, and accepts only the Falcon-512 and leanSPHINCS precompiles as its PQ verifier.
 
 ## 5. Verify precompiles
 

@@ -88,7 +88,11 @@ impl BlockSignerHandler {
         let message = payload_hash.signature_message(chain_id);
         Ok(Some(match self {
             Self::Local(signer) => signer.sign_hash_sync(&message)?.into(),
-            Self::LocalPq(_) if !pq_block_signing_active => return Ok(None),
+            Self::LocalPq(signer)
+                if !pq_block_signing_active || !signer.scheme().signs_blocks() =>
+            {
+                return Ok(None);
+            }
             Self::LocalPq(signer) => BlockSignature::Pq {
                 scheme: signer.scheme(),
                 public_key: signer.public_key().to_vec().into(),
