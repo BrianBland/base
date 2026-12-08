@@ -328,7 +328,24 @@ _up-devnet compose_profile mode:
 
     # Optional post-quantum unsafe block signer. PQ-signed blocks gossip only once Zenith (PQ block
     # signing) is active, so this requires zenith mode and the single-sequencer profile.
+    # L2_PQ_SEQUENCER_EPOCH=1 signs each block with a certified epoch tree (docs/pq/SPEC.md section
+    # 7.1), which also admits slh-dsa-sha2-128s as the root key.
     pq_sequencer_scheme="${L2_PQ_SEQUENCER_SCHEME:-}"
+    pq_sequencer_epoch="${L2_PQ_SEQUENCER_EPOCH:-0}"
+    case "$pq_sequencer_epoch" in
+      0) export L2_PQ_SEQUENCER_EPOCH_ENABLED=false ;;
+      1)
+        if [[ -z "$pq_sequencer_scheme" ]]; then
+          echo "ERROR: L2_PQ_SEQUENCER_EPOCH=1 requires L2_PQ_SEQUENCER_SCHEME" >&2
+          exit 1
+        fi
+        export L2_PQ_SEQUENCER_EPOCH_ENABLED=true
+        ;;
+      *)
+        echo "ERROR: L2_PQ_SEQUENCER_EPOCH must be 0 or 1 (got '${pq_sequencer_epoch}')" >&2
+        exit 1
+        ;;
+    esac
     if [[ -n "$pq_sequencer_scheme" ]]; then
       if [[ "$devnet_mode" != zenith || "$compose_profile" != base ]]; then
         echo "ERROR: L2_PQ_SEQUENCER_SCHEME requires 'just devnet up-single zenith'" >&2
@@ -341,8 +358,15 @@ _up-devnet compose_profile mode:
       case "$pq_sequencer_scheme" in
         falcon512) export SEQUENCER_ADDR="$SEQUENCER_PQ_FALCON512_ADDR" ;;
         leansphincs) export SEQUENCER_ADDR="$SEQUENCER_PQ_LEANSPHINCS_ADDR" ;;
+        slh-dsa-sha2-128s)
+          if [[ "$pq_sequencer_epoch" != 1 ]]; then
+            echo "ERROR: L2_PQ_SEQUENCER_SCHEME=slh-dsa-sha2-128s requires L2_PQ_SEQUENCER_EPOCH=1" >&2
+            exit 1
+          fi
+          export SEQUENCER_ADDR="$SEQUENCER_PQ_SLH_DSA_ADDR"
+          ;;
         *)
-          echo "ERROR: L2_PQ_SEQUENCER_SCHEME must be 'falcon512' or 'leansphincs' (got '${pq_sequencer_scheme}')" >&2
+          echo "ERROR: L2_PQ_SEQUENCER_SCHEME must be 'falcon512', 'leansphincs' or 'slh-dsa-sha2-128s' (got '${pq_sequencer_scheme}')" >&2
           exit 1
           ;;
       esac

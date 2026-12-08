@@ -3811,6 +3811,7 @@ dependencies = [
  "fn-dsa",
  "lean_sphincs",
  "p521",
+ "sha2 0.10.9",
 ]
 
 [[package]]

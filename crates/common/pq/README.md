@@ -26,7 +26,9 @@ account addresses, and sign with a local key.
   signature verifies), so a third party cannot derive a second valid signature from a valid one.
 - Identifier `0x04` and address `0x…0204` are reserved for SHRINCS, which is not supported (see
   `docs/pq/SPEC.md`, section 9).
-- Only Falcon-512 and leanSPHINCS sign unsafe blocks ([`PqScheme::signs_blocks`]).
+- Only Falcon-512 and leanSPHINCS sign unsafe blocks directly ([`PqScheme::signs_blocks`]). Every
+  post-quantum scheme, including SLH-DSA-SHA2-128s, may certify an epoch tree
+  ([`PqScheme::certifies_epochs`]).
 
 ## Contract
 
@@ -62,16 +64,43 @@ section 3, "Registered public keys"), which lets an account's auth blobs omit it
 - the gas constants `KEY_LOAD_COST` (2,700, charged intrinsically for a key-omitted auth blob),
   `KEY_REGISTER_BASE` (25,000) and `KEY_REGISTER_BYTE` (200) for a new entry.
 
+## Epoch signing
+
+[`EpochXmss`], [`EpochCertificate`] and [`EpochSignature`] implement certified ephemeral XMSS epoch trees
+(`docs/pq/SPEC.md`, section 7.1): a long-term key signs one certificate per epoch, and each message is signed
+by a one-time leaf of an in-memory SHA-256 tree, costing hashes only.
+
+- [`EpochXmss::new`] builds the height-10 tree (1,024 WOTS+ leaves, 67 chains of `W = 16`, `N = 32`) from a
+  secret seed and a public seed. Node hashes take the children's level (`0..10`, leaves at 0) and the parent's
+  index within the level above.
+- [`EpochCertificate::digest`] takes the certification domain, so block signing
+  ([`EpochCertificate::BLOCK_DOMAIN`]) and p2p identities ([`EpochCertificate::P2P_DOMAIN`]) share the
+  primitive without cross-domain replay. [`EpochCertificate::fingerprint`] identifies a verified certificate in
+  a cache.
+- [`EpochSignature::encode`] / [`EpochSignature::decode`] are the wire format after the `0x10` tag;
+  [`EpochSignature::decode`] splits at the root scheme's exact lengths and verifies nothing.
+- Verification, cheapest first: [`EpochSignature::is_within_bounds`] (leaf below 1,024 and a validity window of
+  at most 7,200 seconds covering the timestamp), [`EpochCertificate::verify`] (one root-scheme verification,
+  cacheable per certificate), then [`EpochSignature::verify_leaf`] (WOTS+ chains and the Merkle path).
+  [`EpochSignature::verify`] runs all three.
+- [`CertifiedEpoch`] (native `std` only) draws both seeds from the OS random source through `aws-lc-rs`, never
+  persists them, and claims each leaf with an atomic fetch-add before signing, failing closed past the last
+  leaf. [`RotatingEpochSigner`] builds the next epoch on a background thread once 512 leaves are claimed or
+  within 60 seconds of `valid_until`, and swaps it in; its certificates are valid from 60 seconds before they
+  are built for 7,200 seconds.
+
 ## Features
 
 Verification, address derivation, and the `const fn` selectors build without default features (`no_std`).
-[`PqSigner`] (key generation and signing) requires the default `std` feature.
+[`PqSigner`] (key generation and signing) requires the default `std` feature, and [`CertifiedEpoch`] and
+[`RotatingEpochSigner`] also a native (non-WebAssembly) target.
 
 ## Benchmarks
 
 `cargo bench -p base-common-pq --bench pq_signatures` compares key generation, signing, and verification for
 every scheme against secp256k1 signing and recovery (`alloy_consensus::crypto::secp256k1::recover_signer`, the
-call Base transactions use), plus the keccak address derivation.
+call Base transactions use), plus the keccak address derivation, and epoch tree building, signing, and
+verification with and without a cached certificate.
 
 [`fn-dsa`]: https://crates.io/crates/fn-dsa
 [`fips205`]: https://crates.io/crates/fips205

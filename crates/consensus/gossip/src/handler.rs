@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
+    num::NonZeroUsize,
     time::SystemTime,
 };
 
@@ -9,6 +10,7 @@ use alloy_primitives::{Address, B256};
 use base_common_genesis::{BaseFeature, RollupConfig};
 use base_common_rpc_types_engine::{NetworkPayloadEnvelope, PayloadEnvelopeError};
 use libp2p::gossipsub::{IdentTopic, Message, MessageAcceptance, TopicHash};
+use lru::LruCache;
 use tokio::sync::watch::Receiver;
 use tracing::instrument;
 
@@ -48,6 +50,10 @@ pub struct BlockHandler {
     /// A map of seen block height to block hash set.
     /// This map is pruned when it contains more than [`Self::SEEN_HASH_CACHE_SIZE`] entries.
     pub seen_hashes: BTreeMap<u64, HashSet<B256>>,
+    /// Verified epoch certificates, keyed by the unsafe block signer they were verified for and
+    /// their [fingerprint](base_common_pq::EpochCertificate::fingerprint), so each epoch costs one
+    /// root signature verification.
+    pub epoch_certificates: LruCache<(Address, B256), ()>,
 }
 
 impl Handler for BlockHandler {
@@ -132,6 +138,9 @@ impl BlockHandler {
     /// has been active this long, every block from the old version is too old.
     pub const MAX_BLOCK_AGE: u64 = 60;
 
+    /// Number of verified epoch certificates remembered.
+    pub const EPOCH_CERTIFICATE_CACHE_SIZE: NonZeroUsize = NonZeroUsize::new(8).unwrap();
+
     /// Returns a bounded version label for a known block topic.
     /// Unknown peer-supplied topics must not become metric labels.
     pub fn topic_version(&self, topic: &TopicHash) -> Option<&'static str> {
@@ -191,6 +200,7 @@ impl BlockHandler {
             blocks_v4_topic: IdentTopic::new(format!("/optimism/{chain_id}/3/blocks")),
             blocks_v5_topic: IdentTopic::new(format!("/optimism/{chain_id}/4/blocks")),
             seen_hashes: BTreeMap::new(),
+            epoch_certificates: LruCache::new(Self::EPOCH_CERTIFICATE_CACHE_SIZE),
         }
     }
 
@@ -260,7 +270,7 @@ mod tests {
     use alloy_rpc_types_engine::{ExecutionPayloadV2, ExecutionPayloadV3};
     use base_common_consensus::{BaseTxEnvelope, TxDeposit};
     use base_common_genesis::{BaseUpgradeConfig, ChainGenesis, UpgradeConfig};
-    use base_common_pq::{PqScheme, PqSigner};
+    use base_common_pq::{CertifiedEpoch, EpochCertificate, PqScheme, PqSigner};
     use base_common_rpc_types_engine::{
         BaseExecutionPayload, BaseExecutionPayloadEnvelope, BaseExecutionPayloadV4, BlockSignature,
         PayloadHash,
@@ -459,6 +469,121 @@ mod tests {
         let (acceptance, forwarded) = handler.handle(message);
         assert!(matches!(acceptance, MessageAcceptance::Accept));
         assert_eq!(forwarded, Some(valid));
+    }
+
+    fn now() -> u64 {
+        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs()
+    }
+
+    /// A Falcon-512-certified block epoch valid for the next hour.
+    fn current_epoch(root: &PqSigner) -> CertifiedEpoch {
+        CertifiedEpoch::generate(
+            root,
+            EpochCertificate::BLOCK_DOMAIN,
+            Chain::base_mainnet().id(),
+            now() - 60,
+            now() + 3_600,
+        )
+    }
+
+    fn epoch_signed_envelope(epoch: &CertifiedEpoch) -> NetworkPayloadEnvelope {
+        signed_v4_envelope(|message| BlockSignature::Epoch(Box::new(epoch.sign(message).unwrap())))
+    }
+
+    fn with_epoch_signature(
+        envelope: &NetworkPayloadEnvelope,
+        tamper: impl FnOnce(&mut base_common_pq::EpochSignature),
+    ) -> NetworkPayloadEnvelope {
+        let mut envelope = envelope.clone();
+        let BlockSignature::Epoch(epoch) = &mut envelope.signature else {
+            unreachable!("an epoch-signed envelope")
+        };
+        tamper(epoch);
+        envelope
+    }
+
+    #[test]
+    fn epoch_signed_v5_blocks_verify_once_per_certificate_and_across_rotation() {
+        let root = PqSigner::from_seed(PqScheme::Falcon512, [1; 32]);
+        let (_, signer_recv) = tokio::sync::watch::channel(root.address());
+        let mut handler = BlockHandler::new(zenith_config(0), signer_recv);
+
+        let epoch = current_epoch(&root);
+        let cache_key = (root.address(), epoch.certificate.fingerprint());
+        for _ in 0..3 {
+            let block = epoch_signed_envelope(&epoch);
+            let (acceptance, forwarded) = handler.handle(v5_message(&handler, block.clone()));
+            assert!(matches!(acceptance, MessageAcceptance::Accept));
+            assert_eq!(forwarded, Some(block));
+            assert_eq!(handler.epoch_certificates.len(), 1);
+            assert!(handler.epoch_certificates.contains(&cache_key));
+        }
+
+        // A cached certificate does not vouch for a forged leaf signature.
+        let forged = with_epoch_signature(&epoch_signed_envelope(&epoch), |signature| {
+            signature.wots[0][0] ^= 1;
+        });
+        assert!(matches!(handler.block_valid(&forged), Err(BlockInvalidError::Signature)));
+
+        let rotated = current_epoch(&root);
+        let block = epoch_signed_envelope(&rotated);
+        let (acceptance, forwarded) = handler.handle(v5_message(&handler, block.clone()));
+        assert!(matches!(acceptance, MessageAcceptance::Accept));
+        assert_eq!(forwarded, Some(block));
+        assert_eq!(handler.epoch_certificates.len(), 2);
+    }
+
+    #[test]
+    fn epoch_signed_v5_blocks_are_rejected_cheapest_first() {
+        let root = PqSigner::from_seed(PqScheme::Falcon512, [1; 32]);
+        let other = PqSigner::from_seed(PqScheme::Falcon512, [2; 32]);
+        let epoch = current_epoch(&root);
+        let valid = epoch_signed_envelope(&epoch);
+        let timestamp = valid.payload.timestamp();
+        let corrupt_root_signature = |signature: &mut base_common_pq::EpochSignature| {
+            let mut bytes = signature.certificate.signature.to_vec();
+            bytes[100] ^= 1;
+            signature.certificate.signature = bytes.into();
+        };
+
+        // Bounds are checked before the certificate, so these fail on bounds even though each
+        // change also invalidates the root signature.
+        let (_, signer_recv) = tokio::sync::watch::channel(root.address());
+        let mut handler = BlockHandler::new(zenith_config(0), signer_recv);
+        let out_of_bounds: [fn(&mut base_common_pq::EpochSignature, u64); 4] = [
+            |signature, timestamp| signature.certificate.valid_until = timestamp - 1,
+            |signature, timestamp| signature.certificate.valid_from = timestamp + 1,
+            |signature, timestamp| {
+                signature.certificate.valid_from = timestamp - 3_600;
+                signature.certificate.valid_until =
+                    timestamp - 3_600 + EpochCertificate::MAX_VALIDITY_SECS + 1;
+            },
+            |signature, _| signature.leaf_index = 1_024,
+        ];
+        for tamper in out_of_bounds {
+            let block = with_epoch_signature(&valid, |signature| tamper(signature, timestamp));
+            assert!(matches!(
+                handler.block_valid(&block),
+                Err(BlockInvalidError::EpochBounds { timestamp: received }) if received == timestamp
+            ));
+        }
+
+        // The root key's address is checked before its signature is verified.
+        let (_, other_recv) = tokio::sync::watch::channel(other.address());
+        let mut other_handler = BlockHandler::new(zenith_config(0), other_recv);
+        for block in [valid.clone(), with_epoch_signature(&valid, corrupt_root_signature)] {
+            assert!(matches!(
+                other_handler.block_valid(&block),
+                Err(BlockInvalidError::Signer { expected, received })
+                    if expected == other.address() && received == root.address()
+            ));
+        }
+        assert!(other_handler.epoch_certificates.is_empty());
+
+        // The signer's root key with a broken certificate signature is not cached.
+        let broken = with_epoch_signature(&valid, corrupt_root_signature);
+        assert!(matches!(handler.block_valid(&broken), Err(BlockInvalidError::Signature)));
+        assert!(handler.epoch_certificates.is_empty());
     }
 
     #[test]

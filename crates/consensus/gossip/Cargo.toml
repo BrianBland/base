@@ -20,6 +20,7 @@ base-consensus-rpc-types.workspace = true
 base-consensus-disc.workspace = true
 base-consensus-peers.workspace = true
 base-common-genesis.workspace = true
+base-common-pq = { workspace = true, features = ["std"] }
 
 # Alloy
 alloy-eips = { workspace = true, features = ["std"] }
@@ -61,7 +62,6 @@ rand = { workspace = true, features = ["thread_rng"] }
 tokio = { workspace = true, features = ["test-util"] }
 alloy-chains = { workspace = true, features = ["std"] }
 arbitrary = { workspace = true, features = ["derive"] }
-base-common-pq = { workspace = true, features = ["std"] }
 alloy-primitives = { workspace = true, features = ["arbitrary"] }
 base-common-consensus = { workspace = true, features = ["arbitrary", "k256"] }
 alloy-consensus = { workspace = true, features = ["arbitrary", "k256", "std"] }

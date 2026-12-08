@@ -64,6 +64,16 @@ impl PqScheme {
         }
     }
 
+    /// Whether the scheme may certify an epoch tree that signs unsafe blocks or p2p handshakes
+    /// (section 7.1): every post-quantum scheme. Signing happens once per epoch, off the critical
+    /// path, so slow signers qualify.
+    pub const fn certifies_epochs(self) -> bool {
+        match self {
+            Self::Falcon512 | Self::LeanSphincs | Self::SlhDsaSha2128s => true,
+            Self::P521 => false,
+        }
+    }
+
     /// Authenticator selector, which is also the address of the scheme's verify precompile.
     pub const fn authenticator(self) -> Address {
         match self {
@@ -251,6 +261,16 @@ mod tests {
     fn only_falcon_and_lean_sphincs_sign_blocks() {
         let signing: Vec<_> = PqScheme::ALL.into_iter().filter(|s| s.signs_blocks()).collect();
         assert_eq!(signing, [PqScheme::Falcon512, PqScheme::LeanSphincs]);
+    }
+
+    #[test]
+    fn only_post_quantum_schemes_certify_epochs() {
+        let certifying: Vec<_> =
+            PqScheme::ALL.into_iter().filter(|s| s.certifies_epochs()).collect();
+        assert_eq!(
+            certifying,
+            [PqScheme::Falcon512, PqScheme::LeanSphincs, PqScheme::SlhDsaSha2128s]
+        );
     }
 
     #[test]

@@ -17,6 +17,7 @@ workspace = true
 fips205 = { workspace = true, features = ["slh-dsa-sha2-128s"] }
 p521 = { workspace = true, features = ["ecdsa"] }
 fn-dsa.workspace = true
+sha2.workspace = true
 lean_sphincs.workspace = true
 alloy-primitives.workspace = true
 
@@ -33,4 +34,4 @@ harness = false
 
 [features]
 default = [ "std" ]
-std = [ "alloy-primitives/std", "dep:aws-lc-rs", "lean_sphincs/std", "p521/std" ]
+std = [ "alloy-primitives/std", "dep:aws-lc-rs", "lean_sphincs/std", "p521/std", "sha2/std" ]

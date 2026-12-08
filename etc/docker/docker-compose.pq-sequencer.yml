@@ -1,8 +1,10 @@
 # Post-quantum unsafe block signer for the single-sequencer devnet (docs/pq/SPEC.md section 7).
-# Added by `L2_PQ_SEQUENCER_SCHEME=<falcon512|leansphincs> just devnet up-single zenith`, which also
-# passes `--p2p.sequencer.pq-seed` to base-builder and names the key's address as the unsafe block
-# signer in genesis.
+# Added by `L2_PQ_SEQUENCER_SCHEME=<falcon512|leansphincs|slh-dsa-sha2-128s> just devnet up-single
+# zenith`, which also passes `--p2p.sequencer.pq-seed` to base-builder and names the key's address
+# as the unsafe block signer in genesis. `L2_PQ_SEQUENCER_EPOCH=1` (required for slh-dsa-sha2-128s)
+# signs each block with a certified epoch tree (section 7.1).
 services:
   base-builder:
     environment:
       - BASE_NODE_P2P_SEQUENCER_PQ_SCHEME=${L2_PQ_SEQUENCER_SCHEME:?L2_PQ_SEQUENCER_SCHEME must be set}
+      - BASE_NODE_P2P_SEQUENCER_PQ_EPOCH=${L2_PQ_SEQUENCER_EPOCH_ENABLED:-false}

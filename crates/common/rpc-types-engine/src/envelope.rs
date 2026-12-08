@@ -576,6 +576,9 @@ pub enum PayloadEnvelopeError {
     /// The tagged signature names a scheme that is not supported.
     #[error("Unknown signature scheme {0:#04x}")]
     UnknownSignatureScheme(u8),
+    /// The epoch signature names a root scheme that cannot certify epochs.
+    #[error("Unknown epoch root scheme {0:#04x}")]
+    UnknownEpochRootScheme(u8),
     /// The declared decompressed size exceeds [`MAX_DECOMPRESSED_ENVELOPE_BYTES`].
     #[error("Decoded payload too large: {given} > {max}")]
     DecodedTooLarge {
@@ -634,7 +637,7 @@ mod tests {
     #[cfg(feature = "std")]
     use alloy_primitives::hex;
     #[cfg(feature = "std")]
-    use base_common_pq::{PqScheme, PqSigner};
+    use base_common_pq::{EpochCertificate, EpochSignature, PqScheme, PqSigner};
     #[cfg(feature = "std")]
     use ssz::{Decode, Encode};
 
@@ -788,6 +791,88 @@ mod tests {
             );
             assert_eq!(NetworkPayloadEnvelope::decode_v5(&encoded).unwrap(), envelope);
         }
+    }
+
+    /// A well-formed epoch signature: the codec splits fields by length and verifies nothing.
+    #[cfg(feature = "std")]
+    fn epoch_signature(root_scheme: PqScheme) -> BlockSignature {
+        BlockSignature::Epoch(Box::new(EpochSignature {
+            certificate: EpochCertificate {
+                root_scheme,
+                root_public_key: vec![1; root_scheme.public_key_len()].into(),
+                signature: vec![2; root_scheme.signature_len()].into(),
+                valid_from: 3,
+                valid_until: 4,
+                pub_seed: B256::repeat_byte(5),
+                epoch_root: B256::repeat_byte(6),
+            },
+            leaf_index: 7,
+            randomizer: B256::repeat_byte(8),
+            wots: core::array::from_fn(|index| B256::repeat_byte(index as u8)),
+            auth_path: core::array::from_fn(|index| B256::repeat_byte(0x80 | index as u8)),
+        }))
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn test_roundtrip_encode_envelope_v5_epoch_signature_for_every_root_scheme() {
+        let mut envelope = v4_fixture();
+        let v4_body_len = snap::raw::decompress_len(&envelope.encode_v4().unwrap()).unwrap() - 65;
+        for (root_scheme, prefix_len) in [
+            (PqScheme::Falcon512, 1 + 4_144),
+            (PqScheme::LeanSphincs, 1 + 10_353),
+            (PqScheme::SlhDsaSha2128s, 1 + 10_469),
+        ] {
+            envelope.signature = epoch_signature(root_scheme);
+            let encoded = envelope.encode_v5().unwrap();
+            assert_eq!(snap::raw::decompress_len(&encoded).unwrap(), prefix_len + v4_body_len);
+            assert_eq!(NetworkPayloadEnvelope::decode_v5(&encoded).unwrap(), envelope);
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn test_v5_epoch_prefix_is_rejected_before_the_payload() {
+        let body = [0u8; 64];
+        let mut valid = Vec::new();
+        epoch_signature(PqScheme::Falcon512).encode_tagged(&mut valid).unwrap();
+
+        for root_scheme in [0x00, PqScheme::P521.id(), 0x04, BlockSignature::EPOCH_ID] {
+            let mut prefix = valid.clone();
+            prefix[1] = root_scheme;
+            assert_eq!(
+                NetworkPayloadEnvelope::decode_v5(&compress(&[prefix, body.to_vec()].concat())),
+                Err(PayloadEnvelopeError::UnknownEpochRootScheme(root_scheme))
+            );
+        }
+        for truncated in [&valid[..1], &valid[..2], &valid[..valid.len() - 1]] {
+            assert_eq!(
+                NetworkPayloadEnvelope::decode_v5(&compress(truncated)),
+                Err(PayloadEnvelopeError::InvalidLength)
+            );
+        }
+        // An extra byte shifts the parent beacon block root and payload, so the payload fails.
+        let oversized = [valid, vec![0], body.to_vec()].concat();
+        assert!(NetworkPayloadEnvelope::decode_v5(&compress(&oversized)).is_err());
+    }
+
+    #[test]
+    #[cfg(feature = "std")]
+    fn test_encode_v5_rejects_epoch_certificates_of_the_wrong_shape() {
+        let mut envelope = v4_fixture();
+        let BlockSignature::Epoch(mut epoch) = epoch_signature(PqScheme::Falcon512) else {
+            unreachable!("an epoch signature")
+        };
+        epoch.certificate.signature = vec![0; 665].into();
+        envelope.signature = BlockSignature::Epoch(epoch.clone());
+        assert_eq!(envelope.encode_v5(), Err(PayloadEnvelopeEncodeError::MalformedSignature));
+
+        epoch.certificate.root_scheme = PqScheme::P521;
+        epoch.certificate.root_public_key = vec![0; 67].into();
+        epoch.certificate.signature = vec![0; 132].into();
+        envelope.signature = BlockSignature::Epoch(epoch);
+        assert_eq!(envelope.encode_v5(), Err(PayloadEnvelopeEncodeError::MalformedSignature));
+        assert_eq!(envelope.encode_v4(), Err(PayloadEnvelopeEncodeError::UnsupportedSignature));
     }
 
     #[test]

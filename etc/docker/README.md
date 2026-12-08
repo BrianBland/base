@@ -234,8 +234,8 @@ Zenith mode additionally activates Everest and Zenith at block 100:
 just devnet up zenith
 ```
 
-To run the single-sequencer devnet with a post-quantum unsafe block signer (Falcon-512 or
-leanSPHINCS, see [`docs/pq/SPEC.md`](../../docs/pq/SPEC.md) section 7):
+To run the single-sequencer devnet with a post-quantum unsafe block signer (Falcon-512,
+leanSPHINCS, or SLH-DSA-SHA2-128s with epoch signing, see [`docs/pq/SPEC.md`](../../docs/pq/SPEC.md) section 7):
 
 ```bash
 L2_PQ_SEQUENCER_SCHEME=falcon512 just devnet up-single zenith
@@ -248,6 +248,17 @@ This names the PQ address from `devnet-env` (`SEQUENCER_PQ_FALCON512_ADDR` or
 active: before that block (100 by default) the builder cannot publish, and the other nodes follow
 the chain through L1 derivation only. Scheduling Zenith (and Everest) at block 0 should let the
 builder gossip from genesis; that combination has not been tried.
+
+Add `L2_PQ_SEQUENCER_EPOCH=1` to sign each block with a one-time key of an in-memory epoch tree that
+the PQ key certifies (`v5` `scheme_id = 0x10`, section 7.1), which takes well under a millisecond per
+block whatever the root scheme. It sets `BASE_NODE_P2P_SEQUENCER_PQ_EPOCH=true` on `base-builder`
+and is the only way to use SLH-DSA-SHA2-128s, whose direct signing is too slow per block:
+
+```bash
+L2_PQ_SEQUENCER_SCHEME=slh-dsa-sha2-128s L2_PQ_SEQUENCER_EPOCH=1 just devnet up-single zenith
+```
+
+The SLH-DSA unsafe block signer is `SEQUENCER_PQ_SLH_DSA_ADDR` in `devnet-env`.
 
 #### Post-quantum system addresses
 

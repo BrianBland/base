@@ -7,7 +7,7 @@ use std::hint::black_box;
 
 use alloy_consensus::crypto::secp256k1::{recover_signer, sign_message};
 use alloy_primitives::B256;
-use base_common_pq::{PqScheme, PqSigner};
+use base_common_pq::{EpochCertificate, EpochXmss, PqScheme, PqSigner};
 use criterion::{Criterion, criterion_group, criterion_main};
 
 const SEED: [u8; 32] = [42; 32];
@@ -58,5 +58,62 @@ fn pq(c: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, secp256k1, pq);
+/// Epoch trees (section 7.1): building, signing one leaf, verifying on a certificate cache hit (the
+/// cache key's fingerprint plus the leaf), and verifying uncached under each root scheme.
+fn epoch(c: &mut Criterion) {
+    const CHAIN_ID: u64 = 8453;
+    const TIMESTAMP: u64 = 1_000;
+    let mut group = c.benchmark_group("epoch_xmss");
+    group.sample_size(10);
+    group.bench_function("build", |b| {
+        b.iter(|| EpochXmss::new(black_box(SEED), black_box(MESSAGE)))
+    });
+    group.finish();
+
+    let tree = EpochXmss::new(SEED, MESSAGE);
+    for (name, scheme) in [
+        ("falcon512", PqScheme::Falcon512),
+        ("leansphincs", PqScheme::LeanSphincs),
+        ("slhdsa_sha2_128s", PqScheme::SlhDsaSha2128s),
+    ] {
+        let root = PqSigner::from_seed(scheme, SEED);
+        let mut certificate = EpochCertificate {
+            root_scheme: scheme,
+            root_public_key: root.public_key().to_vec().into(),
+            signature: Default::default(),
+            valid_from: 0,
+            valid_until: EpochCertificate::MAX_VALIDITY_SECS,
+            pub_seed: tree.pub_seed(),
+            epoch_root: tree.root(),
+        };
+        certificate.signature =
+            root.sign(&certificate.digest(EpochCertificate::BLOCK_DOMAIN, CHAIN_ID)).into();
+        let signature = tree.sign(&certificate, 1, &MESSAGE).unwrap();
+
+        let mut group = c.benchmark_group(format!("epoch_xmss/{name}"));
+        group.bench_function("sign", |b| {
+            b.iter(|| tree.sign(black_box(&certificate), black_box(1), black_box(&MESSAGE)))
+        });
+        group.bench_function("verify_cached", |b| {
+            b.iter(|| {
+                assert!(signature.is_within_bounds(TIMESTAMP));
+                black_box(signature.certificate.fingerprint());
+                assert!(signature.verify_leaf(black_box(&MESSAGE)));
+            })
+        });
+        group.bench_function("verify_uncached", |b| {
+            b.iter(|| {
+                assert!(signature.verify(
+                    EpochCertificate::BLOCK_DOMAIN,
+                    CHAIN_ID,
+                    TIMESTAMP,
+                    black_box(&MESSAGE)
+                ))
+            })
+        });
+        group.finish();
+    }
+}
+
+criterion_group!(benches, secp256k1, pq, epoch);
 criterion_main!(benches);

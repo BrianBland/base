@@ -6,6 +6,7 @@ use alloy_primitives::{Address, B256};
 use alloy_rpc_types_engine::{ExecutionPayloadV3, PayloadError};
 use base_common_consensus::BaseTxEnvelope;
 use base_common_genesis::{BaseFeature, RollupConfig};
+use base_common_pq::EpochCertificate;
 use base_common_rpc_types_engine::{
     BaseExecutionPayload, BaseExecutionPayloadV4, BasePayloadError, BlockSignature,
     NetworkPayloadEnvelope,
@@ -41,6 +42,13 @@ pub enum BlockInvalidError {
     /// The block has an invalid signature.
     #[error("Invalid signature.")]
     Signature,
+    /// The epoch signature's leaf is outside the tree, or its certificate's validity window is
+    /// malformed or does not cover the block timestamp.
+    #[error("Epoch signature out of bounds for block timestamp {timestamp}")]
+    EpochBounds {
+        /// The block timestamp.
+        timestamp: u64,
+    },
     /// The block has an invalid signer.
     #[error("Invalid signer, expected: {expected}, received: {received}")]
     Signer {
@@ -147,6 +155,7 @@ impl BlockHandler {
                     }
                     BlockInvalidError::BlockHash { .. } => "invalid_hash",
                     BlockInvalidError::Signature => "invalid_signature",
+                    BlockInvalidError::EpochBounds { .. } => "epoch_bounds",
                     BlockInvalidError::Signer { .. } => "invalid_signer",
                     BlockInvalidError::TooManyBlocks { .. } => "too_many_blocks",
                     BlockInvalidError::BlockSeen { .. } => "block_seen",
@@ -212,6 +221,33 @@ impl BlockHandler {
                     });
                 }
                 if !scheme.verify(public_key, &msg, signature) {
+                    return Err(BlockInvalidError::Signature);
+                }
+            }
+            BlockSignature::Epoch(epoch) => {
+                let timestamp = envelope.payload.timestamp();
+                if !epoch.is_within_bounds(timestamp) {
+                    return Err(BlockInvalidError::EpochBounds { timestamp });
+                }
+                let certificate = &epoch.certificate;
+                // The root key must belong to the unsafe block signer before any verification.
+                let key_signer = certificate.root_scheme.address(&certificate.root_public_key);
+                if key_signer != block_signer {
+                    return Err(BlockInvalidError::Signer {
+                        expected: block_signer,
+                        received: key_signer,
+                    });
+                }
+                let cache_key = (block_signer, certificate.fingerprint());
+                if self.epoch_certificates.get(&cache_key).is_none() {
+                    if !certificate
+                        .verify(EpochCertificate::BLOCK_DOMAIN, self.rollup_config.l2_chain_id.id())
+                    {
+                        return Err(BlockInvalidError::Signature);
+                    }
+                    self.epoch_certificates.put(cache_key, ());
+                }
+                if !epoch.verify_leaf(&msg) {
                     return Err(BlockInvalidError::Signature);
                 }
             }
