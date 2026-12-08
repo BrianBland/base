@@ -75,7 +75,7 @@ with another benchmark running, two runs; Mac load about 20, one run):
 | leanSPHINCS verify | 130.1 to 130.5 µs | 87.7 µs | 16,900 to 17,200 | 16,100 | 17,000 (unchanged) |
 | SLH-DSA-SHA2-128s verify, one fixed signature | 198 to 200 µs | 524 µs | 26,200 | 96,100 | |
 | SLH-DSA-SHA2-128s verify, worst case (computed) | | | 46,700 | 171,400 | **175,000** |
-| P-521 verify, precompile | 1.217 to 1.220 ms | 0.641 ms | 159,800 | 117,500 | **161,000** |
+| P-521 verify, precompile, RustCrypto `p521` (replaced) | 1.217 to 1.220 ms | 0.641 ms | 159,800 | 117,500 | 161,000 until `14869184d6` |
 | P-521 verify, called directly | 0.839 to 0.840 ms | 0.628 ms | 110,500 | 115,200 | |
 
 - **SLH-DSA worst case.** Verification walks 35 hash chains at each of 7 layers, and how far it walks
@@ -87,9 +87,24 @@ with another benchmark running, two runs; Mac load about 20, one run):
   signature sits around the average.
 - **SLH-DSA is 2.6 times slower on the Mac than on the devbox**, the reverse of leanSPHINCS. Not
   investigated; the price follows the slower machine.
-- **P-521 through the precompile is 45% slower than the direct call on the devbox** and the same on the
-  Mac. Not explained; the price follows the precompile figure. P-521 is slow because the library's field
-  arithmetic is generic.
+- **P-521 through the precompile was 45% slower than the direct call on the devbox** with the RustCrypto
+  crate, and the same on the Mac. Not explained, and it no longer matters: see below.
+
+**P-521 with a faster verifier.** The RustCrypto `p521` crate's field arithmetic is generic. Native builds
+now verify with `aws-lc-rs` 1.17.3 (`14869184d6`); browser and `no_std` builds keep the RustCrypto crate.
+The same accept and reject rules are enforced before either is called, and both are compared on Wycheproof
+vectors and on generated signatures with mutations.
+
+| P-521 verification, compressed key | devbox | Mac |
+|---|---|---|
+| RustCrypto `p521` 0.13.3, standalone | 828 µs | 676 µs |
+| OpenSSL 3.6 / 4.0, standalone | 305 µs | 287 µs |
+| `aws-lc-rs` 1.17.3, standalone | 251 µs | 218 µs |
+| Through the precompile at `14869184d6` | 252 to 254 µs | 216 to 217 µs |
+| `ECRECOVER` in the same runs | 23.3 to 23.9 µs | 16.3 to 16.4 µs |
+| Gas by time | 31,600 to 32,700 | 39,500 to 39,900 |
+
+Adopted: **40,000**, down from 161,000. Devbox load was 7 to 11 and Mac load about 20, two runs each.
 - Whether leanSPHINCS verification time also depends on the data was not checked.
 
 Transaction authentication (SPEC section 3) charges the same verification gas plus 2,100 and 16 gas per
@@ -102,7 +117,7 @@ byte of the auth blob. The per-byte charge dominates:
 | 2-of-2, secp256k1 + Falcon-512 | 1,763 | 6,000 | 28,208 | 38,408 | 7.5× |
 | 2-of-2, secp256k1 + leanSPHINCS | 7,972 | 20,000 | 127,552 | 151,752 | 30× |
 | SLH-DSA-SHA2-128s | 7,908 | 175,000 | 126,528 | 303,628 | 60× |
-| P-521 (classical) | 219 | 161,000 | 3,504 | 166,604 | 33× |
+| P-521 (classical) | 219 | 40,000 | 3,504 | 45,604 | 8.9× |
 
 The 2-of-2 totals include 4,200 rather than 2,100: one more cold storage read, of the stored configuration
 hash.

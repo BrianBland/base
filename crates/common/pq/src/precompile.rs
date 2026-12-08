@@ -13,8 +13,9 @@ impl PqScheme {
     /// worst case: `3,000 × 524 × 3,823 / 2,143 / 16.36 = 171,400`, plus margin for the sample.
     pub const SLH_DSA_SHA2_128S_VERIFY_GAS: u64 = 175_000;
     /// Flat gas for the P-521 verify precompile: `3,000 × t_verify / t_ecrecover` on the slower
-    /// platform measured (docs/pq/MEASUREMENTS.md §2): `3,000 × 1,220 / 22.9 = 159,800`.
-    pub const P521_VERIFY_GAS: u64 = 161_000;
+    /// platform measured (docs/pq/MEASUREMENTS.md §2), with the `aws-lc-rs` verifier native builds
+    /// use: `3,000 × 217 / 16.3 = 39,900`.
+    pub const P521_VERIFY_GAS: u64 = 40_000;
 
     /// The identifier used by EVM precompile tables and metering.
     pub const fn verify_precompile_name(self) -> &'static str {

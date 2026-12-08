@@ -707,7 +707,7 @@ mod tests {
             (PqScheme::Falcon512, 3_000),
             (PqScheme::LeanSphincs, 17_000),
             (PqScheme::SlhDsaSha2128s, 175_000),
-            (PqScheme::P521, 161_000),
+            (PqScheme::P521, 40_000),
         ] {
             let address = scheme.authenticator();
             assert!(!BasePrecompiles::new_with_spec(before).precompiles().contains(&address));

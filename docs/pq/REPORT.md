@@ -60,7 +60,7 @@ precompiles cost to use from Solidity.
 | Falcon-512 verification (precompile and transaction auth) | 3,000 | 3,000 |
 | leanSPHINCS verification | 17,000 | 17,000 |
 | SLH-DSA-SHA2-128s verification (worst case, computed from a measured average) | 175,000 | 175,000 |
-| P-521 verification (classical; slow library arithmetic) | 161,000 | 161,000 |
+| P-521 verification (classical; with the `aws-lc-rs` verifier, 161,000 before it) | 40,000 | 40,000 |
 | Each byte of a PQ auth blob | 16 | 16 |
 | First use of a configurable account (new storage slot) | 20,000 | 20,000 |
 | Recovery proof verification | 1,800,000 | 1,800,000 (provisional) |
@@ -271,7 +271,9 @@ Found while building and running this, beyond the features themselves.
 - **Nothing rate-limits unauthenticated proof verification.** A funded account can be named in recoveries
   with bad proofs, and each costs the pool about 15 ms.
 - **SLH-DSA-SHA2-128s and P-521 had one review.** It found that P-521 accepted a key encoding the
-  specification forbids (fixed). SLH-DSA's price covers a computed worst case, not a measured one. SHRINCS
+  specification forbids (fixed). SLH-DSA's price covers a computed worst case, not a measured one. The
+  later switch of P-521 verification to `aws-lc-rs` was not reviewed independently; it is tested against
+  the previous verifier on Wycheproof vectors and mutated signatures. SHRINCS
   is not implemented: no Rust implementation matched its specification's test vectors.
 - **The M-of-N demo tooling was not reviewed.**
 - **The second round of block-signing fixes has not been re-reviewed.**

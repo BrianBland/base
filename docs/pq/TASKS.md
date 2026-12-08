@@ -56,6 +56,9 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 | FIX3 | Second-round recovery findings, and leanSPHINCS verification gas to the measured 17,000 | builder (GPT Sol 6.2, stopped by its provider's content filter; finished by Opus 5.5) | complete | `58d4766f47`. Third review: no P0, 3 P1 in the pool and payer RPC |
 | FIX4 | Third-round findings in the pool and payer RPC | builder (Opus 5.5) | complete; findings open | `bd9e695d83`. Fourth review: no P0; 5 new P1 (work before rejection and two missing pre-checks in the payer RPC; two ways to lock new configurable-account senders out of the pool). Review loop stopped here; open items listed in REPORT section 6 |
 | M3 | Re-measure SLH-DSA and P-521 verification on the devbox and reprice | orchestrator | complete | `1cacccd745`: SLH-DSA 175,000 (worst case computed from a measured average), P-521 161,000 |
+| M4 | Faster P-521 verification (owner request): `aws-lc-rs` on native builds, repriced | builder, orchestrator | complete | `14869184d6` and the repricing commit: 161,000 to 40,000 gas (252 µs devbox, 217 µs Mac through the precompile) |
+| M5 | Last devnet learnings: Falcon-512 ceiling at 200 ms, disk growth per scheme, follower catch-up | orchestrator | complete | `255f13e253`: ceiling is the data-availability footprint (723 Falcon-512 transfers per 400M-gas block) |
+| C8 | Falcon-512 public key registry (owner request): precompile `0x…aa05`, signature-only auth | builder | running | spec `39a49c8eca`; node side building, then tools and a devnet run |
 
 ## Phase 3: devnet, measurement, docs
 
