@@ -502,7 +502,12 @@ let recoveryKey;
 onClick('rec-derive', 'rec-out', async () => {
   const index = Number($('rec-index').value);
   if (!Number.isInteger(index) || index < 0) throw new Error('index must be a non-negative integer');
-  recoveryKey = { ...wasm.call('key_from_mnemonic', { mnemonic: $('rec-mnemonic').value, index }), index };
+  const derived = wasm.call('key_from_mnemonic', { mnemonic: $('rec-mnemonic').value, index });
+  // A recovery retires the account's secp256k1 key, which would stop the faucet for everyone.
+  if (faucetAddress && derived.address.toLowerCase() === faucetAddress.toLowerCase()) {
+    throw new Error('this is the faucet\'s own account: recovering it would retire the faucet key. Use another index.');
+  }
+  recoveryKey = { ...derived, index };
   addKey(recoveryKey);
   $('rec-account').textContent = `m/44'/60'/0'/0/${index} → ${recoveryKey.address} (added as key #${recoveryKey.key})`;
 });
@@ -510,6 +515,7 @@ onClick('rec-derive', 'rec-out', async () => {
 // The proof commits to the whole transaction body, so the body is fixed first (nonce and fees
 // included), shown to the user, proven, and then that same body is submitted with the proof.
 let recoveryTx;
+let faucetAddress;
 let recoveryProof;
 
 function describeRecovery(built, owner) {
@@ -596,6 +602,7 @@ async function start() {
     .map((info) => `${info.precompile} ${info.label}`)
     .join(', ');
   const config = await api('/api/config');
+  faucetAddress = config.faucet_address;
   chainId = config.chain_id;
   const randomRecipient = randomHex(20);
   $('send-to').value = randomRecipient;
