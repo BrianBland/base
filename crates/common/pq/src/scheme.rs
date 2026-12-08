@@ -1,4 +1,8 @@
-use alloy_primitives::{Address, B256, Keccak256, address};
+use alloy_primitives::{Address, B256, Keccak256, address, hex};
+#[cfg(all(feature = "std", not(target_family = "wasm")))]
+use aws_lc_rs::signature::{
+    ECDSA_P521_SHA512_FIXED, EcdsaVerificationAlgorithm, UnparsedPublicKey,
+};
 use fips205::{
     slh_dsa_sha2_128s,
     traits::{SerDes, Verifier as _},
@@ -21,6 +25,19 @@ const _: () = assert!(slh_dsa_sha2_128s::PK_LEN == 32 && slh_dsa_sha2_128s::SIG_
 const P521_PUBLIC_KEY_LEN: usize = 67;
 /// Fixed-size `r || s`, 66 bytes each.
 const P521_SIGNATURE_LEN: usize = 132;
+const P521_SCALAR_LEN: usize = P521_SIGNATURE_LEN / 2;
+/// Order of the P-521 generator and its floor-divided half, encoded as big-endian scalars.
+const P521_ORDER: [u8; P521_SCALAR_LEN] = hex!(
+    "01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "fa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409"
+);
+const P521_HALF_ORDER: [u8; P521_SCALAR_LEN] = hex!(
+    "00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "fd28c343c1df97cb35bfe600a47b84d2e81ddae4dc44ce23d75db7db8f489c3204"
+);
+
+#[cfg(all(feature = "std", not(target_family = "wasm")))]
+const P521_AWS_LC_ALGORITHM: Option<&EcdsaVerificationAlgorithm> = Some(&ECDSA_P521_SHA512_FIXED);
 
 /// A signature scheme accepted by Base besides secp256k1. Every variant is post-quantum except
 /// [`Self::P521`].
@@ -136,24 +153,34 @@ impl PqScheme {
                 slh_dsa_sha2_128s::PublicKey::try_from_bytes(public_key)
                     .is_ok_and(|key| key.verify(message.as_slice(), signature, &[]))
             }
-            Self::P521 => {
-                // SEC1 also defines a "compact" form (tag 0x05) of the same length, which the parser
-                // accepts: only the two compressed tags are valid here.
-                if !matches!(public_key[0], 0x02 | 0x03) {
-                    return false;
-                }
-                let (Ok(public_key), Ok(signature)) = (
-                    P521VerifyingKey::from_sec1_bytes(public_key),
-                    P521Signature::from_slice(signature),
-                ) else {
-                    return false;
-                };
-                // A high-`s` twin of a valid signature also verifies; refusing it keeps a third party
-                // from minting a second valid auth blob.
-                signature.normalize_s().is_none()
-                    && public_key.verify(message.as_slice(), &signature).is_ok()
-            }
+            Self::P521 => Self::verify_p521(public_key, message.as_slice(), signature),
         }
+    }
+
+    fn verify_p521(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+        // SEC1 compact points have the same length but are not compressed points.
+        if !matches!(public_key[0], 0x02 | 0x03) {
+            return false;
+        }
+        let (r, s) = signature.split_at(P521_SCALAR_LEN);
+        let zero = &[0; P521_SCALAR_LEN][..];
+        if r == zero || r >= P521_ORDER.as_slice() || s == zero || s > P521_HALF_ORDER.as_slice() {
+            return false;
+        }
+
+        #[cfg(all(feature = "std", not(target_family = "wasm")))]
+        if let Some(algorithm) = P521_AWS_LC_ALGORITHM {
+            return UnparsedPublicKey::new(algorithm, public_key)
+                .verify(message, signature)
+                .is_ok();
+        }
+
+        let (Ok(key), Ok(signature)) =
+            (P521VerifyingKey::from_sec1_bytes(public_key), P521Signature::from_slice(signature))
+        else {
+            return false;
+        };
+        key.verify(message, &signature).is_ok()
     }
 
     /// `keccak256(authenticator || public_key)[12..]`. The scheme is part of the preimage so one key
@@ -350,6 +377,119 @@ mod tests {
         // The parser itself takes the compact form (and may resolve it to this very key).
         assert!(P521VerifyingKey::from_sec1_bytes(&compact).is_ok());
         assert!(!PqScheme::P521.verify(&compact, &message, &signature));
+    }
+
+    #[cfg(all(feature = "std", not(target_family = "wasm")))]
+    #[test]
+    fn p521_native_std_selects_aws_lc() {
+        assert!(P521_AWS_LC_ALGORITHM.is_some());
+    }
+
+    #[cfg(all(feature = "std", not(target_family = "wasm")))]
+    fn p521_rustcrypto_reference(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+        if public_key.len() != 67 || !matches!(public_key[0], 0x02 | 0x03) {
+            return false;
+        }
+        let (Ok(key), Ok(sig)) =
+            (P521VerifyingKey::from_sec1_bytes(public_key), P521Signature::from_slice(signature))
+        else {
+            return false;
+        };
+        sig.normalize_s().is_none() && key.verify(message, &sig).is_ok()
+    }
+
+    #[cfg(all(feature = "std", not(target_family = "wasm")))]
+    #[test]
+    fn p521_generated_signatures_and_mutations_match_rustcrypto() {
+        const ORDER: [u8; 66] = hex!(
+            "01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+            "fa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409"
+        );
+        let mut below_order = ORDER;
+        below_order[65] -= 1;
+        let mut above_order = ORDER;
+        above_order[65] += 1;
+        let scalar_boundaries = [[0; 66], ORDER, below_order, above_order, [0xff; 66]];
+        let scheme = PqScheme::P521;
+        for i in 0..=255usize {
+            let signer = crate::PqSigner::from_seed(scheme, [i as u8; 32]);
+            let key: [u8; 67] = signer.public_key().try_into().unwrap();
+            let message = keccak256((i as u64).to_be_bytes());
+            let signature: [u8; 132] = signer.sign(&message).try_into().unwrap();
+            let compare = |label, key: &[u8], message: &B256, signature: &[u8]| {
+                let accepted = scheme.verify(key, message, signature);
+                assert_eq!(
+                    accepted,
+                    p521_rustcrypto_reference(key, message.as_slice(), signature),
+                    "seed {i}, {label}",
+                );
+                accepted
+            };
+            assert!(compare("original", &key, &message, &signature));
+
+            let mut mutated_key = key;
+            mutated_key[1 + i % 66] ^= 1 << (i % 8);
+            compare("key bit", &mutated_key, &message, &signature);
+            let mut mutated_sig = signature;
+            mutated_sig[i % 132] ^= 1 << (i % 8);
+            compare("sig bit", &key, &message, &mutated_sig);
+            let mut mutated_msg = message;
+            mutated_msg[i % 32] ^= 1 << (i % 8);
+            compare("message bit", &key, &mutated_msg, &signature);
+
+            for scalar in &scalar_boundaries {
+                let mut mutated_sig = signature;
+                mutated_sig[..66].copy_from_slice(scalar);
+                compare("r boundary", &key, &message, &mutated_sig);
+                mutated_sig = signature;
+                mutated_sig[66..].copy_from_slice(scalar);
+                compare("s boundary", &key, &message, &mutated_sig);
+            }
+
+            let low = P521Signature::from_slice(&signature).unwrap();
+            let twin = P521Signature::from_scalars(low.r(), -*low.s()).unwrap();
+            assert!(!compare("high s", &key, &message, &twin.to_bytes()));
+            for tag in [0, 1, 4, 5, 6, 7, 0xff] {
+                mutated_key = key;
+                mutated_key[0] = tag;
+                assert!(!compare("wrong tag", &mutated_key, &message, &signature));
+            }
+
+            let mut off_curve = [0; 67];
+            off_curve[0] = key[0];
+            off_curve[66] = 3;
+            assert!(P521VerifyingKey::from_sec1_bytes(&off_curve).is_err());
+            assert!(!compare("off curve", &off_curve, &message, &signature));
+
+            let mut noncanonical_x = [0xff; 67];
+            noncanonical_x[0] = key[0];
+            noncanonical_x[1] = 1;
+            assert!(!compare("x = field modulus", &noncanonical_x, &message, &signature));
+        }
+    }
+
+    #[cfg(all(feature = "std", not(target_family = "wasm")))]
+    #[test]
+    fn p521_wycheproof_matches_rustcrypto_and_expected_results() {
+        let vectors = include_str!("../testdata/p521_wycheproof.txt");
+        for line in vectors.lines().filter(|line| !line.starts_with('#')) {
+            let [id, result, key, message, signature]: [&str; 5] =
+                line.split(',').collect::<Vec<_>>().try_into().unwrap();
+            let expected = match result {
+                "valid" => true,
+                "invalid" => false,
+                _ => panic!("unknown Wycheproof result: {result}"),
+            };
+            let key = hex::decode(key).unwrap();
+            let message = hex::decode(message).unwrap();
+            let signature = hex::decode(signature).unwrap();
+            assert_eq!(PqScheme::verify_p521(&key, &message, &signature), expected, "tcId {id}");
+            assert_eq!(
+                p521_rustcrypto_reference(&key, &message, &signature),
+                expected,
+                "RustCrypto tcId {id}",
+            );
+        }
     }
 
     #[test]

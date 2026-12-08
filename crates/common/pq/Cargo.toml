@@ -20,6 +20,9 @@ fn-dsa.workspace = true
 lean_sphincs.workspace = true
 alloy-primitives.workspace = true
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+aws-lc-rs = { version = "=1.17.3", optional = true, default-features = false, features = ["non-fips"] }
+
 [dev-dependencies]
 criterion.workspace = true
 alloy-consensus = { workspace = true, features = ["secp256k1"] }
@@ -30,4 +33,4 @@ harness = false
 
 [features]
 default = [ "std" ]
-std = [ "alloy-primitives/std", "lean_sphincs/std", "p521/std" ]
+std = [ "alloy-primitives/std", "dep:aws-lc-rs", "lean_sphincs/std", "p521/std" ]

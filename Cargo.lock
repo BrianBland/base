@@ -3805,6 +3805,7 @@ version = "0.0.0"
 dependencies = [
  "alloy-consensus 2.5.0",
  "alloy-primitives",
+ "aws-lc-rs",
  "criterion",
  "fips205",
  "fn-dsa",
