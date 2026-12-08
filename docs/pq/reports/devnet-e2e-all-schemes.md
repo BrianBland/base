@@ -17,7 +17,30 @@ New in this run, against the earlier 42-step runs:
 Gas figures use the constants in the code at this commit: leanSPHINCS verification is still priced at
 6,000, and the SLH-DSA (103,000) and P-521 (101,000) prices come from a loaded laptop.
 
-Not covered here: the playground's M-of-N tab in a browser, and owner rotation of an M-of-N account.
+The runner passed again, 63 of 63, after the devnet was rebuilt at `58d4766f47` (leanSPHINCS verification
+priced at 17,000 gas); the table below is from the first run.
+
+## Playground in a browser
+
+Headless Chrome driving the local playground against the devnet at `58d4766f47`, one run:
+
+- **Send tab**, each transfer to a new address: Falcon-512 success (76,576 gas), SLH-DSA-SHA2-128s success
+  (277,776), P-521 success (152,752), with the secp256k1 comparison transfer succeeding each time. Before
+  `4548be9e17` these reverted: the gas limit did not cover creating the recipient.
+- **M-of-N tab**, a 2-of-3 account of Falcon-512, SLH-DSA-SHA2-128s and P-521:
+
+| Signers | Auth blob | Signing | Result | Gas used |
+|---|---|---|---|---|
+| Falcon-512 + P-521 | 1,941 B | 6.4 ms | success | 205,388 |
+| Falcon-512 + SLH-DSA | 9,631 B | 697 ms | success | 330,428 |
+| P-521 alone | 354 B | 3.6 ms | rejected by the node | |
+| all three | | | refused by the page | |
+
+- **Rotation** with `updateConfig`, signed by Falcon-512 + P-521, to secp256k1 (weight 2) and Falcon-512
+  (weight 1) with threshold 2: succeeded. Afterwards secp256k1 alone was accepted (56,132 gas), secp256k1
+  plus Falcon-512 was refused by the page as superfluous, and Falcon-512 alone was rejected by the node.
+
+Each transfer went to a new address, so each gas figure includes 25,000 for creating it.
 
 ## Runner report
 
