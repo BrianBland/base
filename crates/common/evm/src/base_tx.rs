@@ -54,7 +54,7 @@ use base_common_consensus::{Predeploys, TxBaseConstants};
 use base_common_precompiles::{ConfigurableAccountsStorage, NonceManagerStorage, TxContextStorage};
 use base_execution_base_tx::{
     AccountConfigClaim, FeeCheck, FeeError, IntrinsicGas, NonceMode, NonceValidator,
-    ResolvedSender, TransactionAuthorizer, TxAuthFeatures, TxBaseGasSchedule,
+    RegisteredKeys, ResolvedSender, TransactionAuthorizer, TxAuthFeatures, TxBaseGasSchedule,
 };
 use base_precompile_storage::{JournalStorageProvider, StorageCtx};
 use revm::{
@@ -913,6 +913,11 @@ impl TxBaseExecutor {
                 Self::check_recovery_code(sctx, &claim)?;
                 Self::apply_account_claim(sctx, &claim)?;
             }
+            // 1c. A key-omitted blob's registered key must exist, as execution
+            //     requires; reading it warms the entry as execution does.
+            Self::registered_keys(sctx, signed)?
+                .require_all()
+                .map_err(BaseTransactionError::base_tx)?;
 
             // 2. Install the delegation so the calls run against post-change
             //    code.
@@ -1118,13 +1123,22 @@ impl TxBaseExecutor {
                 checked.push((claim, stored));
             }
             AccountConfigClaim::check_in_order(checked).map_err(BaseTransactionError::base_tx)?;
+            // The registered keys of key-omitted blobs, required before any
+            // verification.
+            let registered_keys = Self::registered_keys(sctx, signed)?;
+            registered_keys.require_all().map_err(BaseTransactionError::base_tx)?;
 
             // 2. Authenticate the sender and payer by secp256k1 recovery,
-            //    post-quantum verification, configurable-account owner
-            //    signatures or a recovery proof. This reads no state.
-            let authorized =
-                TransactionAuthorizer::authorize_with_payer(signed, resolved_payer, features)
-                    .map_err(BaseTransactionError::base_tx)?;
+            //    post-quantum verification (under a registered key for a
+            //    key-omitted blob), configurable-account owner signatures or a
+            //    recovery proof. This reads no further state.
+            let authorized = TransactionAuthorizer::authorize_with_payer(
+                signed,
+                resolved_payer,
+                features,
+                &registered_keys,
+            )
+            .map_err(BaseTransactionError::base_tx)?;
 
             // 2b. Every claim must hold against the stored configuration
             //     hashes. A configurable account's first included transaction
@@ -1920,6 +1934,17 @@ impl TxBaseExecutor {
             claim.check_code(code_hash).map_err(BaseTransactionError::base_tx)?;
         }
         Ok(())
+    }
+
+    /// The key registry entries of `signed`'s key-omitted auth blobs.
+    fn registered_keys(
+        sctx: StorageCtx<'_>,
+        signed: &base_common_consensus::TxBaseSigned,
+    ) -> Result<RegisteredKeys, BaseTransactionError> {
+        RegisteredKeys::load(signed, |entry| {
+            sctx.with_account_code(entry, |code| Ok(code.original_bytes()))
+        })
+        .map_err(BaseTransactionError::base_tx)
     }
 
     /// Applies a claim in order, so a later claim on the same account sees the write.

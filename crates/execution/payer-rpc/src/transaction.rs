@@ -2,8 +2,8 @@
 
 use alloy_primitives::{Address, B256, U256};
 use base_common_consensus::{
-    BaseTxEnvelope, TxBaseConstants, TxBaseRecoveryAuth, TxBaseSigned, TxBaseTimestampError,
-    decode_2718_canonical,
+    BaseTxEnvelope, TxBaseConstants, TxBaseRecoveryAuth, TxBaseRegisteredKeyAuth, TxBaseSigned,
+    TxBaseTimestampError, decode_2718_canonical,
 };
 use base_execution_base_tx::{
     AccountConfigClaim, ResolvedSender, TransactionAuthorizer, TxAuthError, TxAuthFeatures,
@@ -27,7 +27,8 @@ impl PayerTransaction {
     /// Decodes `raw` and checks it against `chain_id`, without verifying any
     /// signature or proof beyond resolving the sender: a bare `sender_auth`
     /// must recover the sender, and a declared sender's authorization must be
-    /// well formed under `features`. The claim the authorization declares on
+    /// well formed under `features` and carry its public key. The claim the
+    /// authorization declares on
     /// the sender's stored configuration hash is kept for
     /// [`Self::check_sender_claim`].
     pub fn decode(
@@ -50,6 +51,9 @@ impl PayerTransaction {
             return Err(PayerTransactionError::PayerAuthPresent);
         }
         TransactionAuthorizer::check_sender(&signed, features)?;
+        if TxBaseRegisteredKeyAuth::parse(signed.sender_auth()).is_some() {
+            return Err(PayerTransactionError::KeyOmittedSender);
+        }
         let sender = ResolvedSender::resolve(&signed)?;
         // The payer has not signed, so the only declared claim is the sender's.
         let sender_claim =
@@ -161,6 +165,10 @@ pub enum PayerTransactionError {
     /// The transaction already carries `payer_auth`.
     #[error("payer_auth must be empty for the payer to fill")]
     PayerAuthPresent,
+    /// The sender's auth blob omits its public key, which the payer RPC does
+    /// not look up in the key registry.
+    #[error("sender_auth must carry the sender's public key")]
+    KeyOmittedSender,
     /// The sender's authorization is malformed, does not recover, does not
     /// verify, or is not from the declared sender.
     #[error("sender authorization failed: {0}")]
@@ -364,5 +372,26 @@ mod tests {
                 PayerTransactionError::SenderAuth(TxAuthError::UnsupportedAuthenticator)
             );
         }
+    }
+
+    /// A sender's Falcon-512 blob without its public key is rejected with
+    /// its own error, whether or not the key is registered.
+    #[test]
+    fn rejects_a_key_omitted_sender() {
+        let signer = PqSigner::from_seed(PqScheme::Falcon512, [0x32; 32]);
+        let tx = transaction(Some(signer.address()), payer());
+        let hash = tx.sender_signature_hash();
+        let auth = [PqScheme::Falcon512.authenticator().as_slice(), &signer.sign(&hash)].concat();
+        assert_eq!(auth.len(), 686);
+        let raw = encode(tx, auth, Bytes::new());
+
+        assert_eq!(
+            PayerTransaction::decode(&raw, CHAIN_ID, PQ).unwrap_err(),
+            PayerTransactionError::KeyOmittedSender
+        );
+        assert_eq!(
+            PayerTransaction::decode(&raw, CHAIN_ID, NONE).unwrap_err(),
+            PayerTransactionError::SenderAuth(TxAuthError::UnsupportedAuthenticator)
+        );
     }
 }

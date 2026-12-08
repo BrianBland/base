@@ -8,7 +8,7 @@ modes, is specified as EIP-8430. Base calls it Base transactions.
 This crate owns the reusable Base transaction validation pipeline:
 
 - transaction sender and payer authorization (`ResolvedSender`,
-  `TransactionAuthorizer`, `AccountConfigClaim`),
+  `TransactionAuthorizer`, `AccountConfigClaim`, `RegisteredKeys`),
 - the delegation account change (`DelegationEffect`),
 - 2D nonce validation (`NonceValidator`), and
 - intrinsic gas accounting and fee/balance validation (`IntrinsicGas`,
@@ -25,7 +25,14 @@ This crate owns the reusable Base transaction validation pipeline:
   (weighted multi-owner) account, and once `PqAccountRecovery` is active a
   named sender may present a seed-ownership recovery proof
   ([`docs/pq/SPEC.md`](../../../docs/pq/SPEC.md), sections 3, 4 and 8.2).
-  Authorization reads no state. What it depends on in state is returned as
+  A named Falcon-512 sender or payer may omit its public key once the key is
+  registered in the public key registry: the caller reads the registry
+  entries of such blobs into `RegisteredKeys` (`RegisteredKeys::load`, then
+  `RegisteredKeys::require_all` before any verification) and passes them to
+  `TransactionAuthorizer::authorize_with_payer`; without an entry the blob is
+  `KeyNotRegistered`. `TransactionAuthorizer::authorize` and
+  `authorize_sender` see no registered keys.
+  Authorization reads no other state. What it depends on in state is returned as
   `AccountConfigClaim`s (a configurable account's configuration, a recovery,
   or, once recovery is active, a secp256k1 signer's unretired key), which
   `TransactionAuthorizer::declared_claims` also yields before any

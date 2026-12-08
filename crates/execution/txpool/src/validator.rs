@@ -20,8 +20,8 @@ use base_common_genesis::DaFootprintGasScalarUpdate;
 use base_common_precompiles::{ConfigurableAccountsStorage, NonceManagerStorage};
 use base_execution_base_tx::{
     AccountConfigClaim, DelegationError, FeeCheck, IntrinsicGas, NonceError, NonceMode,
-    NonceValidator, ResolvedPayer, ResolvedSender, TransactionAuthorizer, TxAuthError,
-    TxAuthFeatures,
+    NonceValidator, RegisteredKeys, ResolvedPayer, ResolvedSender, TransactionAuthorizer,
+    TxAuthError, TxAuthFeatures,
 };
 use base_precompile_storage::{
     BasePrecompileError, PrecompileStorageProvider, StorageCtx, validate_loaded_code_presence,
@@ -986,13 +986,29 @@ where
         let payer_max_cost = self.payer_max_cost(signed, &intrinsic, &encoded, now);
         let payer_account = Self::payer_account_covering(&*state, payer, payer_max_cost)?;
 
-        // Authorization is stateless, as in block execution: the sender and payer
-        // are recovered from their secp256k1 signatures, verified against their
-        // post-quantum keys, authorized by a configurable account's owners or by
-        // a recovery proof, the latter three only once their feature is active.
+        // A key-omitted blob needs its registered key in this state: one
+        // account and code read per such blob. Entries never change, so the
+        // admitted transaction watches nothing for it.
+        let registered_keys = RegisteredKeys::load(signed, |entry| {
+            state
+                .account_code(&entry)
+                .map(|code| code.map(|code| code.original_bytes()).unwrap_or_default())
+        })
+        .map_err(|error| Self::state_read_error(error, "key registry entry read failed"))?;
+        registered_keys.require_all().map_err(Self::map_tx_auth_error)?;
+
+        // Authorization reads no further state, as in block execution: the
+        // sender and payer are recovered from their secp256k1 signatures,
+        // verified against their post-quantum keys (registered or carried),
+        // authorized by a configurable account's owners or by a recovery proof,
+        // the latter three only once their feature is active.
         let auth_start = Instant::now();
-        let auth_result =
-            TransactionAuthorizer::authorize_with_payer(signed, resolved_payer, features);
+        let auth_result = TransactionAuthorizer::authorize_with_payer(
+            signed,
+            resolved_payer,
+            features,
+            &registered_keys,
+        );
         ValidatorMetrics::auth_seconds().record(auth_start.elapsed().as_secs_f64());
         auth_result.map_err(Self::map_tx_auth_error)?;
         // Record the validation as soon as the payer is known, so a balance
@@ -1215,6 +1231,7 @@ where
             TxAuthError::UnexpectedPayerAuth => "self-paid transaction carries a payer_auth",
             TxAuthError::SignatureRecovery => "signature recovery or verification failed",
             TxAuthError::SignerMismatch => "signature does not recover to the named account",
+            TxAuthError::KeyNotRegistered => "no public key is registered for the account",
             TxAuthError::MultipleDelegations => "at most one delegation is allowed",
             TxAuthError::ConfigAccountMismatch => "configuration does not derive the named account",
             TxAuthError::NotAnOwner => "signer is not an owner of the configurable account",
@@ -1637,7 +1654,7 @@ mod tests {
         TxBase, TxBaseAccountConfig, TxBaseAccountOwner, TxBaseConfigAuth, TxBaseConstants,
         TxBaseSigned, TxDeposit,
     };
-    use base_common_pq::{PqScheme, PqSigner};
+    use base_common_pq::{PqKeyRegistry, PqScheme, PqSigner};
     use base_execution_chainspec::{BaseChainSpec, BaseChainSpecBuilder};
     use base_execution_evm::BaseEvmConfig;
     use base_test_utils::{Account, build_test_genesis_everest};
@@ -2683,6 +2700,45 @@ mod tests {
             "expected GasTooLow, got {err:?}"
         );
         validator.validate_base_tx_full(&pq_named_sender_tx(&signer, floor)).expect("at the floor");
+    }
+
+    /// A key-omitted Falcon-512 sender is rejected while its key is not
+    /// registered in the state the pool validates against, and admitted once
+    /// the entry is there; admission adds nothing to watch for it.
+    #[test]
+    fn key_omitted_sender_is_admitted_once_its_key_is_registered() {
+        let signer = PqSigner::from_seed(PqScheme::Falcon512, [0x3e; 32]);
+        let account = signer.address();
+        let tx = TxBase { sender: Some(account), nonce_sequence: 0, ..minimal_valid_eoa_tx() };
+        let auth = [
+            PqScheme::Falcon512.authenticator().as_slice(),
+            &signer.sign(&tx.sender_signature_hash()),
+        ]
+        .concat();
+        let signed = TxBaseSigned::new(tx, Bytes::from(auth), Bytes::new());
+        assert_eq!(signed.sender_auth().len(), 686);
+        let validator = build_test_validator_with_spec_and_account(
+            zenith_chain_spec(),
+            account,
+            funded_account(),
+        );
+
+        let err = validator.validate_base_tx_full(&signed).expect_err("no registered key");
+        assert!(err.to_string().contains("no public key is registered"), "got {err}");
+
+        validator.client().add_account(
+            PqKeyRegistry::entry_address(account),
+            ExtendedAccount::new(1, U256::ZERO).with_bytecode(Bytes::from(
+                PqKeyRegistry::entry_code(PqScheme::Falcon512, signer.public_key()),
+            )),
+        );
+        let state = validator.validate_base_tx_full(&signed).expect("admitted once registered");
+        assert_eq!(state.sender, account);
+        assert!(
+            !state
+                .watch_set
+                .contains(&InvalidationKey::CodeHash(PqKeyRegistry::entry_address(account)))
+        );
     }
 
     /// A post-quantum sender whose signature would not verify is rejected on

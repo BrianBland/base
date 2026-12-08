@@ -6,10 +6,10 @@
 use alloy_primitives::{Address, B256};
 use base_common_consensus::{
     AccountChange, Delegation, TxBase, TxBaseConfigAuth, TxBaseConstants, TxBaseOwnerSignature,
-    TxBasePqAuth, TxBaseRecoveryAuth, TxBaseSigned,
+    TxBasePqAuth, TxBaseRecoveryAuth, TxBaseRegisteredKeyAuth, TxBaseSigned,
 };
 
-use crate::{AccountClaimKind, AccountConfigClaim, DelegationEffect, TxAuthError};
+use crate::{AccountClaimKind, AccountConfigClaim, DelegationEffect, RegisteredKeys, TxAuthError};
 
 /// The authenticators active where a transaction is validated or executed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -174,7 +174,9 @@ impl ResolvedPayer {
 
 /// Authorizes signed Base transactions.
 ///
-/// Authorization never reads state. Every sender and payer is authenticated by
+/// Authorization never reads state: the registered public keys a key-omitted
+/// blob needs are read by the caller into [`RegisteredKeys`] beforehand. Every
+/// sender and payer is authenticated by
 /// native secp256k1 recovery or, for a named account once `PqTransactionAuth`
 /// is active, by a post-quantum key whose address is the account, or by the
 /// owner signatures of a configurable account; a named sender may also, once
@@ -204,12 +206,17 @@ impl TransactionAuthorizer {
     ///   authenticated over the sender signature hash by
     ///   `K1_AUTHENTICATOR || sig` recovering to that address, a
     ///   [`TxBasePqAuth`] whose key controls that address, a
-    ///   [`TxBaseConfigAuth`] whose owners authorize it, or a
+    ///   [`TxBaseRegisteredKeyAuth`] verified under the key registered for
+    ///   that address, a [`TxBaseConfigAuth`] whose owners authorize it, or a
     ///   [`TxBaseRecoveryAuth`] whose proof verifies for it;
     /// - an open payer is whoever signed `payer_auth`; a named payer is
     ///   authenticated like a named sender (but never by a recovery), over the
     ///   payer signature hash;
     /// - the delegation entry, if any, is recorded by [`Self::delegation`].
+    ///
+    /// No registered key is available here, so a key-omitted blob is
+    /// [`TxAuthError::KeyNotRegistered`]; a caller with state uses
+    /// [`Self::authorize_with_payer`].
     ///
     /// # Errors
     /// Returns the first [`TxAuthError`] encountered, including
@@ -222,11 +229,18 @@ impl TransactionAuthorizer {
     ) -> Result<AuthorizedTransaction, TxAuthError> {
         sender.check_resolved_from(signed)?;
         Self::check(signed, features)?;
-        Self::authorize_checked(signed, sender.resolve_payer(signed)?, features)
+        Self::authorize_checked(
+            signed,
+            sender.resolve_payer(signed)?,
+            features,
+            &RegisteredKeys::default(),
+        )
     }
 
     /// [`Self::authorize`] for a transaction whose payer the caller already
-    /// resolved, so an open payer's signature is recovered only once.
+    /// resolved, so an open payer's signature is recovered only once, with
+    /// the `keys` the caller loaded for its key-omitted blobs
+    /// ([`RegisteredKeys::load`]).
     ///
     /// # Errors
     /// As [`Self::authorize`]; [`TxAuthError::ResolvedSenderMismatch`] when
@@ -235,10 +249,11 @@ impl TransactionAuthorizer {
         signed: &TxBaseSigned,
         payer: ResolvedPayer,
         features: TxAuthFeatures,
+        keys: &RegisteredKeys,
     ) -> Result<AuthorizedTransaction, TxAuthError> {
         payer.sender.check_resolved_from(signed)?;
         Self::check(signed, features)?;
-        Self::authorize_checked(signed, payer, features)
+        Self::authorize_checked(signed, payer, features, keys)
     }
 
     /// Authorizes `signed`, whose shape has been checked and whose sender and
@@ -247,6 +262,7 @@ impl TransactionAuthorizer {
         signed: &TxBaseSigned,
         payer: ResolvedPayer,
         features: TxAuthFeatures,
+        keys: &RegisteredKeys,
     ) -> Result<AuthorizedTransaction, TxAuthError> {
         let tx = signed.tx();
         let sender = payer.sender.account;
@@ -261,10 +277,11 @@ impl TransactionAuthorizer {
                 tx.payer_signature_hash(sender),
                 signed.payer_auth(),
                 features,
+                keys,
             )?,
         };
 
-        let sender_config = Self::authenticate_sender(signed, payer.sender, features)?;
+        let sender_config = Self::authenticate_sender(signed, payer.sender, features, keys)?;
         let delegation = Self::delegation(signed, sender)?;
         Ok(AuthorizedTransaction {
             sender,
@@ -277,7 +294,8 @@ impl TransactionAuthorizer {
 
     /// Authorizes only the sender of `signed`, whose sender was resolved as
     /// `sender`: [`Self::authorize`] without the payer, for a transaction whose
-    /// payer has not signed yet. Returns the claim on the sender's state.
+    /// payer has not signed yet. Returns the claim on the sender's state. No
+    /// registered key is available here, as in [`Self::authorize`].
     ///
     /// # Errors
     /// Returns the first [`TxAuthError`] of the sender's shape check or
@@ -289,7 +307,7 @@ impl TransactionAuthorizer {
     ) -> Result<Option<AccountConfigClaim>, TxAuthError> {
         sender.check_resolved_from(signed)?;
         Self::check_sender(signed, features)?;
-        Self::authenticate_sender(signed, sender, features)
+        Self::authenticate_sender(signed, sender, features, &RegisteredKeys::default())
     }
 
     /// The account claims, sender first, that the auth blobs of `signed`
@@ -435,7 +453,8 @@ impl TransactionAuthorizer {
 
     /// Checks a named sender's or payer's `auth`: an exact-length
     /// `K1_AUTHENTICATOR || r || s || v`, or, when `pq_auth`, an exact-length
-    /// [`TxBasePqAuth`] or a well-formed [`TxBaseConfigAuth`].
+    /// [`TxBasePqAuth`] or [`TxBaseRegisteredKeyAuth`] or a well-formed
+    /// [`TxBaseConfigAuth`].
     fn check_named(auth: &[u8], features: TxAuthFeatures) -> Result<(), TxAuthError> {
         if let Some(signature) = auth.strip_prefix(TxBaseConstants::K1_AUTHENTICATOR.as_slice()) {
             return if signature.len() == Self::K1_SIGNATURE_LEN {
@@ -449,7 +468,10 @@ impl TransactionAuthorizer {
         if !features.pq_auth || !(pq || config) {
             return Err(TxAuthError::UnsupportedAuthenticator);
         }
-        if pq && TxBasePqAuth::parse(auth).is_none() {
+        if pq
+            && TxBasePqAuth::parse(auth).is_none()
+            && TxBaseRegisteredKeyAuth::parse(auth).is_none()
+        {
             return Err(TxAuthError::MalformedPqAuth);
         }
         if config && TxBaseConfigAuth::parse(auth).is_none() {
@@ -483,6 +505,7 @@ impl TransactionAuthorizer {
         signed: &TxBaseSigned,
         sender: ResolvedSender,
         features: TxAuthFeatures,
+        keys: &RegisteredKeys,
     ) -> Result<Option<AccountConfigClaim>, TxAuthError> {
         if sender.recovered {
             return Ok(Self::k1_claim(sender.account, features));
@@ -495,24 +518,36 @@ impl TransactionAuthorizer {
             signed.tx().sender_signature_hash(),
             signed.sender_auth(),
             features,
+            keys,
         )
     }
 
     /// Authenticates a named `account` from its `auth` over `hash`, which
     /// [`Self::check_named`] has already accepted. A post-quantum key must
     /// control `account` before its signature is verified, so a mismatched key
-    /// costs no verification. Returns the claim on the account's state.
+    /// costs no verification; a key-omitted blob uses the key registered for
+    /// `account` in `keys`. Returns the claim on the account's state.
     fn authenticate_named(
         account: Address,
         hash: B256,
         auth: &[u8],
         features: TxAuthFeatures,
+        keys: &RegisteredKeys,
     ) -> Result<Option<AccountConfigClaim>, TxAuthError> {
-        if let Some(pq) = TxBasePqAuth::parse(auth) {
-            if pq.scheme.address(pq.public_key) != account {
+        let pq = match (TxBasePqAuth::parse(auth), TxBaseRegisteredKeyAuth::parse(auth)) {
+            (Some(pq), _) => Some((pq.scheme, pq.public_key, pq.signature)),
+            (None, Some(omitted)) => {
+                let public_key =
+                    keys.key_of(account, omitted.scheme).ok_or(TxAuthError::KeyNotRegistered)?;
+                Some((omitted.scheme, public_key, omitted.signature))
+            }
+            (None, None) => None,
+        };
+        if let Some((scheme, public_key, signature)) = pq {
+            if scheme.address(public_key) != account {
                 return Err(TxAuthError::SignerMismatch);
             }
-            if !pq.scheme.verify(pq.public_key, &hash, pq.signature) {
+            if !scheme.verify(public_key, &hash, signature) {
                 return Err(TxAuthError::SignatureRecovery);
             }
             return Ok(None);
@@ -644,7 +679,7 @@ impl TransactionAuthorizer {
 mod tests {
     use alloy_primitives::{Bytes, address, keccak256};
     use base_common_consensus::{TxBase, TxBaseAccountConfig, TxBaseAccountOwner};
-    use base_common_pq::{PqScheme, PqSigner};
+    use base_common_pq::{PqKeyRegistry, PqScheme, PqSigner};
     use k256::ecdsa::SigningKey as K256SigningKey;
 
     use super::*;
@@ -801,6 +836,134 @@ mod tests {
         let k1_sender = addr(&sender_key);
         let k1 = named_sender_tx(k1_sender, |hash| auth_blob(K1, &sig(&sender_key, hash)));
         assert_eq!(authorize_at(&k1, NONE).unwrap().sender, k1_sender);
+    }
+
+    /// `FALCON512_AUTHENTICATOR || signature` for `signer` over `hash`: the
+    /// key-omitted form.
+    fn key_omitted_auth(signer: &PqSigner, hash: B256) -> Bytes {
+        Bytes::from([signer.scheme().authenticator().as_slice(), &signer.sign(&hash)].concat())
+    }
+
+    /// The registered keys of `signed` in a state where each account of
+    /// `entries` has the entry of the paired key.
+    fn registered_keys(signed: &TxBaseSigned, entries: &[(Address, &PqSigner)]) -> RegisteredKeys {
+        RegisteredKeys::load(signed, |entry_address| {
+            Ok::<_, ()>(
+                entries
+                    .iter()
+                    .find(|(account, _)| PqKeyRegistry::entry_address(*account) == entry_address)
+                    .map(|(_, signer)| {
+                        Bytes::from(PqKeyRegistry::entry_code(signer.scheme(), signer.public_key()))
+                    })
+                    .unwrap_or_default(),
+            )
+        })
+        .unwrap()
+    }
+
+    fn authorize_with_keys(
+        signed: &TxBaseSigned,
+        features: TxAuthFeatures,
+        keys: &RegisteredKeys,
+    ) -> Result<AuthorizedTransaction, TxAuthError> {
+        let payer = ResolvedSender::resolve(signed)?.resolve_payer(signed)?;
+        TransactionAuthorizer::authorize_with_payer(signed, payer, features, keys)
+    }
+
+    /// The spec's key-omitted examples, as sender and as payer: a 686-byte
+    /// Falcon-512 blob is accepted once the account's key is registered and is
+    /// `KeyNotRegistered` without an entry; a flipped signature bit is a
+    /// `SignatureRecovery`; an entry holding another account's key is a
+    /// `SignerMismatch`.
+    #[test]
+    fn key_omitted_falcon_authentication_examples() {
+        let signer = pq_signer(PqScheme::Falcon512);
+        let other = PqSigner::from_seed(PqScheme::Falcon512, [0x5b; 32]);
+        let account = signer.address();
+        let sender_key = key(0x6b);
+
+        let sender = named_sender_tx(account, |hash| key_omitted_auth(&signer, hash));
+        let payer = named_payer_tx(&sender_key, account, |hash| key_omitted_auth(&signer, hash));
+        assert_eq!(sender.sender_auth().len(), 686);
+        assert_eq!(payer.payer_auth().len(), 686);
+        for signed in [&sender, &payer] {
+            assert_eq!(RegisteredKeys::accounts(signed).collect::<Vec<_>>(), [account]);
+            let keys = registered_keys(signed, &[(account, &signer)]);
+            let authorized = authorize_with_keys(signed, PQ, &keys).unwrap();
+            assert_eq!(authorized.payer, account);
+            assert_eq!(keys.require_all(), Ok(()));
+
+            let unregistered = registered_keys(signed, &[]);
+            assert_eq!(
+                authorize_with_keys(signed, PQ, &unregistered),
+                Err(TxAuthError::KeyNotRegistered)
+            );
+            assert_eq!(unregistered.require_all(), Err(TxAuthError::KeyNotRegistered));
+            assert_eq!(authorize(signed), Err(TxAuthError::KeyNotRegistered), "no state");
+
+            let mismatched = registered_keys(signed, &[(account, &other)]);
+            assert_eq!(
+                authorize_with_keys(signed, PQ, &mismatched),
+                Err(TxAuthError::SignerMismatch)
+            );
+        }
+
+        let flipped = TxBaseSigned::new(
+            sender.tx().clone(),
+            flip_signature_bit(sender.sender_auth()),
+            Bytes::new(),
+        );
+        let keys = registered_keys(&flipped, &[(account, &signer)]);
+        assert_eq!(authorize_with_keys(&flipped, PQ, &keys), Err(TxAuthError::SignatureRecovery));
+        let flipped_payer =
+            named_payer_tx(&sender_key, account, |_| flip_signature_bit(payer.payer_auth()));
+        let keys = registered_keys(&flipped_payer, &[(account, &signer)]);
+        assert_eq!(
+            authorize_with_keys(&flipped_payer, PQ, &keys),
+            Err(TxAuthError::SignatureRecovery)
+        );
+    }
+
+    /// Before `PqTransactionAuth` a key-omitted blob is unsupported, like any
+    /// post-quantum blob, even with its key registered.
+    #[test]
+    fn key_omitted_authentication_is_unsupported_before_activation() {
+        let signer = pq_signer(PqScheme::Falcon512);
+        let sender = named_sender_tx(signer.address(), |hash| key_omitted_auth(&signer, hash));
+        let keys = registered_keys(&sender, &[(signer.address(), &signer)]);
+        assert_eq!(
+            TransactionAuthorizer::check(&sender, NONE),
+            Err(TxAuthError::UnsupportedAuthenticator)
+        );
+        assert_eq!(
+            authorize_with_keys(&sender, NONE, &keys),
+            Err(TxAuthError::UnsupportedAuthenticator)
+        );
+    }
+
+    /// An owner's Falcon-512 signature inside a configurable-account blob
+    /// must carry its key: the key-omitted form there is malformed, whatever
+    /// the registry holds.
+    #[test]
+    fn key_omitted_owner_signature_is_malformed() {
+        let signer = pq_signer(PqScheme::Falcon512);
+        let config = TxBaseAccountConfig {
+            salt: B256::ZERO,
+            version: 0,
+            threshold: 1,
+            owners: vec![TxBaseAccountOwner { owner: signer.address(), weight: 1 }],
+        };
+        let account = config.account();
+        let sender = named_sender_tx(account, |hash| {
+            let digest = config.owner_digest(hash, account);
+            let owner_signature = key_omitted_auth(&signer, digest);
+            Bytes::from(TxBaseConfigAuth::encode(&config, &[&owner_signature]))
+        });
+        assert_eq!(
+            TransactionAuthorizer::check(&sender, PQ),
+            Err(TxAuthError::MalformedConfigAuth)
+        );
+        assert_eq!(RegisteredKeys::accounts(&sender).count(), 0);
     }
 
     /// Signs `tx` as an EOA (bare `sender_auth`, no payer).
@@ -1367,10 +1530,20 @@ mod tests {
         let (first, second) = (open_payer(0), open_payer(1));
         let payer = ResolvedSender::resolve(&first).unwrap().resolve_payer(&first).unwrap();
         assert_eq!(payer.account(), addr(&payer_key));
-        let authorized = TransactionAuthorizer::authorize_with_payer(&first, payer, RECOVERY);
+        let authorized = TransactionAuthorizer::authorize_with_payer(
+            &first,
+            payer,
+            RECOVERY,
+            &RegisteredKeys::default(),
+        );
         assert_eq!(authorized.unwrap().payer, addr(&payer_key));
         assert_eq!(
-            TransactionAuthorizer::authorize_with_payer(&second, payer, RECOVERY),
+            TransactionAuthorizer::authorize_with_payer(
+                &second,
+                payer,
+                RECOVERY,
+                &RegisteredKeys::default()
+            ),
             Err(TxAuthError::ResolvedSenderMismatch)
         );
     }

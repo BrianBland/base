@@ -3,7 +3,10 @@
 //! Shared by pool admission and RPC simulation, so a request the pool would
 //! reject as malformed is not priced or simulated either.
 
-use super::{TxBaseConfigAuth, TxBaseConstants, TxBasePqAuth, TxBaseRecoveryAuth, TxBaseSigned};
+use super::{
+    TxBaseConfigAuth, TxBaseConstants, TxBasePqAuth, TxBaseRecoveryAuth, TxBaseRegisteredKeyAuth,
+    TxBaseSigned,
+};
 
 /// Why a Base transaction fails the stateless structural rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -81,7 +84,8 @@ impl TxBaseStructure {
     }
 
     /// Whether `auth` is `K1_AUTHENTICATOR || r || s || v`, a [`TxBasePqAuth`]
-    /// of exact length, or a well-formed [`TxBaseConfigAuth`].
+    /// of exact length, a [`TxBaseRegisteredKeyAuth`], or a well-formed
+    /// [`TxBaseConfigAuth`].
     ///
     /// A post-quantum or configurable-account blob passes this shape check
     /// before `PqTransactionAuth` is active; authorization rejects it there.
@@ -89,6 +93,7 @@ impl TxBaseStructure {
         auth.strip_prefix(TxBaseConstants::K1_AUTHENTICATOR.as_slice())
             .is_some_and(|signature| signature.len() == Self::K1_SIGNATURE_LEN)
             || TxBasePqAuth::parse(auth).is_some()
+            || TxBaseRegisteredKeyAuth::parse(auth).is_some()
             || TxBaseConfigAuth::parse(auth).is_some()
     }
 }
@@ -142,6 +147,35 @@ mod tests {
             assert_eq!(TxBaseStructure::validate(&named_sender(blob.clone())), Ok(()));
             assert_eq!(TxBaseStructure::validate(&payer(ACCOUNT, blob)), Ok(()));
         }
+    }
+
+    /// A Falcon-512 signature without its key (686 bytes) is the key-omitted
+    /// form, well formed for a named sender and a named payer and never on a
+    /// bare path. No other scheme has that form.
+    #[test]
+    fn key_omitted_falcon_auth_is_well_formed_on_named_paths_only() {
+        let blob = auth(PqScheme::Falcon512.authenticator(), 666);
+        assert_eq!(blob.len(), 686);
+        assert_eq!(TxBaseStructure::validate(&named_sender(blob.clone())), Ok(()));
+        assert_eq!(TxBaseStructure::validate(&payer(ACCOUNT, blob.clone())), Ok(()));
+        assert_eq!(
+            TxBaseStructure::validate(&TxBaseSigned::new(
+                TxBase::default(),
+                blob.clone(),
+                Bytes::new()
+            )),
+            Err(TxBaseStructuralError::MalformedSenderAuth)
+        );
+        assert_eq!(
+            TxBaseStructure::validate(&payer(TxBaseConstants::OPEN_PAYER, blob)),
+            Err(TxBaseStructuralError::MalformedPayerAuth)
+        );
+        let lean =
+            auth(PqScheme::LeanSphincs.authenticator(), PqScheme::LeanSphincs.signature_len());
+        assert_eq!(
+            TxBaseStructure::validate(&named_sender(lean)),
+            Err(TxBaseStructuralError::MalformedSenderAuth)
+        );
     }
 
     /// Any other length for a post-quantum authenticator is a structural error,

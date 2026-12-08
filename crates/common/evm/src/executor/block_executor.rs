@@ -400,8 +400,10 @@ mod tests {
         TxBaseConfigAuth, TxBaseConstants, TxBaseSigned, TxDeposit,
     };
     use base_common_genesis::BaseUpgrade;
-    use base_common_pq::{PqScheme, PqSigner};
-    use base_common_precompiles::{ConfigurableAccountsStorage, IConfigurableAccounts};
+    use base_common_pq::{PqKeyRegistry, PqScheme, PqSigner};
+    use base_common_precompiles::{
+        ConfigurableAccountsStorage, IConfigurableAccounts, IPqKeyRegistry,
+    };
     use base_execution_base_tx::TxBaseGasSchedule;
     use k256::ecdsa::SigningKey;
     use revm::{
@@ -1447,6 +1449,181 @@ mod tests {
         let err = executor.execute_transaction(&tx).unwrap_err();
         assert!(err.to_string().contains("unsupported authenticator"), "got {err}");
         assert!(executor.evm().precompiles().get(&ConfigurableAccountsStorage::ADDRESS).is_none());
+    }
+
+    // ---- Registered public keys (docs/pq/SPEC.md, section 3) ----
+
+    /// A k1 EOA transaction at protocol nonce `nonce` making `calls`, whose
+    /// gas limit leaves exactly `call_gas` to the calls.
+    fn k1_tx(
+        key: &SigningKey,
+        nonce: u64,
+        calls: Vec<Call>,
+        call_gas: u64,
+    ) -> Recovered<BaseTxEnvelope> {
+        let sender = Owner::K1(key.clone()).address();
+        let mut tx = TxBase {
+            chain_id: CONFIG_CHAIN_ID,
+            nonce_sequence: nonce,
+            max_priority_fee_per_gas: CONFIG_PRIORITY_FEE,
+            max_fee_per_gas: CONFIG_MAX_FEE,
+            calls: vec![calls],
+            ..Default::default()
+        };
+        let unsigned = TxBaseSigned::new(tx.clone(), Bytes::from(vec![0; 65]), Bytes::new());
+        let intrinsic = IntrinsicGas::compute(&unsigned, sender);
+        tx.gas_limit = intrinsic.sender_intrinsic() + call_gas;
+        assert!(tx.gas_limit >= intrinsic.sender_floor());
+        let sender_auth = Owner::K1(key.clone()).sign(Some(tx.sender_signature_hash()));
+        let signed = TxBaseSigned::new(tx, Bytes::from(sender_auth), Bytes::new());
+        Recovered::new_unchecked(BaseTxEnvelope::Base(signed), sender)
+    }
+
+    /// `FALCON512_AUTHENTICATOR || signature(666)` over `hash`.
+    fn key_omitted_auth(signer: &PqSigner, hash: B256) -> Bytes {
+        Bytes::from([signer.scheme().authenticator().as_slice(), &signer.sign(&hash)].concat())
+    }
+
+    /// A key-omitted Falcon-512 transfer: from `signer`'s account as named
+    /// sender, or, with `payer_key`, from that k1 key's account sponsored by
+    /// `signer`'s account as named payer. Its gas limit is its sender floor.
+    fn key_omitted_transfer(
+        signer: &PqSigner,
+        payer_key: Option<&SigningKey>,
+    ) -> Recovered<BaseTxEnvelope> {
+        let k1_sender = payer_key.map(|key| Owner::K1(key.clone()).address());
+        let sender = k1_sender.unwrap_or_else(|| signer.address());
+        let mut tx = TxBase {
+            chain_id: CONFIG_CHAIN_ID,
+            sender: Some(sender),
+            payer: k1_sender.map(|_| signer.address()),
+            max_priority_fee_per_gas: CONFIG_PRIORITY_FEE,
+            max_fee_per_gas: CONFIG_MAX_FEE,
+            calls: vec![transfer(1)],
+            ..Default::default()
+        };
+        let dummy = Bytes::from([signer.scheme().authenticator().as_slice(), &[0; 666]].concat());
+        let k1_dummy =
+            Bytes::from([TxBaseConstants::K1_AUTHENTICATOR.as_slice(), &[0; 65]].concat());
+        let (sender_auth, payer_auth) =
+            if k1_sender.is_some() { (k1_dummy, dummy) } else { (dummy, Bytes::new()) };
+        let intrinsic =
+            IntrinsicGas::compute(&TxBaseSigned::new(tx.clone(), sender_auth, payer_auth), sender);
+        tx.gas_limit = intrinsic.sender_floor().max(intrinsic.sender_intrinsic());
+        let (sender_auth, payer_auth) = payer_key.map_or_else(
+            || (key_omitted_auth(signer, tx.sender_signature_hash()), Bytes::new()),
+            |key| {
+                let k1 = Owner::K1(key.clone()).sign(Some(tx.sender_signature_hash()));
+                (
+                    Bytes::from([TxBaseConstants::K1_AUTHENTICATOR.as_slice(), &k1].concat()),
+                    key_omitted_auth(signer, tx.payer_signature_hash(sender)),
+                )
+            },
+        );
+        let signed = TxBaseSigned::new(tx, sender_auth, payer_auth);
+        assert_eq!(IntrinsicGas::compute(&signed, sender), intrinsic, "dummies price the same");
+        Recovered::new_unchecked(BaseTxEnvelope::Base(signed), sender)
+    }
+
+    /// The spec's registry flow over two blocks. In the first, a key-omitted
+    /// transfer is `KeyNotRegistered`, then a `register` call left 204,799 gas
+    /// runs out of gas and stores nothing, and one left 204,800 stores the
+    /// entry. In the second, key-omitted
+    /// transfers as named sender and as named payer are included and charged
+    /// their sender floor, whose authentication term is 18,776, the payer's
+    /// 18,776 on top; calling the entry address fails.
+    #[test]
+    fn registered_key_authorizes_key_omitted_transfers_in_a_later_block() {
+        let signer = PqSigner::from_seed(PqScheme::Falcon512, [0x8f; 32]);
+        let account = signer.address();
+        let registrar = SigningKey::from_slice(&[0x90; 32]).unwrap();
+        let sponsored = SigningKey::from_slice(&[0x91; 32]).unwrap();
+        let addresses = [registrar.clone(), sponsored.clone()].map(|key| Owner::K1(key).address());
+        let mut db = config_db(&[account, addresses[0], addresses[1]]);
+        let receipt_builder = AlloyReceiptBuilder::default();
+        let chain_upgrades = ChainUpgrades::mainnet();
+
+        let register = Call {
+            to: PqKeyRegistry::ADDRESS,
+            value: U256::ZERO,
+            data: IPqKeyRegistry::registerCall {
+                authenticator: PqScheme::Falcon512.authenticator(),
+                publicKey: Bytes::copy_from_slice(signer.public_key()),
+            }
+            .abi_encode()
+            .into(),
+        };
+        let mut executor =
+            build_upgrade_executor(&mut db, &receipt_builder, &chain_upgrades, BaseUpgrade::Zenith);
+        let early = key_omitted_transfer(&signer, None);
+        let err = executor.execute_transaction(&early).unwrap_err();
+        assert!(err.to_string().contains("no public key is registered"), "got {err}");
+        let underfunded = k1_tx(&registrar, 0, vec![register.clone()], 204_799);
+        executor.execute_transaction(&underfunded).expect("included, out of gas");
+        assert!(!executor.receipts()[0].status(), "register needs 204,800 gas");
+        let registration = k1_tx(&registrar, 1, vec![register], 204_800);
+        executor.execute_transaction(&registration).expect("registration is included");
+        assert!(executor.receipts()[1].status(), "register succeeded");
+        drop(executor);
+        let entry = db.basic(PqKeyRegistry::entry_address(account)).unwrap().unwrap();
+        assert_eq!(entry.nonce, 1);
+
+        let mut executor =
+            build_upgrade_executor(&mut db, &receipt_builder, &chain_upgrades, BaseUpgrade::Zenith);
+        let as_sender = key_omitted_transfer(&signer, None);
+        let as_payer = key_omitted_transfer(&signer, Some(&sponsored));
+        for (tx, payer_auth_cost) in [(&as_sender, 0), (&as_payer, 18_776)] {
+            let base = tx.as_base_tx().unwrap();
+            let intrinsic = IntrinsicGas::compute(base, base.tx().sender.unwrap());
+            assert_eq!(intrinsic.payer_auth_cost, payer_auth_cost);
+            if payer_auth_cost == 0 {
+                assert_eq!(intrinsic.sender_auth, 18_776);
+            }
+            let gas = executor.execute_transaction(tx).expect("key-omitted transfer is included");
+            assert_eq!(gas.tx_gas_used(), base.tx().gas_limit + payer_auth_cost);
+        }
+        assert!(executor.receipts().iter().all(|receipt| receipt.status()));
+        let call_entry = k1_tx(
+            &registrar,
+            2,
+            vec![Call {
+                to: PqKeyRegistry::entry_address(account),
+                value: U256::ZERO,
+                data: Bytes::new(),
+            }],
+            50_000,
+        );
+        executor.execute_transaction(&call_entry).expect("included, with a failing call");
+        assert!(!executor.receipts()[2].status(), "an entry's code is INVALID");
+    }
+
+    /// Simulation reads the registry as execution does: a key-omitted
+    /// transaction is `KeyNotRegistered` without an entry and simulates once
+    /// the entry exists.
+    #[test]
+    fn simulation_requires_the_registered_key() {
+        let signer = PqSigner::from_seed(PqScheme::Falcon512, [0x92; 32]);
+        let account = signer.address();
+        let tx = key_omitted_transfer(&signer, None);
+
+        let mut unregistered = config_db(&[account]);
+        let err = simulate_in(&mut unregistered, &tx, account).unwrap_err();
+        assert!(err.contains("no public key is registered"), "got {err}");
+
+        let mut registered = config_db(&[account]);
+        let entry = Bytecode::new_raw(
+            PqKeyRegistry::entry_code(PqScheme::Falcon512, signer.public_key()).into(),
+        );
+        registered.insert_account(
+            PqKeyRegistry::entry_address(account),
+            AccountInfo {
+                nonce: 1,
+                code_hash: entry.hash_slow(),
+                code: Some(entry),
+                ..Default::default()
+            },
+        );
+        assert_eq!(simulate_in(&mut registered, &tx, account), Ok(true));
     }
 
     // ---- Gas-limit billing (BaseFeature::GasLimitBilling) ----

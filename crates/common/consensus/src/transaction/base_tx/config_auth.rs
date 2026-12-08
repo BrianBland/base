@@ -471,6 +471,14 @@ mod tests {
             None,
             "short PQ signature"
         );
+        let key_omitted =
+            [&falcon[..20], &falcon[20 + PqScheme::Falcon512.public_key_len()..]].concat();
+        assert_eq!(key_omitted.len(), 686);
+        assert_eq!(
+            TxBaseConfigAuth::parse(&blob(&[&k1, &key_omitted])),
+            None,
+            "an owner's Falcon signature must carry its key"
+        );
         let mut k1_blob = TxBaseConstants::K1_AUTHENTICATOR.to_vec();
         k1_blob.extend_from_slice(&blob(&[&k1])[20..]);
         assert_eq!(TxBaseConfigAuth::parse(&k1_blob), None, "other authenticator");

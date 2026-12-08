@@ -1,7 +1,7 @@
 //! Gas schedule for Base transaction intrinsic-gas accounting.
 
 use base_common_consensus::TxBaseConstants;
-use base_common_pq::PqScheme;
+use base_common_pq::{PqKeyRegistry, PqScheme};
 
 /// Per-component gas costs for Base transaction intrinsic gas.
 ///
@@ -121,6 +121,9 @@ impl TxBaseGasSchedule {
     /// EIP-2028 non-zero calldata byte, as the key and signature bytes are high
     /// entropy. A secp256k1 blob is not metered per byte.
     pub const AUTH_BYTE_COST: u64 = 16;
+    /// Loading the registered public key of a key-omitted auth blob: one cold
+    /// account access and the copy of its 899-byte registry entry.
+    pub const KEY_LOAD_COST: u64 = PqKeyRegistry::KEY_LOAD_COST;
     /// One cold read of a configurable account's stored configuration hash,
     /// charged once per configurable-account auth blob.
     pub const CONFIG_SLOAD_COST: u64 = Self::COLD_SLOAD;

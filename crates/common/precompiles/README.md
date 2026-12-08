@@ -38,7 +38,14 @@ build the execution map, and for Beryl they add the native dynamic precompiles. 
 installs the B-20 factory, the dynamic B-20 token lookup, the policy registry, and the activation
 registry. Zenith also installs the configurable-account precompile at `0x8130…aa03`
 (`IConfigurableAccounts`), which stores each configurable (multi-owner) account's configuration
-hash, as specified in [the PQ specification](../../../docs/pq/SPEC.md#4-configurable-accounts).
+hash, as specified in [the PQ specification](../../../docs/pq/SPEC.md#4-configurable-accounts),
+and the Falcon-512 public key registry at `0x8130…aa05` (`IPqKeyRegistry`,
+`PqKeyRegistryPrecompile`), as specified in
+[the PQ specification](../../../docs/pq/SPEC.md#registered-public-keys). Anyone may `register` a
+Falcon-512 key; the entry is written once as the code `0xFE || 0x01 || key` of the account's entry
+address (nonce 1), never changed, and read by `registeredKey`. The registry drives the journal
+directly at flat prices: 204,800 gas for a new entry, 2,600 for one already present or a reverted
+call, and 2,600 plus 3 per returned 32-byte word for `registeredKey`.
 
 The activation registry lives at `0x8453000000000000000000000000000000000001`. It stores feature
 flags keyed by `bytes32`, defaults every feature to inactive, and exposes `isActivated(bytes32)`,

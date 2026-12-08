@@ -18,6 +18,7 @@ workspace = true
 alloy-primitives.workspace = true
 
 # base
+base-common-pq.workspace = true
 base-precompile-storage.workspace = true
 base-common-precompiles.workspace = true
 base-common-base-tx = { workspace = true, default-features = false }

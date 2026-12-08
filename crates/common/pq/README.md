@@ -49,6 +49,19 @@ account addresses, and sign with a local key.
   a message repeats the signature. P-521 signatures are normalized to low `s`.
 - [`PqSigner`] never prints its secret material: its `Debug` output shows only the scheme and address.
 
+## Public key registry
+
+[`PqKeyRegistry`] holds the shared definitions of the Falcon-512 public key registry (`docs/pq/SPEC.md`,
+section 3, "Registered public keys"), which lets an account's auth blobs omit its 897-byte key:
+
+- the registry precompile address `0x813000000000000000000000000000000000aa05`;
+- [`PqKeyRegistry::entry_address`], `keccak256("base:pq-key-registry:v1" || account)[12..]`, whose code is the
+  account's entry;
+- [`PqKeyRegistry::entry_code`] / [`PqKeyRegistry::decode_entry`]: the entry `0xFE || scheme_id || public_key`
+  (899 bytes for Falcon-512), and `None` for any code that is not an entry;
+- the gas constants `KEY_LOAD_COST` (2,700, charged intrinsically for a key-omitted auth blob),
+  `KEY_REGISTER_BASE` (25,000) and `KEY_REGISTER_BYTE` (200) for a new entry.
+
 ## Features
 
 Verification, address derivation, and the `const fn` selectors build without default features (`no_std`).

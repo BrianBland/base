@@ -133,3 +133,53 @@ async fn sequencer_rejects_corrupted_pq_signature() {
     assert!(env.user_receipts(&block)[0].0.status());
     env.derive(block).await;
 }
+
+/// A key-omitted Falcon-512 sender is not included before its key is registered. Once a
+/// registration is included, a key-omitted sender transfer charged its sender floor (an
+/// authentication term of `3,000 + 2,100 + 16 * 686 + 2,700 = 18,776`) and a key-omitted payer
+/// transfer charged `gas_limit + 18,776` execute and derive.
+#[tokio::test(flavor = "current_thread")]
+async fn key_omitted_falcon_transfers_execute_and_derive_after_registration() {
+    let signer = PqSigner::from_seed(PqScheme::Falcon512, [43; 32]);
+    let sender = signer.address();
+    let registrar = Account::Deployer.signer();
+    let sponsored = Account::Alice.signer();
+    let recipient = Account::Bob.address();
+    let mut env = PqTestEnv::new(Some(0), [sender, registrar.address()]);
+    let transfer = Transfer::new(env.chain_id(), recipient);
+
+    let mut tx = transfer.base(Some(sender), None);
+    let unsigned = TxBaseSigned::new(tx.clone(), Bytes::new(), Bytes::new());
+    tx.gas_limit = empty_eoa_transfer_gas(&unsigned, 3_000 + 2_700, 686);
+    let auth = Transfer::key_omitted_auth(&signer, &tx.sender_signature_hash());
+    let key_omitted: base_common_consensus::BaseTxEnvelope =
+        TxBaseSigned::new(tx, auth, Bytes::new()).into();
+    env.assert_not_included(key_omitted.clone()).await;
+
+    let registration = env
+        .sequencer
+        .build_next_block_with_transactions(vec![transfer.register_key(&registrar, 0, &signer)])
+        .await;
+    assert!(env.user_receipts(&registration)[0].0.status());
+    env.derive(registration).await;
+
+    let before = env.balance(recipient);
+    let payer_before = env.balance(sender);
+    let sponsored_tx = transfer.key_omitted_sponsored(&sponsored, &signer);
+    let block =
+        env.sequencer.build_next_block_with_transactions(vec![key_omitted, sponsored_tx]).await;
+    let receipts = env.user_receipts(&block);
+    assert_eq!(receipts.len(), 2);
+    let txs = &block.body.transactions[block.body.transactions.len() - 2..];
+    let as_sender = txs[0].as_base_tx().unwrap();
+    assert_eq!(as_sender.sender_auth().len(), 686);
+    assert!(receipts[0].0.status());
+    assert_eq!(receipts[0].1, empty_eoa_transfer_gas(as_sender, 3_000 + 2_700, 686));
+    let as_payer = txs[1].as_base_tx().unwrap();
+    assert_eq!(as_payer.payer_auth().len(), 686);
+    assert!(receipts[1].0.status());
+    assert_eq!(receipts[1].1, as_payer.tx().gas_limit + 18_776);
+    assert_eq!(env.balance(recipient), before + TRANSFER + TRANSFER);
+    assert!(env.balance(sender) < payer_before - TRANSFER);
+    env.derive(block).await;
+}

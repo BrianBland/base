@@ -3,7 +3,7 @@
 use alloy_primitives::Address;
 use base_common_consensus::{
     AccountChange, TxBaseConfigAuth, TxBaseConstants, TxBasePqAuth, TxBaseRecoveryAuth,
-    TxBaseSigned,
+    TxBaseRegisteredKeyAuth, TxBaseSigned,
 };
 
 use crate::TxBaseGasSchedule;
@@ -206,6 +206,7 @@ impl IntrinsicGas {
     /// ```text
     /// auth_cost(k1)     = AUTH_EXEC_K1 + COLD_SLOAD
     /// auth_cost(pq)     = AUTH_EXEC[scheme] + COLD_SLOAD + AUTH_BYTE_COST * len(auth)
+    ///                     + (KEY_LOAD_COST if the blob omits the public key)
     /// auth_cost(config) = COLD_SLOAD + CONFIG_SLOAD_COST + AUTH_BYTE_COST * len(auth)
     ///                     + sum of AUTH_EXEC[scheme] over the owner signatures
     ///                     + (CONFIG_STORE_COST if version == 0)
@@ -256,9 +257,15 @@ impl IntrinsicGas {
         let Some(scheme) = TxBasePqAuth::scheme_of(auth) else {
             return TxBaseGasSchedule::K1_AUTH_COST;
         };
+        let key_load = if TxBaseRegisteredKeyAuth::parse(auth).is_some() {
+            TxBaseGasSchedule::KEY_LOAD_COST
+        } else {
+            0
+        };
         TxBaseGasSchedule::auth_exec(scheme)
             .saturating_add(TxBaseGasSchedule::COLD_SLOAD)
             .saturating_add(byte_cost)
+            .saturating_add(key_load)
     }
 
     /// Standard EIP-2028 and EIP-7623 floor data costs of a payload with the
@@ -549,6 +556,28 @@ mod tests {
             assert_eq!(pq.sender_floor() - k1.sender_floor(), expected - K1_AUTH);
             assert_eq!(pq.sender_intrinsic() - k1.sender_intrinsic(), expected - K1_AUTH);
             assert_eq!(IntrinsicGas { sender_auth: K1_AUTH, payer_auth_cost: K1_AUTH, ..pq }, k1);
+        }
+    }
+
+    /// The spec's key-omitted Falcon-512 blob (686 bytes) costs
+    /// `3,000 + 2,100 + 16 * 686 + KEY_LOAD_COST (2,700) = 18,776` in place of
+    /// the full form's 30,428, as sender and as payer, priced from the blob
+    /// alone.
+    #[test]
+    fn key_omitted_falcon_authentication_pays_the_key_load() {
+        let mut key_omitted = PqScheme::Falcon512.authenticator().to_vec();
+        key_omitted.resize(20 + PqScheme::Falcon512.signature_len(), 0xab);
+        assert_eq!(key_omitted.len(), 686);
+        let full = pq_auth(PqScheme::Falcon512);
+        let tx = TxBase {
+            sender: Some(ACCOUNT),
+            payer: Some(Address::repeat_byte(0x22)),
+            ..Default::default()
+        };
+        for (auth, expected) in [(key_omitted, 18_776), (full, 30_428)] {
+            let gas = intrinsic(&signed(tx.clone(), auth.clone(), auth.clone()));
+            assert_eq!(gas.sender_auth, expected, "{} bytes as sender", auth.len());
+            assert_eq!(gas.payer_auth_cost, expected, "{} bytes as payer", auth.len());
         }
     }
 

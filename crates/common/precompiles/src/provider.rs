@@ -12,8 +12,8 @@ use revm::{
 use crate::{
     ActivationAdminConfig, ActivationRegistry, B20Factory, BasePrecompileSpec, BerylLookup,
     ConfigurableAccounts, NonceManager, NoopPrecompileCallObserver, PolicyRegistryPrecompile,
-    PqVerifyPrecompiles, PrecompileCallObserver, TxContext, UpgradeGatedStorageFeatures, bls12_381,
-    bn254_pair,
+    PqKeyRegistryPrecompile, PqVerifyPrecompiles, PrecompileCallObserver, TxContext,
+    UpgradeGatedStorageFeatures, bls12_381, bn254_pair,
 };
 
 /// Static Base precompile table for a [`BasePrecompileSpec`].
@@ -263,6 +263,7 @@ impl<S: BasePrecompileSpec> BasePrecompiles<S> {
         }
         if self.spec.upgrade().is_feature_enabled(BaseFeature::PqTransactionAuth) {
             ConfigurableAccounts::install(&mut precompiles, self.spec.upgrade());
+            PqKeyRegistryPrecompile::install(&mut precompiles);
         }
         precompiles
     }
@@ -281,7 +282,7 @@ mod tests {
     use alloy_primitives::{Address, B256, hex};
     use base_common_chains::BaseUpgradeExt;
     use base_common_genesis::{BaseUpgrade, RollupConfig};
-    use base_common_pq::{PqScheme, PqSigner};
+    use base_common_pq::{PqKeyRegistry, PqScheme, PqSigner};
     use base_precompile_storage::StorageFeatures;
     use revm::{
         precompile::{PrecompileHalt, Precompiles, bls12_381_const, bn254, modexp, secp256r1},
@@ -684,13 +685,14 @@ mod tests {
     #[rstest]
     #[case::everest(BaseUpgrade::Everest, false)]
     #[case::zenith(BaseUpgrade::Zenith, true)]
-    fn configurable_accounts_are_installed_from_pq_transaction_auth(
+    fn configurable_accounts_and_key_registry_are_installed_from_pq_transaction_auth(
         #[case] spec: BaseUpgrade,
         #[case] expected: bool,
     ) {
         let precompiles = BasePrecompiles::new_with_spec(spec).install();
 
         assert_eq!(precompiles.get(&ConfigurableAccountsStorage::ADDRESS).is_some(), expected);
+        assert_eq!(precompiles.get(&PqKeyRegistry::ADDRESS).is_some(), expected);
     }
 
     #[test]

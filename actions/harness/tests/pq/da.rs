@@ -19,24 +19,33 @@ enum Kind {
     BareK1,
     NamedK1,
     Falcon,
+    /// A Falcon-512 sender whose key was registered in an earlier block, so its auth blob omits
+    /// the key (686 bytes in place of 1,583).
+    FalconRegistered,
     LeanSphincs,
     FalconPayer,
 }
 
 impl Kind {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Eip1559,
         Self::BareK1,
         Self::NamedK1,
         Self::Falcon,
+        Self::FalconRegistered,
         Self::LeanSphincs,
         Self::FalconPayer,
     ];
 
+    /// Registrations per block before a [`Self::FalconRegistered`] measurement.
+    const REGISTRATIONS_PER_BLOCK: usize = 20;
+
     async fn measure(self, n: usize) -> Option<f64> {
         let batcher = BatcherConfig::default();
         let chain_id = PqTestEnv::config(Some(0), &batcher).l2_chain_id.id();
-        let mut funded = Vec::new();
+        let registrar = PrivateKeySigner::from_bytes(&keccak256([5u8])).unwrap();
+        let mut funded = vec![registrar.address()];
+        let mut registrations = Vec::new();
         let mut txs = Vec::new();
         for i in 0..n {
             let seed = |domain| keccak256([domain, i as u8]);
@@ -53,6 +62,12 @@ impl Kind {
                     let pq = PqSigner::from_seed(scheme, seed(3).0);
                     funded.push(pq.address());
                     txs.push(transfer.pq_sender(&pq));
+                }
+                Self::FalconRegistered => {
+                    let pq = PqSigner::from_seed(PqScheme::Falcon512, seed(3).0);
+                    funded.push(pq.address());
+                    registrations.push(transfer.register_key(&registrar, i as u64, &pq));
+                    txs.push(transfer.key_omitted_sender(&pq));
                 }
                 _ => {
                     funded.push(k1.address());
@@ -77,6 +92,13 @@ impl Kind {
                 ..Default::default()
             };
             let mut env = PqTestEnv::with_batcher(Some(0), funded.iter().copied(), batcher);
+            for chunk in registrations.chunks(Self::REGISTRATIONS_PER_BLOCK) {
+                let block = env.sequencer.build_next_block_with_transactions(chunk.to_vec()).await;
+                let receipts = env.user_receipts(&block);
+                assert_eq!(receipts.len(), chunk.len());
+                assert!(receipts.iter().all(|(receipt, _)| receipt.status()));
+                env.derive(block).await;
+            }
             let block = env.sequencer.build_next_block_with_transactions(txs.clone()).await;
             let receipts = env.user_receipts(&block);
             assert_eq!(receipts.len(), n);
@@ -149,18 +171,38 @@ impl Kind {
     }
 }
 
-#[tokio::test]
-#[ignore = "generates 111 distinct leanSPHINCS signatures; run in release to measure DA"]
-async fn measure_pq_da() {
+fn print_table_header() {
     println!("Single batches (no span mode), default Brotli 9; blob default, also calldata.");
     println!(
         "Physical blob: {BYTES_PER_BLOB} bytes (EIP-4844); usable compressed frame data: {} bytes (OP blob encoding, derivation prefix and one frame header). Blob projections assume continuous packing, not per-batch rounding.",
         EncoderConfig::MAX_BLOB_FRAME_SIZE - Frame::ENCODED_OVERHEAD
     );
     println!(
+        "FalconRegistered rows measure only the batch of the transfer block; the registrations are posted in earlier batches."
+    );
+    println!(
         "| Kind | DA | N | Raw B/tx | Frame data B | Physical posted B | Frame data B/tx | Frame/raw | Tx/blob | Blobs/1k tx |"
     );
     println!("| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
+}
+
+/// Full-form against key-omitted Falcon-512 transfers only: no leanSPHINCS signing, so it is
+/// quick enough for a debug build.
+#[tokio::test]
+#[ignore = "prints a DA measurement table; run with --nocapture"]
+async fn measure_registered_falcon_da() {
+    print_table_header();
+    for kind in [Kind::Falcon, Kind::FalconRegistered] {
+        for n in [1, 10, 100] {
+            kind.measure(n).await;
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "generates 111 distinct leanSPHINCS signatures; run in release to measure DA"]
+async fn measure_pq_da() {
+    print_table_header();
     let mut computed = Vec::new();
     for kind in Kind::ALL {
         for n in [1, 10, 100] {

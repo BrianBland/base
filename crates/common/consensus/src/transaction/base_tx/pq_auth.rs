@@ -1,7 +1,7 @@
 //! Post-quantum authentication of a named Base transaction sender or payer.
 
 use alloy_primitives::Address;
-use base_common_pq::PqScheme;
+use base_common_pq::{PqKeyRegistry, PqScheme};
 
 /// A named sender's or payer's auth blob that selects a post-quantum scheme:
 /// `authenticator(20) || public_key || signature`, with the public key and
@@ -41,6 +41,30 @@ impl<'a> TxBasePqAuth<'a> {
     }
 }
 
+/// A named sender's or payer's auth blob that omits its public key:
+/// `authenticator(20) || signature`, for a scheme whose keys the key registry
+/// holds ([`PqKeyRegistry::SCHEME`], Falcon-512). The key is the one registered
+/// for the named account. An owner's signature inside a configurable-account
+/// blob never takes this form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TxBaseRegisteredKeyAuth<'a> {
+    /// The scheme selected by the authenticator.
+    pub scheme: PqScheme,
+    /// The encoded signature, [`PqScheme::signature_len`] bytes.
+    pub signature: &'a [u8],
+}
+
+impl<'a> TxBaseRegisteredKeyAuth<'a> {
+    /// Splits `auth` into its scheme and signature. Returns `None` unless
+    /// `auth` selects the registry's scheme and the payload after the
+    /// authenticator is exactly one signature.
+    pub fn parse(auth: &'a [u8]) -> Option<Self> {
+        let scheme = TxBasePqAuth::scheme_of(auth).filter(|s| *s == PqKeyRegistry::SCHEME)?;
+        let signature = auth.get(Address::len_bytes()..)?;
+        (signature.len() == scheme.signature_len()).then_some(Self { scheme, signature })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::vec::Vec;
@@ -68,6 +92,27 @@ mod tests {
                 assert_eq!(TxBasePqAuth::scheme_of(&auth), Some(scheme));
                 assert_eq!(TxBasePqAuth::parse(&auth), None, "{scheme:?} payload of {len}");
             }
+        }
+    }
+
+    /// The spec's key-omitted form: a 686-byte Falcon-512 blob. No other
+    /// scheme and no other length has it, and it is not a full-form blob.
+    #[test]
+    fn only_a_falcon_signature_alone_is_the_key_omitted_form() {
+        let auth = blob(PqScheme::Falcon512.authenticator(), 666);
+        assert_eq!(auth.len(), 686);
+        let parsed = TxBaseRegisteredKeyAuth::parse(&auth).expect("key-omitted form");
+        assert_eq!(parsed.scheme, PqScheme::Falcon512);
+        assert_eq!(parsed.signature, &auth[20..]);
+        assert_eq!(TxBasePqAuth::parse(&auth), None);
+
+        for len in [665, 667, 897 + 666] {
+            let auth = blob(PqScheme::Falcon512.authenticator(), len);
+            assert_eq!(TxBaseRegisteredKeyAuth::parse(&auth), None, "payload of {len}");
+        }
+        for scheme in [PqScheme::LeanSphincs, PqScheme::SlhDsaSha2128s, PqScheme::P521] {
+            let auth = blob(scheme.authenticator(), scheme.signature_len());
+            assert_eq!(TxBaseRegisteredKeyAuth::parse(&auth), None, "{scheme:?}");
         }
     }
 

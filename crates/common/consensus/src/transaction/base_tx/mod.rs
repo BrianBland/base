@@ -29,7 +29,7 @@ mod signed;
 pub use signed::{TxBaseSigned, TxBaseStaticError, TxBaseTimestampError};
 
 mod pq_auth;
-pub use pq_auth::TxBasePqAuth;
+pub use pq_auth::{TxBasePqAuth, TxBaseRegisteredKeyAuth};
 
 mod config_auth;
 pub use config_auth::{

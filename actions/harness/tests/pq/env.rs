@@ -4,6 +4,7 @@ use alloy_consensus::{SignableTransaction, TxEip1559, TxReceipt};
 use alloy_primitives::{Address, B256, Bytes, TxKind, U256};
 use alloy_signer::SignerSync;
 use alloy_signer_local::PrivateKeySigner;
+use alloy_sol_types::SolCall;
 use base_action_harness::{
     ActionTestHarness, BatcherConfig, L1MinerConfig, L2Sequencer, SharedL1Chain,
     TestRollupConfigBuilder, TestRollupNode, VerifierPipeline,
@@ -12,7 +13,8 @@ use base_common_consensus::{
     BaseBlock, BaseReceipt, BaseTxEnvelope, Call, TxBase, TxBaseConstants, TxBaseSigned,
 };
 use base_common_genesis::RollupConfig;
-use base_common_pq::PqSigner;
+use base_common_pq::{PqKeyRegistry, PqSigner};
+use base_common_precompiles::IPqKeyRegistry;
 
 pub(crate) const FUNDING: U256 = U256::from_limbs([1_000_000_000_000_000_000, 0, 0, 0]);
 pub(crate) const TRANSFER: U256 = U256::from_limbs([1_000_000, 0, 0, 0]);
@@ -149,6 +151,39 @@ impl Transfer {
         TxBaseSigned::new(tx, auth, Bytes::new()).into()
     }
 
+    /// `authenticator || signature` over `hash`: the key-omitted form.
+    pub(crate) fn key_omitted_auth(signer: &PqSigner, hash: &B256) -> Bytes {
+        [signer.scheme().authenticator().as_slice(), &signer.sign(hash)].concat().into()
+    }
+
+    pub(crate) fn key_omitted_sender(&self, signer: &PqSigner) -> BaseTxEnvelope {
+        let tx = self.base(Some(signer.address()), None);
+        let auth = Self::key_omitted_auth(signer, &tx.sender_signature_hash());
+        TxBaseSigned::new(tx, auth, Bytes::new()).into()
+    }
+
+    /// An EIP-1559 call from `funder` at `nonce` registering `signer`'s key.
+    pub(crate) fn register_key(
+        &self,
+        funder: &PrivateKeySigner,
+        nonce: u64,
+        signer: &PqSigner,
+    ) -> BaseTxEnvelope {
+        let input = IPqKeyRegistry::registerCall {
+            authenticator: signer.scheme().authenticator(),
+            publicKey: Bytes::copy_from_slice(signer.public_key()),
+        }
+        .abi_encode();
+        self.eip1559(
+            funder,
+            nonce,
+            TxKind::Call(PqKeyRegistry::ADDRESS),
+            U256::ZERO,
+            input.into(),
+            300_000,
+        )
+    }
+
     pub(crate) fn k1_sender(&self, signer: &PrivateKeySigner, named: bool) -> BaseTxEnvelope {
         let tx = self.base(named.then(|| signer.address()), None);
         let sig = signer.sign_hash_sync(&tx.sender_signature_hash()).unwrap().as_bytes();
@@ -164,6 +199,18 @@ impl Transfer {
         let tx = self.base(None, Some(payer.address()));
         let sender_auth = sender.sign_hash_sync(&tx.sender_signature_hash()).unwrap().as_bytes();
         let payer_auth = Self::pq_auth(payer, &tx.payer_signature_hash(sender.address()));
+        TxBaseSigned::new(tx, sender_auth.to_vec().into(), payer_auth).into()
+    }
+
+    /// [`Self::sponsored`] with a key-omitted payer blob.
+    pub(crate) fn key_omitted_sponsored(
+        &self,
+        sender: &PrivateKeySigner,
+        payer: &PqSigner,
+    ) -> BaseTxEnvelope {
+        let tx = self.base(None, Some(payer.address()));
+        let sender_auth = sender.sign_hash_sync(&tx.sender_signature_hash()).unwrap().as_bytes();
+        let payer_auth = Self::key_omitted_auth(payer, &tx.payer_signature_hash(sender.address()));
         TxBaseSigned::new(tx, sender_auth.to_vec().into(), payer_auth).into()
     }
 

@@ -35,9 +35,15 @@ pub enum TxAuthError {
     UnsupportedAuthenticator,
 
     /// A named sender or payer's post-quantum auth blob is not exactly
-    /// `authenticator || public_key || signature` for its scheme.
+    /// `authenticator || public_key || signature` for its scheme, nor
+    /// `authenticator || signature` for a scheme the key registry holds.
     #[error("malformed post-quantum authorization")]
     MalformedPqAuth,
+
+    /// A named sender or payer's auth blob omits its public key, and no key
+    /// is registered for the account in the key registry.
+    #[error("no public key is registered for the account")]
+    KeyNotRegistered,
 
     /// A named sender or payer's native secp256k1 signature was malformed or
     /// did not recover, or a post-quantum signature (its own or an owner's)

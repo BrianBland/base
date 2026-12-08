@@ -20,6 +20,9 @@ pub use validate::{NonceMode, NonceStatus, NonceValidator};
 mod config_claim;
 pub use config_claim::{AccountClaimKind, AccountConfigClaim};
 
+mod registered_keys;
+pub use registered_keys::RegisteredKeys;
+
 mod transaction;
 pub use transaction::{
     AuthorizedTransaction, RecoveryVerifierMissing, ResolvedPayer, ResolvedSender,
