@@ -225,6 +225,38 @@ builder's own metrics.
 - L1 fell far behind in every run (for example 330 of 1,754 blocks safe), because this devnet posts one
   blob per L1 block.
 
+### Where Falcon-512 throughput stops at 200 ms blocks
+
+Same devnet at `c90fe07a83` (Falcon-512 sequencer, throttle disabled, L2 gas limit 400,000,000), 30-second
+runs, load average 4 to 13 while they ran.
+
+| Workload | Offered | Achieved | Confirmed | Latency p50 / p99 | Transactions per block, p50 | Block build p50 / p99 | Block-to-block p99 / max | Largest block |
+|---|---|---|---|---|---|---|---|---|
+| named secp256k1 | 3,000 TPS | 3,000 TPS | 100% | 201 / 242 ms | 599 | 27.9 / 35.8 ms | 210 / 233 ms | 122 KB |
+| Falcon-512 | 2,000 TPS | 1,998 TPS | 100% | 203 / 231 ms | 399 | 15.2 / 23.2 ms | 208 / 229 ms | 978 KB |
+| Falcon-512 | 4,000 TPS | 3,613 TPS | 100% | 422 ms / 5.8 s | 722 | 19.7 / 32.9 ms | 214 / 235 ms | 1,209 KB |
+| Falcon-512 | 6,000 TPS | 3,615 TPS | 100% | 590 ms / 13.0 s | 722 | 20.4 / 34.8 ms | 214 / 247 ms | 1,209 KB |
+| leanSPHINCS | 100 TPS | 99 TPS | 100% | 195 / 316 ms | n/a | n/a | 267 / 302 ms | 821 KB |
+
+- **The ceiling is the data-availability footprint, not CPU.** Each block's footprint (the estimated
+  compressed size of its transactions times a scalar, 400 here, the default) may not exceed the block gas
+  limit. A full block had 723 Falcon-512 transfers and a footprint of 399,764,400 against the 400,000,000
+  limit, while building took 20 ms of the 200 ms slot.
+- Footprint per transaction, read from receipts:
+
+| Transfer | Raw bytes | Footprint gas | Execution gas | Transactions per block at a 400M limit |
+|---|---|---|---|---|
+| named secp256k1 | 166 | 40,000 (the 100-byte minimum) | about 31,000 | 10,000 |
+| Falcon-512 | 1,667 | 552,800 | 52,148 | 723 |
+| leanSPHINCS | 7,876 | 2,695,600 | 164,492 | 148 |
+
+  So at any gas limit, a block bound by its footprint holds 13.8 times fewer Falcon-512 transfers and 67
+  times fewer leanSPHINCS transfers than secp256k1 transfers. Falcon-512 with a registered key (766 raw
+  bytes) should have a footprint near 194,000 and fit about 2,060 per block; that is computed, not yet run.
+- Past the ceiling the excess queued and was all included later; nothing was dropped in these 30-second
+  runs. The 200 ms cadence held throughout.
+- The leanSPHINCS row's cadence p99 reflects the load generator's signing competing with the node for CPU.
+
 ### With the batcher's data throttle as configured
 
 | Workload | Offered | Result | Latency p50 / p99 |
@@ -325,3 +357,23 @@ Computed from transaction sizes in section 3, for transfers only:
 | Falcon-512 | 14.4 GB |
 | leanSPHINCS | 68.0 GB |
 | leanSPHINCS with signatures pruned, one proof per 1,000 | about 3.6 GB |
+
+Measured on the devnet during the runs above, from the growth of the builder's static files (the follower's
+agree within 0.1%). The database itself grew by less than 1 MB per run: nearly all growth is transaction
+data in static files, which are not compressed.
+
+| Transfer | Raw bytes | Transaction file bytes per transaction | All static files, bytes per transaction | At 100 TPS, per day |
+|---|---|---|---|---|
+| named secp256k1 | 166 | 240 | 313 | 2.7 GB |
+| Falcon-512 | 1,667 | 1,726 | 1,800 | 15.5 GB |
+| leanSPHINCS | 7,876 | about 8,050 | about 8,240 | 71 GB |
+
+The secp256k1 row is a named Base transaction, not an EIP-1559 one (112 bytes). The leanSPHINCS row is from
+2,980 transactions and includes a few hundred small funding transactions, so it is approximate.
+
+### Follower catching up after a restart
+
+The follower was stopped, 2,000 TPS of Falcon-512 transfers ran for 30 seconds without it, and it was
+started again 246 blocks behind (about 60,000 Falcon-512 transactions, 100 MB). From container start it took
+2.85 s to be importing new blocks at the head: 0.1 s for headers, 1.0 s for bodies, 1.25 s to execute, then
+live blocks. Load average was high (116) because the load generator had just finished.

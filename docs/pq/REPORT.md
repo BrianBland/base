@@ -129,7 +129,9 @@ and a quantum attacker turns those into valid witnesses for any statement that s
 
 **200 ms blocks remain viable for the sequencer.** With a Falcon-512 sequencer the devnet held 200 ms
 blocks at 2,000 Falcon-512 transfers per second with every transaction confirmed; building a block took
-15 ms. At equal rates Falcon-512 blocks built faster than secp256k1 blocks.
+15 ms. At equal rates Falcon-512 blocks built faster than secp256k1 blocks. Offered 4,000 and 6,000 per
+second, it settled at 3,615 per second with the cadence intact and block building at 20 ms: the limit
+reached was the block's data-availability footprint (below), not CPU.
 
 | Resource | Against secp256k1 | Observation |
 |---|---|---|
@@ -137,7 +139,8 @@ blocks at 2,000 Falcon-512 transfers per second with every transaction confirmed
 | Block building | no worse | 8.5 ms (Falcon-512) against 11.5 ms (secp256k1) at 1,000 TPS |
 | Block and gossip size | 10 to 70 times larger | 458 KB mean, 801 KB max per 200 ms block at 2,000 Falcon-512 TPS |
 | L1 data | 18 times (Falcon-512), 89 times (leanSPHINCS) | the first limit reached |
-| History storage | 14 GB per day (Falcon-512) or 68 GB (leanSPHINCS) per 100 TPS | against 1 GB |
+| History storage | 15.5 GB per day (Falcon-512) or 71 GB (leanSPHINCS) per 100 TPS, measured on disk | against 2.7 GB for named secp256k1 Base transactions |
+| Follower catching up | no problem seen | 246 blocks of 2,000 Falcon-512 TPS (100 MB) caught up in 2.85 s after a restart |
 | Client signing | leanSPHINCS 127 ms | the load generator, not the chain, capped leanSPHINCS at about 95 TPS |
 
 **New bottlenecks, in the order they bite:**
@@ -147,9 +150,15 @@ blocks at 2,000 Falcon-512 transfers per second with every transaction confirmed
 2. **The batcher's data throttle.** It caps the size of a transaction the builder may include as its
    backlog grows, down to a floor below the size of any PQ transaction. In the test, PQ transactions stopped
    being included within seconds while secp256k1 transactions still flowed.
-3. **Proving throughput**, if aggregation is used: about 600 to 970 leanSPHINCS signatures per second per
+3. **The data-availability footprint limit.** A block's estimated compressed transaction data, times a
+   scalar (400), may not exceed its gas limit. A Falcon-512 transfer counts 552,800 gas of footprint for
+   52,148 gas of execution, and a leanSPHINCS transfer 2,695,600, against 40,000 for a secp256k1 transfer.
+   So a block holds 13.8 times fewer Falcon-512 transfers, and 67 times fewer leanSPHINCS transfers, than
+   secp256k1 transfers before this limit, at any gas limit: 723 Falcon-512 transfers per block at the
+   devnet's 400,000,000. The scalar is set for secp256k1-sized transactions and would need revisiting.
+4. **Proving throughput**, if aggregation is used: about 600 to 970 leanSPHINCS signatures per second per
    16-core machine. How it scales across machines was not measured.
-4. **leanSPHINCS block signing**, if that key were chosen for the sequencer.
+5. **leanSPHINCS block signing**, if that key were chosen for the sequencer.
 
 **What should be asynchronous.** Block production does not need to change. Aggregation proving has to sit
 beside the batcher, off the block path, with raw signatures as the fallback so liveness never depends on a
@@ -192,6 +201,9 @@ Found while building and running this, beyond the features themselves.
   includes a recovery transaction (about 225 KB). By its documented defaults it also caps a block at
   130,000 bytes of data even when idle, which is about 81 Falcon-512 or 16 leanSPHINCS transfers per 200 ms
   block; that cap was raised for the unthrottled load tests and was not observed separately.
+- **Data-availability footprint scalar.** With the default of 400, PQ transactions fill a block's
+  footprint allowance long before its gas (section 3). Either the scalar or the way PQ auth bytes count
+  towards it needs a decision; aggregation or registered keys reduce the bytes themselves.
 - **Transaction pool size limit.** The default maximum transaction size is below a recovery transaction.
   Being addressed with the recovery work.
 - **No pruning of signatures.** History grows by the full signature size.
