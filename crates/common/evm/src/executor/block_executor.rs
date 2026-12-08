@@ -1481,7 +1481,8 @@ mod tests {
 
     /// `FALCON512_AUTHENTICATOR || signature(666)` over `hash`.
     fn key_omitted_auth(signer: &PqSigner, hash: B256) -> Bytes {
-        Bytes::from([signer.scheme().authenticator().as_slice(), &signer.sign(&hash)].concat())
+        let digest = base_common_consensus::TxBaseRegisteredKeyAuth::signing_hash(hash);
+        Bytes::from([signer.scheme().authenticator().as_slice(), &signer.sign(&digest)].concat())
     }
 
     /// A key-omitted Falcon-512 transfer: from `signer`'s account as named
@@ -1561,6 +1562,11 @@ mod tests {
         let underfunded = k1_tx(&registrar, 0, vec![register.clone()], 204_799);
         executor.execute_transaction(&underfunded).expect("included, out of gas");
         assert!(!executor.receipts()[0].status(), "register needs 204,800 gas");
+        let err = executor.execute_transaction(&early).unwrap_err();
+        assert!(
+            err.to_string().contains("no public key is registered"),
+            "the failed registration left no entry, got {err}"
+        );
         let registration = k1_tx(&registrar, 1, vec![register], 204_800);
         executor.execute_transaction(&registration).expect("registration is included");
         assert!(executor.receipts()[1].status(), "register succeeded");

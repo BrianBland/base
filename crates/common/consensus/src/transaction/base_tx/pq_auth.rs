@@ -1,6 +1,6 @@
 //! Post-quantum authentication of a named Base transaction sender or payer.
 
-use alloy_primitives::Address;
+use alloy_primitives::{Address, B256, keccak256};
 use base_common_pq::{PqKeyRegistry, PqScheme};
 
 /// A named sender's or payer's auth blob that selects a post-quantum scheme:
@@ -46,6 +46,11 @@ impl<'a> TxBasePqAuth<'a> {
 /// holds ([`PqKeyRegistry::SCHEME`], Falcon-512). The key is the one registered
 /// for the named account. An owner's signature inside a configurable-account
 /// blob never takes this form.
+///
+/// The signature is over [`Self::signing_hash`] of the role's signature hash,
+/// not the hash itself, so a signature made for one form is invalid in the
+/// other: nobody can add or strip the (public) key of someone else's
+/// transaction, which would change its hash and its gas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TxBaseRegisteredKeyAuth<'a> {
     /// The scheme selected by the authenticator.
@@ -55,6 +60,15 @@ pub struct TxBaseRegisteredKeyAuth<'a> {
 }
 
 impl<'a> TxBaseRegisteredKeyAuth<'a> {
+    /// Domain of [`Self::signing_hash`].
+    pub const SIGNING_DOMAIN: &'static [u8] = b"base:registered-key-auth:v1";
+
+    /// `keccak256(SIGNING_DOMAIN || signature_hash)`: what a key-omitted
+    /// signature signs, for the sender's or the payer's `signature_hash`.
+    pub fn signing_hash(signature_hash: B256) -> B256 {
+        keccak256([Self::SIGNING_DOMAIN, signature_hash.as_slice()].concat())
+    }
+
     /// Splits `auth` into its scheme and signature. Returns `None` unless
     /// `auth` selects the registry's scheme and the payload after the
     /// authenticator is exactly one signature.
@@ -114,6 +128,15 @@ mod tests {
             let auth = blob(scheme.authenticator(), scheme.signature_len());
             assert_eq!(TxBaseRegisteredKeyAuth::parse(&auth), None, "{scheme:?}");
         }
+    }
+
+    #[test]
+    fn signing_hash_follows_the_spec_formula() {
+        let hash = B256::repeat_byte(0x33);
+        let expected =
+            keccak256([b"base:registered-key-auth:v1".as_slice(), hash.as_slice()].concat());
+        assert_eq!(TxBaseRegisteredKeyAuth::signing_hash(hash), expected);
+        assert_ne!(TxBaseRegisteredKeyAuth::signing_hash(hash), hash);
     }
 
     #[test]

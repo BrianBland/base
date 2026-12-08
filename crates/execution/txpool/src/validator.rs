@@ -2710,11 +2710,10 @@ mod tests {
         let signer = PqSigner::from_seed(PqScheme::Falcon512, [0x3e; 32]);
         let account = signer.address();
         let tx = TxBase { sender: Some(account), nonce_sequence: 0, ..minimal_valid_eoa_tx() };
-        let auth = [
-            PqScheme::Falcon512.authenticator().as_slice(),
-            &signer.sign(&tx.sender_signature_hash()),
-        ]
-        .concat();
+        let digest = base_common_consensus::TxBaseRegisteredKeyAuth::signing_hash(
+            tx.sender_signature_hash(),
+        );
+        let auth = [PqScheme::Falcon512.authenticator().as_slice(), &signer.sign(&digest)].concat();
         let signed = TxBaseSigned::new(tx, Bytes::from(auth), Bytes::new());
         assert_eq!(signed.sender_auth().len(), 686);
         let validator = build_test_validator_with_spec_and_account(

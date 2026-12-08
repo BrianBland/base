@@ -151,9 +151,10 @@ impl Transfer {
         TxBaseSigned::new(tx, auth, Bytes::new()).into()
     }
 
-    /// `authenticator || signature` over `hash`: the key-omitted form.
+    /// `authenticator || signature` over the key-omitted digest of `hash`: the key-omitted form.
     pub(crate) fn key_omitted_auth(signer: &PqSigner, hash: &B256) -> Bytes {
-        [signer.scheme().authenticator().as_slice(), &signer.sign(hash)].concat().into()
+        let digest = base_common_consensus::TxBaseRegisteredKeyAuth::signing_hash(*hash);
+        [signer.scheme().authenticator().as_slice(), &signer.sign(&digest)].concat().into()
     }
 
     pub(crate) fn key_omitted_sender(&self, signer: &PqSigner) -> BaseTxEnvelope {

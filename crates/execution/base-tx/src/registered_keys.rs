@@ -58,16 +58,22 @@ impl RegisteredKeys {
             .map(|(_, public_key)| public_key)
     }
 
-    /// Requires an entry for every loaded account, so a caller that does not
-    /// verify signatures (gas estimation) rejects what authorization would.
+    /// Requires, for every loaded account, an entry whose key derives that
+    /// account, so a caller that does not verify signatures (gas estimation)
+    /// rejects what authorization would.
     ///
     /// # Errors
-    /// [`TxAuthError::KeyNotRegistered`] for an account with no entry.
+    /// [`TxAuthError::KeyNotRegistered`] for an account with no entry, and
+    /// [`TxAuthError::SignerMismatch`] for an entry holding another account's
+    /// key (reachable only through a state override).
     pub fn require_all(&self) -> Result<(), TxAuthError> {
-        let missing = self
-            .entries
-            .iter()
-            .any(|(account, _)| self.key_of(*account, PqKeyRegistry::SCHEME).is_none());
-        if missing { Err(TxAuthError::KeyNotRegistered) } else { Ok(()) }
+        let scheme = PqKeyRegistry::SCHEME;
+        for (account, _) in &self.entries {
+            let key = self.key_of(*account, scheme).ok_or(TxAuthError::KeyNotRegistered)?;
+            if scheme.address(key) != *account {
+                return Err(TxAuthError::SignerMismatch);
+            }
+        }
+        Ok(())
     }
 }

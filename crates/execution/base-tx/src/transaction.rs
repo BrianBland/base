@@ -534,20 +534,23 @@ impl TransactionAuthorizer {
         features: TxAuthFeatures,
         keys: &RegisteredKeys,
     ) -> Result<Option<AccountConfigClaim>, TxAuthError> {
+        // The two forms sign different digests, so neither can be rewritten
+        // into the other by someone who does not hold the key.
         let pq = match (TxBasePqAuth::parse(auth), TxBaseRegisteredKeyAuth::parse(auth)) {
-            (Some(pq), _) => Some((pq.scheme, pq.public_key, pq.signature)),
+            (Some(pq), _) => Some((pq.scheme, pq.public_key, pq.signature, hash)),
             (None, Some(omitted)) => {
                 let public_key =
                     keys.key_of(account, omitted.scheme).ok_or(TxAuthError::KeyNotRegistered)?;
-                Some((omitted.scheme, public_key, omitted.signature))
+                let digest = TxBaseRegisteredKeyAuth::signing_hash(hash);
+                Some((omitted.scheme, public_key, omitted.signature, digest))
             }
             (None, None) => None,
         };
-        if let Some((scheme, public_key, signature)) = pq {
+        if let Some((scheme, public_key, signature, digest)) = pq {
             if scheme.address(public_key) != account {
                 return Err(TxAuthError::SignerMismatch);
             }
-            if !scheme.verify(public_key, &hash, signature) {
+            if !scheme.verify(public_key, &digest, signature) {
                 return Err(TxAuthError::SignatureRecovery);
             }
             return Ok(None);
@@ -841,7 +844,8 @@ mod tests {
     /// `FALCON512_AUTHENTICATOR || signature` for `signer` over `hash`: the
     /// key-omitted form.
     fn key_omitted_auth(signer: &PqSigner, hash: B256) -> Bytes {
-        Bytes::from([signer.scheme().authenticator().as_slice(), &signer.sign(&hash)].concat())
+        let digest = TxBaseRegisteredKeyAuth::signing_hash(hash);
+        Bytes::from([signer.scheme().authenticator().as_slice(), &signer.sign(&digest)].concat())
     }
 
     /// The registered keys of `signed` in a state where each account of
@@ -902,6 +906,7 @@ mod tests {
             assert_eq!(authorize(signed), Err(TxAuthError::KeyNotRegistered), "no state");
 
             let mismatched = registered_keys(signed, &[(account, &other)]);
+            assert_eq!(mismatched.require_all(), Err(TxAuthError::SignerMismatch));
             assert_eq!(
                 authorize_with_keys(signed, PQ, &mismatched),
                 Err(TxAuthError::SignerMismatch)
@@ -926,6 +931,53 @@ mod tests {
 
     /// Before `PqTransactionAuth` a key-omitted blob is unsupported, like any
     /// post-quantum blob, even with its key registered.
+    /// A third party cannot convert one Falcon-512 form into the other: adding
+    /// the registered key to a key-omitted blob, or stripping the key from a
+    /// full-form one, leaves a signature made over the other form's digest.
+    /// Either rewrite would change the transaction hash and what the account
+    /// is charged.
+    #[test]
+    fn falcon_forms_are_not_interchangeable() {
+        let signer = pq_signer(PqScheme::Falcon512);
+        let account = signer.address();
+        let sender_key = key(0x6b);
+        let with_key = |omitted: &[u8]| {
+            Bytes::from([&omitted[..20], signer.public_key(), &omitted[20..]].concat())
+        };
+        let without_key = |full: &[u8]| Bytes::from([&full[..20], &full[20 + 897..]].concat());
+
+        let omitted = named_sender_tx(account, |hash| key_omitted_auth(&signer, hash));
+        let full = named_sender_tx(account, |hash| pq_auth(&signer, hash));
+        let omitted_payer =
+            named_payer_tx(&sender_key, account, |hash| key_omitted_auth(&signer, hash));
+        let full_payer = named_payer_tx(&sender_key, account, |hash| pq_auth(&signer, hash));
+        let rewritten = [
+            TxBaseSigned::new(omitted.tx().clone(), with_key(omitted.sender_auth()), Bytes::new()),
+            TxBaseSigned::new(full.tx().clone(), without_key(full.sender_auth()), Bytes::new()),
+            TxBaseSigned::new(
+                omitted_payer.tx().clone(),
+                omitted_payer.sender_auth().clone(),
+                with_key(omitted_payer.payer_auth()),
+            ),
+            TxBaseSigned::new(
+                full_payer.tx().clone(),
+                full_payer.sender_auth().clone(),
+                without_key(full_payer.payer_auth()),
+            ),
+        ];
+        for signed in [&omitted, &full, &omitted_payer, &full_payer] {
+            let keys = registered_keys(signed, &[(account, &signer)]);
+            authorize_with_keys(signed, PQ, &keys).expect("the form its signer chose is valid");
+        }
+        for signed in &rewritten {
+            let keys = registered_keys(signed, &[(account, &signer)]);
+            assert_eq!(
+                authorize_with_keys(signed, PQ, &keys),
+                Err(TxAuthError::SignatureRecovery)
+            );
+        }
+    }
+
     #[test]
     fn key_omitted_authentication_is_unsupported_before_activation() {
         let signer = pq_signer(PqScheme::Falcon512);

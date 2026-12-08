@@ -10,6 +10,7 @@ use alloy_primitives::{Address, Bytes, Log};
 use alloy_sol_types::{SolCall, SolError, SolEvent, SolInterface};
 use base_common_base_tx::TxBaseGasSchedule;
 use base_common_pq::{PqKeyRegistry, PqScheme};
+use base_precompile_storage::validate_loaded_code_presence;
 use revm::{
     bytecode::Bytecode,
     precompile::{
@@ -46,6 +47,11 @@ impl PqKeyRegistryPrecompile {
     /// Gas per 32-byte word of `registeredKey` output.
     pub const RETURN_WORD_COST: u64 = 3;
 
+    /// Longest calldata of a valid call: `register` with an 897-byte key (selector, two head
+    /// words, the length word and the key padded to 928 bytes). Longer calldata reverts before
+    /// it is decoded, so a flat-priced rejection never copies a large argument.
+    pub const MAX_CALLDATA_LEN: usize = 4 + 3 * 32 + 928;
+
     /// Installs the precompile.
     pub fn install(precompiles: &mut PrecompilesMap) {
         let precompile =
@@ -61,6 +67,9 @@ impl PqKeyRegistryPrecompile {
         }
         if !input.value.is_zero() {
             return Ok(Self::revert(&input, IPqKeyRegistry::NonPayable {}.abi_encode()));
+        }
+        if input.data.len() > Self::MAX_CALLDATA_LEN {
+            return Ok(Self::revert(&input, Bytes::new()));
         }
         let Ok(call) = C::abi_decode_validate(input.data) else {
             return Ok(Self::revert(&input, Bytes::new()));
@@ -89,14 +98,21 @@ impl PqKeyRegistryPrecompile {
         let account = scheme.address(public_key);
         let entry = PqKeyRegistry::entry_address(account);
         let output = Bytes::from(IPqKeyRegistry::registerCall::abi_encode_returns(&account));
-        if !Self::code_at(&mut input.internals, entry).map_err(Self::fatal)?.is_empty() {
+        let entry_code = PqKeyRegistry::entry_code(scheme, public_key);
+        let existing = Self::code_at(&mut input.internals, entry)?;
+        if existing == entry_code {
             return Ok(PrecompileOutput::new(Self::ACCESS_COST, output, input.reservoir));
+        }
+        if !existing.is_empty() {
+            // Other code at the entry address (a genesis allocation; a hash collision otherwise):
+            // nothing is stored, so the call must not report success.
+            return Ok(Self::revert(input, Bytes::new()));
         }
         if input.gas < Self::REGISTER_COST {
             return Ok(PrecompileOutput::halt(PrecompileHalt::OutOfGas, input.reservoir));
         }
         let internals = &mut input.internals;
-        let code = Bytecode::new_raw(PqKeyRegistry::entry_code(scheme, public_key).into());
+        let code = Bytecode::new_raw(entry_code.into());
         internals.set_code(entry, code).map_err(Self::fatal)?;
         if internals.load_account(entry).map_err(Self::fatal)?.data.info.nonce == 0 {
             internals.bump_nonce(entry).map_err(Self::fatal)?;
@@ -109,8 +125,7 @@ impl PqKeyRegistryPrecompile {
     }
 
     fn registered_key(input: &mut PrecompileInput<'_>, account: Address) -> PrecompileResult {
-        let code = Self::code_at(&mut input.internals, PqKeyRegistry::entry_address(account))
-            .map_err(Self::fatal)?;
+        let code = Self::code_at(&mut input.internals, PqKeyRegistry::entry_address(account))?;
         let (authenticator, public_key) = PqKeyRegistry::decode_entry(&code)
             .map_or((Address::ZERO, Bytes::new()), |(scheme, key)| {
                 (scheme.authenticator(), Bytes::copy_from_slice(key))
@@ -126,13 +141,17 @@ impl PqKeyRegistryPrecompile {
         Ok(PrecompileOutput::new(gas, output, input.reservoir))
     }
 
-    /// The code at `address`, empty when it has none.
+    /// The code at `address`, empty when it has none. Code the database could not supply for an
+    /// account whose hash says it has some is a database failure, not an absent entry.
     fn code_at(
         internals: &mut EvmInternals<'_>,
         address: Address,
-    ) -> Result<Bytes, EvmInternalsError> {
-        let account = internals.load_account_code(address)?;
-        Ok(account.data.code().map(Bytecode::original_bytes).unwrap_or_default())
+    ) -> Result<Bytes, PrecompileError> {
+        let account = internals.load_account_code(address).map_err(Self::fatal)?;
+        let code = account.data.code().cloned().unwrap_or_default();
+        validate_loaded_code_presence(*account.data.code_hash(), &code)
+            .map_err(|error| PrecompileError::Fatal(error.to_string()))?;
+        Ok(code.original_bytes())
     }
 
     fn revert(input: &PrecompileInput<'_>, error: impl Into<Bytes>) -> PrecompileOutput {
@@ -339,6 +358,28 @@ mod tests {
         assert_eq!(Call::new(&other).run(&mut ctx).gas_used, 2_609);
         let paid = Call { value: U256::from(1), ..Call::new(&lookup) }.run(&mut ctx);
         assert_reverted(&paid, &IPqKeyRegistry::NonPayable {}.abi_encode());
+    }
+
+    /// Calldata longer than a valid `register` reverts for the flat price without being decoded,
+    /// and code other than the entry at the entry address is a revert, not a silent success.
+    #[test]
+    fn oversized_calldata_and_a_conflicting_entry_revert() {
+        let signer = falcon();
+        let mut ctx = context();
+        let valid = register(PqScheme::Falcon512.authenticator(), signer.public_key());
+        assert_eq!(valid.len(), PqKeyRegistryPrecompile::MAX_CALLDATA_LEN);
+        let oversized = register(PqScheme::Falcon512.authenticator(), &[0x5a; 100_000]);
+        let output = Call::new(&oversized).run(&mut ctx);
+        assert_reverted(&output, &[]);
+        assert_eq!(output.gas_used, 2_600);
+
+        let entry = PqKeyRegistry::entry_address(signer.address());
+        EvmInternals::from_context(&mut ctx)
+            .set_code(entry, Bytecode::new_raw(Bytes::from_static(&[0x60, 0x00])))
+            .unwrap();
+        assert_reverted(&Call::new(&valid).run(&mut ctx), &[]);
+        assert_eq!(account(&mut ctx, entry).0.as_ref(), &[0x60, 0x00]);
+        assert!(ctx.journaled_state.logs.is_empty());
     }
 
     #[test]

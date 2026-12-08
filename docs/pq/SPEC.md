@@ -156,6 +156,18 @@ The form is chosen by length. For the key-omitted form the node loads the regist
 account, checks that it derives that account's address (section 2), and verifies the signature under it.
 With no entry the transaction is rejected with `KeyNotRegistered`.
 
+A key-omitted signature is over a different digest from a full-form one:
+
+```text
+digest = keccak256("base:registered-key-auth:v1" || signature_hash)
+```
+
+where `signature_hash` is the sender's or the payer's signature hash, as for the full form. Without this
+the two forms would be interchangeable by anyone: a registered key is public, so a third party could put
+it back into someone else's key-omitted blob (or strip it from a full-form one). The signature would still
+verify, but the transaction would have a different hash and a different `auth_cost`, raising what the
+account pays by 11,652 gas and its L1 data. With separate digests only the key holder chooses the form.
+
 The registry is a precompile at `0x813000000000000000000000000000000000aa05`:
 
 ```solidity
@@ -170,13 +182,15 @@ interface IPqKeyRegistry {
 - `register` computes `account = keccak256(authenticator || publicKey)[12..]` and stores the key for it.
   **Anyone may register any key, with no signature and no access control:** an address is the hash of its
   key, so an entry can only ever hold the right key for its account. An entry is never changed or
-  removed. Registering a key that is already registered succeeds and changes nothing.
+  removed. Registering a key that is already registered succeeds and changes nothing. If the entry
+  address already holds any other code (possible only through a genesis allocation), `register` reverts.
 - Only the Falcon-512 authenticator is accepted (`UnsupportedScheme` otherwise): the other schemes' keys
   are 32 to 67 bytes, so a lookup would cost more than the bytes it saves. `publicKey` must be exactly 897
   bytes (`InvalidPublicKey`). The key is not decoded: a malformed key makes only its own address unusable,
   exactly as it does in the full form.
 - `registeredKey` returns the zero address and empty bytes for an account with no entry.
-- Both functions are nonpayable. `register` fails in a static call.
+- Both functions are nonpayable. `register` fails in a static call. Calldata longer than a valid
+  `register` call (1,028 bytes) reverts without being decoded. Every revert costs 2,600 gas.
 
 **Storage.** The entry for `account` is the code of
 
