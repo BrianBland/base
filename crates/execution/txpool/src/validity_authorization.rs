@@ -1,7 +1,7 @@
 //! Sender authorization for off-chain validity predicates.
 
 use alloy_consensus::Transaction;
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B256, Signature, U256};
 use alloy_sol_types::{SolStruct, eip712_domain};
 use base_common_consensus::{TxBaseConstants, TxBaseSigned};
 use reth_transaction_pool::PoolTransaction;
@@ -58,12 +58,12 @@ impl ValidityAuthorization {
         sidecar: TransactionValidity,
         mode: ValiditySignatureMode,
     ) -> Result<TransactionValidity, ValidityAuthorizationError> {
-        mode.check(!sidecar.validity.is_empty(), sidecar.validity_signature.as_ref())?;
-        if sidecar.validity_signature.is_some()
-            && tx.as_base_tx().is_some_and(|signed| !Self::is_secp256k1_sender(signed))
-        {
-            return Err(ValidityAuthorizationError::NonSecp256k1Sender);
-        }
+        Self::check_unverified(
+            tx,
+            !sidecar.validity.is_empty(),
+            sidecar.validity_signature.as_ref(),
+            mode,
+        )?;
         if mode != ValiditySignatureMode::Off
             && let Some(signature) = &sidecar.validity_signature
         {
@@ -80,6 +80,26 @@ impl ValidityAuthorization {
             }
         }
         Ok(sidecar)
+    }
+
+    /// The checks on a sidecar that need no signature verification: its shape
+    /// and signature presence under `mode`, and that a signature speaks for a
+    /// sender authenticated by its own secp256k1 key, in every mode. Trusted
+    /// builder insertion runs only these; raw ingress runs them first in
+    /// [`Self::validate_recovered`].
+    pub fn check_unverified(
+        tx: &BasePooledTransaction,
+        has_predicates: bool,
+        signature: Option<&Signature>,
+        mode: ValiditySignatureMode,
+    ) -> Result<(), ValidityAuthorizationError> {
+        mode.check(has_predicates, signature)?;
+        if signature.is_some()
+            && tx.as_base_tx().is_some_and(|signed| !Self::is_secp256k1_sender(signed))
+        {
+            return Err(ValidityAuthorizationError::NonSecp256k1Sender);
+        }
+        Ok(())
     }
 
     /// Whether `signed`'s sender is authenticated by its own secp256k1 key: a

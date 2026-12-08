@@ -232,11 +232,15 @@ state, so a first transaction that calls `updateConfig` estimates as it executes
 A pooled transaction watches the stored hash of every account it claims. A write to that hash is checked
 against the claim: an account's queued transactions survive its first transaction storing the hash they
 expect, and are dropped when the configuration is changed away. A write that lands between a
-transaction's validation and its admission makes the admission stale, and it is re-validated: the
-claimed slots are registered before the validation reads state and released when the validation fails;
-a failed validation releases only its own registration, never one made for the same slot after a write
-invalidated its own. A registry that exceeds 65,536 slots is reset (re-validating every in-flight
-admission) at the next canonical state update, serialized with admission.
+transaction's validation and its admission makes the admission stale: it is rejected, not re-validated,
+and the sender must resubmit it. The claimed slots are registered before the validation reads state and
+released when the validation fails or the pool rejects the validated transaction (its limits, a stale
+admission, a failed insertion); a release frees only its own registration, never one made for the same
+slot after a write invalidated its own. The registry holds at most 65,536 slots: at capacity, a
+transaction that needs a slot not yet registered is refused with a temporary rejection that does not
+mark it bad, and can be resubmitted. A full registry is reset at the next canonical state update,
+serialized with admission; the reset makes every in-flight admission stale, so those transactions too
+must be resubmitted.
 
 Configurable-account authorization is gated on `PqTransactionAuth`. Before it, the authenticator is
 `UnsupportedAuthenticator` and the precompile address is an empty account.
@@ -303,7 +307,8 @@ configurable accounts, and accepts only the Falcon-512 and leanSPHINCS precompil
   64,469 bytes (48 owners, 8 SLH-DSA-SHA2-128s signatures), so two maximal ones (128,938 bytes) come close
   to the pool's default 128 KiB input limit; a transaction over the limit is rejected by the pool as
   today. A recovery's auth blob (section 8.2, about 223 KB) does not count towards that limit; the rest
-  of a recovery transaction does.
+  of a recovery transaction does. The payer RPC (`payer_sendTransaction`) exempts it the same way from
+  its 128 KiB decoded-transaction cap and, at two hex characters per byte, from its JSON request cap.
 - Signature verification cost moves from about one secp256k1 recovery to one PQ verification per auth
   blob. The pool verifies at admission; block execution verifies again. Measured in `MEASUREMENTS.md`.
 
@@ -513,7 +518,10 @@ payer RPC):
    version), `proof` is 1 to 262,144 bytes, canonical RLP, no trailing bytes
    (`MalformedRecoveryAuth`). The authenticator is valid for a named sender only; as a payer it is
    `UnsupportedAuthenticator`. Before `PqAccountRecovery` it is `UnsupportedAuthenticator`.
-2. Nonce, gas floor and per-transaction gas cap.
+2. Nonce, gas floor and per-transaction gas cap. The payer RPC refuses a recovery whose nonce it cannot
+   read with `TEMPORARILY_UNAVAILABLE`; for a nonce-free recovery it checks the nonce-free fields, the
+   validity window (against the latest block's whole second) and the replay record, so that no proof
+   is verified for a transaction that cannot be fresh.
 3. Payer: resolved without verification (the sender for self-pay, the named payer, or an open payer by
    one secp256k1 recovery), the fee caps, and its balance covering the worst-case fee. In block execution,
    the payer must also cover the actual precharge (gas at the effective price plus L1 and operator fees)
@@ -527,7 +535,8 @@ payer RPC):
    (`RecoveryAccountHasCode`). Code or a delegate that trusts the old key would keep acting for the
    account after recovery; the holder clears a delegation (with the old key) before recovering. A
    delegation entry in the recovery's own `account_changes` is bound by the proof and installed after the
-   recovery. Estimation and the payer RPC also enforce the no-code check.
+   recovery. Estimation and the payer RPC also enforce the no-code check, and the pool drops a pooled
+   recovery when its sender's code changes.
 6. Payer authentication: a named payer's signature (any authenticator of section 3) is verified.
 7. Proof: the node keeps a table of allowed `(system, program_id)` pairs. Only `system = 1` (RISC Zero
    3.1 succinct, `program_id` = the guest image ID) is registered. The proof must verify for
@@ -566,7 +575,7 @@ account that has a stored configuration hash authorizes nothing:
 - Validity predicates (the pool's `base_sendRawTransactionValidity` sidecar, pool policy and not block
   data) may be signed only for a sender authenticated by its own secp256k1 key: a Base transaction whose
   sender authenticates with a configurable account, a recovery or a PQ key carries no signed predicates
-  (`NonSecp256k1Sender`) in every validity-signature mode, including the default one that does not verify
+  (`NonSecp256k1Sender`) at raw ingress and at trusted builder insertion, in every validity-signature mode, including the default one that does not verify
   the signature, so a recovered account's retired key cannot attach them.
 - A configurable account's address is a hash, so no secp256k1 key controls it; for accounts that never
   recovered, nothing changes.

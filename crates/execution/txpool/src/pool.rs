@@ -1204,8 +1204,49 @@ where
     /// `insert`, under the admission lock. Reserves guard capacity first,
     /// replaces a same-nonce transaction the validity pool holds, and
     /// re-anchors the sender's validity lane to the pending run the newcomer
-    /// extends or, as a replacement, cuts short.
+    /// extends or, as a replacement, cuts short. A rejected transaction
+    /// releases its configuration-hash registration.
     fn admit_protocol_transaction<R>(
+        &self,
+        hash: TxHash,
+        sender: Address,
+        nonce: u64,
+        validated: TransactionValidationOutcome<T>,
+        insert: impl FnOnce(TransactionValidationOutcome<T>) -> PoolResult<R>,
+    ) -> PoolResult<R> {
+        let registration = Self::config_registration(&validated);
+        let result =
+            self.admit_validated_protocol_transaction(hash, sender, nonce, validated, insert);
+        self.release_if_rejected(registration, &result);
+        result
+    }
+
+    /// The configuration-hash registration of a valid outcome's transaction.
+    fn config_registration(
+        validated: &TransactionValidationOutcome<T>,
+    ) -> Option<(Vec<B256>, u64)> {
+        validated.as_valid_transaction().and_then(|transaction| {
+            BaseTransactionValidator::<Client, T, Evm>::config_registration(
+                transaction.transaction(),
+            )
+        })
+    }
+
+    /// Releases `registration`, that of a transaction which passed validation,
+    /// when its admission `result` is a rejection.
+    fn release_if_rejected<R>(
+        &self,
+        registration: Option<(Vec<B256>, u64)>,
+        result: &PoolResult<R>,
+    ) {
+        if let (Some((slots, generation)), Err(_)) = (registration, result) {
+            self.validator().validator().release_config_validations(slots, generation);
+        }
+    }
+
+    /// [`Self::admit_protocol_transaction`] but for releasing a rejected
+    /// transaction's registration.
+    fn admit_validated_protocol_transaction<R>(
         &self,
         hash: TxHash,
         sender: Address,
@@ -1390,8 +1431,25 @@ where
 
     /// Inserts a validated transaction into the lane store `store`.
     /// `balance_epoch` is that store's balance epoch read before validation
-    /// started.
+    /// started. A rejected transaction releases its configuration-hash
+    /// registration.
     fn add_validated_lane_transaction(
+        &self,
+        store: PoolStore,
+        validated: TransactionValidationOutcome<T>,
+        origin: TransactionOrigin,
+        balance_epoch: u64,
+    ) -> PoolResult<AddedTransactionOutcome> {
+        let registration = Self::config_registration(&validated);
+        let result =
+            self.insert_validated_lane_transaction(store, validated, origin, balance_epoch);
+        self.release_if_rejected(registration, &result);
+        result
+    }
+
+    /// [`Self::add_validated_lane_transaction`] but for releasing a rejected
+    /// transaction's registration.
+    fn insert_validated_lane_transaction(
         &self,
         store: PoolStore,
         validated: TransactionValidationOutcome<T>,
@@ -4005,6 +4063,48 @@ mod tests {
         assert!(!pool.guard.read().contains(&original_hash));
         assert!(pool.guard.read().contains(&replacement_hash));
         assert_eq!(pool.guard.read().len(), cap as usize);
+    }
+
+    /// A validated transaction the pool rejects, here at its payer's payment
+    /// cap, releases the configuration-hash slots its validation registered,
+    /// on both the protocol (key 0) and sidecar (2D channel) routes, so
+    /// rejected senders do not accumulate in the registry.
+    #[tokio::test]
+    async fn a_rejected_admission_releases_its_configuration_registration() {
+        for nonce_key in [U256::ZERO, U256::from(1)] {
+            let (pool, client) = build_integration_pool_full(
+                PoolConfig::default(),
+                false,
+                PoolPolicies { zenith: true, ..Default::default() },
+            );
+            let pool =
+                pool.with_guard_limits(GuardLimits { payment_limit: 1, ..GuardLimits::default() });
+            let [first, second, payer] = std::array::from_fn(|_| signer());
+            for account in [&first, &second, &payer] {
+                fund(&client, account.address());
+            }
+            pool.add_transaction(
+                TransactionOrigin::Local,
+                sponsored_eoa_base_tx(&first, &payer, nonce_key, 1_000),
+            )
+            .await
+            .unwrap();
+            let tracked = pool.validator().validator().tracked_config_validations();
+            assert!(tracked > 0, "{nonce_key}: an admitted transaction keeps its slots");
+
+            pool.add_transaction(
+                TransactionOrigin::Local,
+                sponsored_eoa_base_tx(&second, &payer, nonce_key, 1_000),
+            )
+            .await
+            .expect_err("the payer is at its cap");
+
+            assert_eq!(
+                pool.validator().validator().tracked_config_validations(),
+                tracked,
+                "{nonce_key}"
+            );
+        }
     }
 
     /// A fee bump that names a new payer is held to that payer's payment cap,

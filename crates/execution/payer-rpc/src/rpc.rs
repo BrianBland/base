@@ -5,7 +5,7 @@ use std::fmt;
 use alloy_consensus::BlockHeader;
 use alloy_primitives::{Address, B256};
 use base_common_chains::{BaseFeature, Upgrades};
-use base_common_precompiles::ConfigurableAccountsStorage;
+use base_common_precompiles::{ConfigurableAccountsStorage, NonceManagerStorage};
 use base_execution_base_tx::TxAuthFeatures;
 use base_execution_rpc::SequencerClient;
 use jsonrpsee::{
@@ -99,7 +99,10 @@ where
     /// Execution is left to the payer, which simulates before co-signing and answers a failed
     /// payment with a more specific rejection than the node could, such as
     /// `SENDER_BALANCE_INSUFFICIENT` with other offers to switch to. A nonce that cannot be read
-    /// passes the transaction on, since the payer checks it too.
+    /// passes the transaction on, since the payer checks it too, except for a recovery, whose
+    /// proof is verified only once its nonce is known to be fresh: it is refused as
+    /// `TEMPORARILY_UNAVAILABLE`. A nonce-free recovery is checked against its validity window,
+    /// at the latest block's whole second, and the replay record of its replay id.
     ///
     /// The sender is authenticated as at `timestamp`, the latest block's, so a
     /// post-quantum or configurable-account sender is accepted once
@@ -132,17 +135,30 @@ where
                 PayerRejection::invalid_transaction(error)
             })?;
         }
-        if let Some((sender, nonce_key)) = transaction.nonce_channel() {
+        let nonce_check = if let Some((sender, nonce_key)) = transaction.nonce_channel() {
             match self.state.nonce(sender, nonce_key).await {
-                Ok(next) => transaction.check_nonce(next).map_err(|error| {
-                    debug!(error = %error, "rejected payer_sendTransaction nonce before forward");
-                    PayerRejection::invalid_transaction(error)
-                })?,
+                Ok(next) => transaction.check_nonce(next),
+                Err(error) if transaction.is_recovery() => {
+                    warn!(error = %error, "payer_sendTransaction recovery nonce could not be read");
+                    return Err(PayerRejection::temporarily_unavailable(
+                        "failed to read the nonce",
+                    ));
+                }
                 Err(error) => {
                     warn!(error = %error, "payer_sendTransaction nonce could not be read");
+                    Ok(())
                 }
             }
-        }
+        } else if transaction.is_recovery() {
+            let replay_expiry_ms = self.replay_expiry_ms(transaction.replay_id())?;
+            transaction.check_nonce_free(timestamp.saturating_mul(1_000), replay_expiry_ms)
+        } else {
+            Ok(())
+        };
+        nonce_check.map_err(|error| {
+            debug!(error = %error, "rejected payer_sendTransaction nonce before forward");
+            PayerRejection::invalid_transaction(error)
+        })?;
         transaction.authorize_sender().map_err(|error| {
             debug!(error = %error, "rejected payer_sendTransaction sender before forward");
             PayerRejection::invalid_transaction(error)
@@ -160,6 +176,20 @@ where
             .map_err(|error| {
                 warn!(error = %error, "failed to read the configuration hash for payer_sendTransaction");
                 PayerRejection::temporarily_unavailable("failed to read the configuration hash")
+            })
+    }
+
+    /// The Unix millisecond until which `replay_id` is recorded as included in the latest state,
+    /// zero when it is not recorded.
+    fn replay_expiry_ms(&self, replay_id: B256) -> RpcResult<u64> {
+        let slot = B256::from(NonceManagerStorage::expiring_nonce_seen_slot(replay_id));
+        self.provider
+            .latest()
+            .and_then(|state| state.storage(NonceManagerStorage::ADDRESS, slot))
+            .map(|expiry| expiry.unwrap_or_default().saturating_to())
+            .map_err(|error| {
+                warn!(error = %error, "failed to read the replay record for payer_sendTransaction");
+                PayerRejection::temporarily_unavailable("failed to read the replay record")
             })
     }
 
@@ -230,8 +260,9 @@ mod tests {
     use base_common_chains::ChainConfig;
     use base_common_consensus::{
         BasePrimitives, BaseTxEnvelope, Call, TxBase, TxBaseAccountConfig, TxBaseAccountOwner,
-        TxBaseConfigAuth, TxBaseConstants, TxBaseRecoveryAuth, TxBaseSigned,
+        TxBaseConfigAuth, TxBaseConstants, TxBaseRecoveryAuth, TxBaseSigned, TxBaseTimestampError,
     };
+    use base_common_pq_recovery::test_utils::RecoveryFixture;
     use base_execution_chainspec::{BaseChainSpec, BaseChainSpecBuilder};
     use base_test_utils::build_test_genesis_everest;
     use httpmock::prelude::*;
@@ -535,15 +566,46 @@ mod tests {
         mock.assert_calls(1);
     }
 
-    #[tokio::test]
-    async fn rejects_recovery_of_a_sender_with_code_before_verifying_the_proof() {
-        let sender = Address::repeat_byte(0x55);
+    /// A provider at Zenith, where `PqAccountRecovery` is active.
+    fn zenith_provider() -> MockEthProvider<BasePrimitives, Arc<BaseChainSpec>> {
         let mut genesis = build_test_genesis_everest();
         genesis.config.chain_id = ChainConfig::mainnet().chain_id;
         genesis.config.extra_fields.get_mut("base").unwrap()["zenith"] = 0.into();
-        let provider = MockEthProvider::<BasePrimitives>::new()
+        MockEthProvider::<BasePrimitives>::new()
             .with_chain_spec(Arc::new(BaseChainSpec::from_genesis(genesis)))
-            .with_genesis_block();
+            .with_genesis_block()
+    }
+
+    /// A sponsored recovery of `tx.sender` with body `tx` and the committed fixture's proof,
+    /// which does not verify for this body.
+    fn recovery_request(tx: TxBase) -> Value {
+        let config = TxBaseAccountConfig {
+            salt: B256::ZERO,
+            version: 1,
+            threshold: 1,
+            owners: vec![TxBaseAccountOwner { owner: Address::repeat_byte(0x22), weight: 1 }],
+        };
+        let auth = TxBaseRecoveryAuth::encode(1, &config, RecoveryFixture::PROOF);
+        let signed = TxBaseSigned::new(tx, Bytes::from(auth), Bytes::new());
+        json!({ "transaction": hex::encode_prefixed(BaseTxEnvelope::Base(signed).encoded_2718()) })
+    }
+
+    fn recovery_tx(sender: Address) -> TxBase {
+        TxBase {
+            chain_id: ChainConfig::mainnet().chain_id,
+            sender: Some(sender),
+            payer: Some(Address::repeat_byte(0xaa)),
+            ..Default::default()
+        }
+    }
+
+    /// A sponsored recovery the size of the committed fixture passes the request size caps and
+    /// reaches the state checks, where a sender with code is rejected before the proof is
+    /// verified.
+    #[tokio::test]
+    async fn rejects_recovery_of_a_sender_with_code_before_verifying_the_proof() {
+        let sender = Address::repeat_byte(0x55);
+        let provider = zenith_provider();
         provider.add_account(
             sender,
             ExtendedAccount::new(0, U256::ZERO).with_bytecode(Bytes::from_static(&[0])),
@@ -553,28 +615,69 @@ mod tests {
             SequencerClient::new_http_with_headers("http://127.0.0.1:9", vec![]).unwrap(),
             passing_state(),
         );
-        let tx = TxBase {
-            chain_id: ChainConfig::mainnet().chain_id,
-            sender: Some(sender),
-            payer: Some(Address::repeat_byte(0xaa)),
-            ..Default::default()
-        };
-        let config = TxBaseAccountConfig {
-            salt: B256::ZERO,
-            version: 1,
-            threshold: 1,
-            owners: vec![TxBaseAccountOwner { owner: Address::repeat_byte(0x22), weight: 1 }],
-        };
-        let signed = TxBaseSigned::new(
-            tx,
-            Bytes::from(TxBaseRecoveryAuth::encode(1, &config, &[1])),
-            Bytes::new(),
-        );
-        let request = json!({ "transaction": hex::encode_prefixed(BaseTxEnvelope::Base(signed).encoded_2718()) });
-        let error = api.send_transaction(request).await.expect_err("coded sender");
+        let error =
+            api.send_transaction(recovery_request(recovery_tx(sender))).await.expect_err("coded");
         let data = rejection_data(&error);
         assert_eq!(data["code"], "INVALID_TRANSACTION");
         assert!(data["reason"].as_str().unwrap().contains("must have no code"), "{data}");
+    }
+
+    /// A recovery's proof is not verified, nor the recovery forwarded, while its nonce cannot be
+    /// read: it is refused as temporarily unavailable.
+    #[tokio::test]
+    async fn refuses_a_recovery_whose_nonce_cannot_be_read() {
+        let mut state = MockPayerChainState::new();
+        state.expect_nonce().returning(|_, _| {
+            Err(state_error(ErrorCode::InternalError.code(), "state unavailable"))
+        });
+        let api = PayerApiImpl::new(
+            zenith_provider(),
+            SequencerClient::new_http_with_headers("http://127.0.0.1:9", vec![]).unwrap(),
+            state,
+        );
+        let request = recovery_request(recovery_tx(Address::repeat_byte(0x55)));
+
+        let error = api.send_transaction(request).await.expect_err("nonce unreadable");
+
+        let data = rejection_data(&error);
+        assert_eq!(data["code"], "TEMPORARILY_UNAVAILABLE");
+        assert_eq!(data["reason"], "failed to read the nonce");
+    }
+
+    /// A nonce-free recovery is checked for its nonce-free fields and its replay record before
+    /// its proof is verified.
+    #[tokio::test]
+    async fn checks_a_nonce_free_recovery_before_verifying_the_proof() {
+        let sender = Address::repeat_byte(0x55);
+        let latest = build_test_genesis_everest().timestamp;
+        let nonce_free = TxBase {
+            nonce_key: TxBaseConstants::NONCE_KEY_MAX,
+            valid_before: latest + 10,
+            ..recovery_tx(sender)
+        };
+        let unreachable = || SequencerClient::new_http_with_headers("http://127.0.0.1:9", vec![]);
+        let api = PayerApiImpl::new(zenith_provider(), unreachable().unwrap(), passing_state());
+
+        let malformed = TxBase { nonce_sequence: 1, ..nonce_free.clone() };
+        let error = api.send_transaction(recovery_request(malformed)).await.expect_err("sequence");
+        assert_eq!(
+            rejection_data(&error)["reason"],
+            PayerTransactionError::ValidityWindow(TxBaseTimestampError::NonceFreeMalformed)
+                .to_string()
+        );
+
+        let recorded = zenith_provider();
+        let replay_id = nonce_free.replay_id(sender);
+        recorded.add_account(
+            NonceManagerStorage::ADDRESS,
+            ExtendedAccount::new(0, U256::ZERO).extend_storage([(
+                B256::from(NonceManagerStorage::expiring_nonce_seen_slot(replay_id)),
+                U256::from(u64::MAX),
+            )]),
+        );
+        let api = PayerApiImpl::new(recorded, unreachable().unwrap(), passing_state());
+        let error = api.send_transaction(recovery_request(nonce_free)).await.expect_err("replay");
+        assert_eq!(rejection_data(&error)["reason"], PayerTransactionError::NonceUsed.to_string());
     }
 
     /// A configurable sender is checked against its stored configuration hash

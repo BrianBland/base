@@ -20,7 +20,8 @@ use base_common_genesis::DaFootprintGasScalarUpdate;
 use base_common_precompiles::{ConfigurableAccountsStorage, NonceManagerStorage};
 use base_execution_base_tx::{
     AccountConfigClaim, DelegationError, FeeCheck, IntrinsicGas, NonceError, NonceMode,
-    NonceValidator, ResolvedSender, TransactionAuthorizer, TxAuthError, TxAuthFeatures,
+    NonceValidator, ResolvedPayer, ResolvedSender, TransactionAuthorizer, TxAuthError,
+    TxAuthFeatures,
 };
 use base_precompile_storage::{
     BasePrecompileError, PrecompileStorageProvider, StorageCtx, validate_loaded_code_presence,
@@ -74,6 +75,10 @@ pub enum BaseTxPoolError {
     /// transaction or comes from an EIP-7702 delegated sender.
     #[error("validity predicates are not allowed on EIP-7702 transactions or delegated senders")]
     DelegatedValidityTransaction,
+    /// The configuration-hash registry is full and the transaction claims a slot it does not
+    /// track. Temporary: the registry is reset at the next canonical state update.
+    #[error("configuration-hash tracking is at capacity; retry after the next block")]
+    ConfigTrackingFull,
 }
 
 /// Resolved Base transaction sender, payer and state data required to build the pool outcome.
@@ -298,7 +303,7 @@ impl PrecompileStorageProvider for StateProviderPrecompileStorage<'_> {
 
 impl PoolTransactionError for BaseTxPoolError {
     fn is_bad_transaction(&self) -> bool {
-        true
+        !matches!(self, Self::ConfigTrackingFull)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -347,14 +352,14 @@ pub struct BaseTransactionValidator<Client, Tx, Evm> {
     allowlisted_validations: Arc<RwLock<AddressSet>>,
     /// Configuration-hash slots claimed by validations since they last
     /// changed, so a write to one advances [`Self::limit_class_generation`].
-    /// Each slot's entry holds the generation it was created at, which a
-    /// validation's registration token records, and the number of validations
-    /// that registered it. A validation registers its slots before it reads
-    /// state and releases its tokens when it fails; a token releases only the
-    /// entry it registered, not one recreated after an invalidation. The
-    /// map is cleared (advancing the generation) by the next
-    /// [`Self::invalidate_limit_classes`] once it outgrows
-    /// [`Self::MAX_CONFIG_VALIDATIONS`].
+    /// Each slot's entry holds the generation it was created at and the number
+    /// of validations that registered it. A validation registers its slots
+    /// before it reads state, at the generation it is classified at, and
+    /// releases them when it fails or the pool rejects its transaction; a
+    /// release leaves alone an entry created after that generation, which
+    /// replaced the registered one after an invalidation. Holds at most
+    /// [`Self::MAX_CONFIG_VALIDATIONS`] slots, and is cleared (advancing the
+    /// generation) by the next [`Self::invalidate_limit_classes`] once full.
     config_validations: Arc<RwLock<alloy_primitives::map::B256Map<(u64, usize)>>>,
     /// Advanced whenever a canonical state change may invalidate a limit
     /// classification captured by an in-flight validation.
@@ -478,14 +483,14 @@ impl<Client, Tx, Evm> BaseTransactionValidator<Client, Tx, Evm> {
     /// book and must not advance the generation and bounce unrelated
     /// admissions, which fail as stale.
     ///
-    /// Also resets configuration-hash tracking that outgrew
+    /// Also resets configuration-hash tracking that reached
     /// [`Self::MAX_CONFIG_VALIDATIONS`]. The pool calls this under its
     /// admission lock, so every generation change is serialized with
     /// admission.
     pub fn invalidate_limit_classes(&self, diffs: &[crate::AccountStateDiff]) {
         let mut validations = self.allowlisted_validations.write();
         let mut config_validations = self.config_validations.write();
-        let mut changed = config_validations.len() > Self::MAX_CONFIG_VALIDATIONS;
+        let mut changed = config_validations.len() >= Self::MAX_CONFIG_VALIDATIONS;
         if changed {
             config_validations.clear();
         }
@@ -507,47 +512,64 @@ impl<Client, Tx, Evm> BaseTransactionValidator<Client, Tx, Evm> {
     }
 
     /// Most configuration-hash slots tracked for in-flight and admitted
-    /// validations before the tracking is reset.
+    /// validations. At capacity, a validation that claims an untracked slot is
+    /// refused until the tracking is reset.
     pub const MAX_CONFIG_VALIDATIONS: usize = 65_536;
 
-    /// The configuration-hash slots of `claims`.
-    fn claim_slots(claims: &[AccountConfigClaim]) -> impl Iterator<Item = B256> + '_ {
-        claims
+    /// The distinct configuration-hash slots of `claims`.
+    fn claim_slots(claims: &[AccountConfigClaim]) -> Vec<B256> {
+        let mut slots: Vec<_> = claims
             .iter()
             .map(|claim| B256::from(ConfigurableAccountsStorage::config_hash_slot(claim.account)))
+            .collect();
+        slots.sort_unstable();
+        slots.dedup();
+        slots
     }
 
-    /// Registers the slots of `claims` before a validation reads state, so a
-    /// write that lands after the read advances the generation and makes the
-    /// admission stale. Returns the registration's tokens: each slot with the
-    /// generation its entry was created at.
+    /// Registers the distinct `slots` of a validation's claims before it reads
+    /// state, so a write that lands after the read advances the generation and
+    /// makes the admission stale. Returns the generation the validation is
+    /// classified at, read under the registry lock: every entry it registered
+    /// was created at or before that generation, and an entry that replaces
+    /// one of them after an invalidation is created after it.
     ///
-    /// Every generation change holds the `config_validations` lock, so an
-    /// entry removed by an invalidation or a reset is never recreated with
-    /// the generation an outstanding token records.
-    fn register_config_validations(&self, claims: &[AccountConfigClaim]) -> Vec<(B256, u64)> {
+    /// # Errors
+    /// Refuses, registering nothing, when the registry cannot take a slot it
+    /// does not track ([`BaseTxPoolError::ConfigTrackingFull`]).
+    fn register_config_validations(
+        &self,
+        slots: &[B256],
+    ) -> Result<u64, InvalidPoolTransactionError> {
         let mut validations = self.config_validations.write();
         let generation = self.limit_class_generation();
-        Self::claim_slots(claims)
-            .map(|slot| {
-                let entry = validations.entry(slot).or_insert((generation, 0));
-                entry.1 += 1;
-                (slot, entry.0)
-            })
-            .collect()
+        let untracked = slots.iter().filter(|slot| !validations.contains_key(*slot)).count();
+        if validations.len() + untracked > Self::MAX_CONFIG_VALIDATIONS {
+            return Err(InvalidPoolTransactionError::other(BaseTxPoolError::ConfigTrackingFull));
+        }
+        for slot in slots {
+            validations.entry(*slot).or_insert((generation, 0)).1 += 1;
+        }
+        Ok(generation)
     }
 
-    /// Releases the registration of a failed validation: each token
-    /// decrements its own entry, and leaves a slot's newer entry alone.
-    fn release_config_validations(&self, tokens: &[(B256, u64)]) {
+    /// Releases the registration of distinct `slots` made at `generation` by a
+    /// validation that failed or whose transaction the pool rejected. An entry
+    /// created after `generation` replaced the registered one and is left
+    /// alone.
+    pub fn release_config_validations(
+        &self,
+        slots: impl IntoIterator<Item = B256>,
+        generation: u64,
+    ) {
         let mut validations = self.config_validations.write();
-        for (slot, created) in tokens {
-            if let Some(entry) = validations.get_mut(slot)
-                && entry.0 == *created
+        for slot in slots {
+            if let Some(entry) = validations.get_mut(&slot)
+                && entry.0 <= generation
             {
                 entry.1 -= 1;
                 if entry.1 == 0 {
-                    validations.remove(slot);
+                    validations.remove(&slot);
                 }
             }
         }
@@ -564,6 +586,29 @@ impl<Client, Tx, Evm> BaseTransactionValidator<Client, Tx, Evm> {
         let mut config_validations = self.config_validations.write();
         config_validations.clear();
         self.limit_class_generation.fetch_add(1, Ordering::Release);
+    }
+}
+
+impl<Client, Tx: BasePooledTx, Evm> BaseTransactionValidator<Client, Tx, Evm> {
+    /// The configuration-hash registration a validated `transaction` holds:
+    /// the configuration slots it watches and the generation it was
+    /// classified at, for [`Self::release_config_validations`] should the pool
+    /// reject it. `None` for a transaction with no classification.
+    pub fn config_registration(transaction: &Tx) -> Option<(Vec<B256>, u64)> {
+        let class = transaction.limit_class()?;
+        let slots = transaction
+            .watch_set()?
+            .iter()
+            .filter_map(|key| match key {
+                InvalidationKey::Slot { address, slot }
+                    if *address == ConfigurableAccountsStorage::ADDRESS =>
+                {
+                    Some(*slot)
+                }
+                _ => None,
+            })
+            .collect();
+        Some((slots, class.classification_generation))
     }
 }
 
@@ -822,7 +867,6 @@ where
         &self,
         signed: &TxBaseSigned,
     ) -> Result<TxBaseValidationState, InvalidPoolTransactionError> {
-        let classification_generation = self.limit_class_generation();
         let now = self.block_timestamp();
         let features = self.auth_features(now);
         // The auth shape, the sender and the payer (an open payer by one
@@ -832,11 +876,10 @@ where
         TransactionAuthorizer::check(signed, features).map_err(Self::map_tx_auth_error)?;
         let resolved_sender = ResolvedSender::resolve(signed).map_err(Self::map_tx_auth_error)?;
         let sender = resolved_sender.account();
-        let payer = signed
-            .resolved_payer(sender)
-            .map_err(|_| Self::map_tx_auth_error(TxAuthError::PayerRecovery))?;
-        let claims = Self::claims_of(signed, sender, Some(payer), features);
-        let registration = self.register_config_validations(&claims);
+        let payer = resolved_sender.resolve_payer(signed).map_err(Self::map_tx_auth_error)?;
+        let claims = Self::claims_of(signed, sender, Some(payer.account()), features);
+        let slots = Self::claim_slots(&claims);
+        let classification_generation = self.register_config_validations(&slots)?;
         let validation = self.validate_base_tx_against_state(
             signed,
             resolved_sender,
@@ -846,7 +889,7 @@ where
             classification_generation,
         );
         if validation.is_err() {
-            self.release_config_validations(&registration);
+            self.release_config_validations(slots, classification_generation);
         }
         validation
     }
@@ -857,12 +900,13 @@ where
         &self,
         signed: &TxBaseSigned,
         resolved_sender: ResolvedSender,
-        payer: Address,
+        resolved_payer: ResolvedPayer,
         claims: &[AccountConfigClaim],
         now: u64,
         classification_generation: u64,
     ) -> Result<TxBaseValidationState, InvalidPoolTransactionError> {
         let features = self.auth_features(now);
+        let payer = resolved_payer.account();
         let local_chain_id = self.inner.chain_spec().chain().id();
         let now_ms = self.block_timestamp_ms();
         let state = self.client().latest().map_err(|error| Self::provider_unavailable(error))?;
@@ -947,7 +991,8 @@ where
         // post-quantum keys, authorized by a configurable account's owners or by
         // a recovery proof, the latter three only once their feature is active.
         let auth_start = Instant::now();
-        let auth_result = TransactionAuthorizer::authorize(signed, resolved_sender, features);
+        let auth_result =
+            TransactionAuthorizer::authorize_with_payer(signed, resolved_payer, features);
         ValidatorMetrics::auth_seconds().record(auth_start.elapsed().as_secs_f64());
         auth_result.map_err(Self::map_tx_auth_error)?;
         // Record the validation as soon as the payer is known, so a balance
@@ -986,6 +1031,10 @@ where
                 address: ConfigurableAccountsStorage::ADDRESS,
                 slot: B256::from(ConfigurableAccountsStorage::config_hash_slot(claim.account)),
             });
+            // A recovered account must still have no code at inclusion.
+            if claim.requires_no_code() {
+                watch_set.push(InvalidationKey::CodeHash(claim.account));
+            }
         }
         let nonce_key = signed.tx().nonce_key;
         if nonce_key.is_zero() {
@@ -2906,46 +2955,67 @@ mod tests {
             account,
             funded_account(),
         );
-        let claims = [AccountConfigClaim::secp256k1_key(account)];
+        let slot = B256::from(ConfigurableAccountsStorage::config_hash_slot(account));
         let write = crate::AccountStateDiff {
-            changed_slots: vec![(
-                B256::from(ConfigurableAccountsStorage::config_hash_slot(account)),
-                U256::from(1),
-            )],
+            changed_slots: vec![(slot, U256::from(1))],
             ..crate::AccountStateDiff::new(ConfigurableAccountsStorage::ADDRESS)
         };
-        let first = validator.register_config_validations(&claims);
+        let first = validator.register_config_validations(&[slot]).unwrap();
         validator.invalidate_limit_classes(core::slice::from_ref(&write));
-        validator.register_config_validations(&claims);
-        validator.release_config_validations(&first);
+        validator.register_config_validations(&[slot]).unwrap();
+        validator.release_config_validations([slot], first);
         assert_eq!(validator.tracked_config_validations(), 1);
         let generation = validator.limit_class_generation();
         validator.invalidate_limit_classes(&[write]);
         assert_ne!(validator.limit_class_generation(), generation);
     }
 
-    /// Registering past [`BaseTransactionValidator::MAX_CONFIG_VALIDATIONS`]
-    /// does not advance the generation during validation; the next
-    /// canonical-state invalidation, which the pool runs under its admission
-    /// lock, resets the tracking and advances it.
+    /// At [`BaseTransactionValidator::MAX_CONFIG_VALIDATIONS`] tracked slots,
+    /// a transaction that claims an untracked slot is refused with a
+    /// temporary rejection, without advancing the generation; one whose slots
+    /// are all tracked is not. The next canonical-state invalidation, which
+    /// the pool runs under its admission lock, resets the tracking and
+    /// advances the generation, after which the refused transaction is
+    /// admitted.
     #[test]
-    fn config_validation_overflow_resets_at_the_next_invalidation() {
+    fn a_full_config_registry_refuses_new_slots_until_the_next_invalidation() {
+        let funded = PrivateKeySigner::from_bytes(&B256::repeat_byte(0x61)).unwrap();
         let validator = build_test_validator_with_spec_and_account(
             zenith_chain_spec(),
-            Address::repeat_byte(0x61),
+            funded.address(),
             funded_account(),
         );
-        let claims: Vec<_> = (0..=TestValidator::MAX_CONFIG_VALIDATIONS as u64)
+        let tx = TxBase { nonce_sequence: 0, ..minimal_valid_eoa_tx() };
+        let sig = funded.sign_hash_sync(&tx.sender_signature_hash()).unwrap();
+        let mut auth = sig.as_bytes().to_vec();
+        auth[64] = 27 + u8::from(sig.v());
+        let signed = TxBaseSigned::new(tx, Bytes::from(auth), Bytes::new());
+        let mut slots: Vec<_> = (1..TestValidator::MAX_CONFIG_VALIDATIONS as u64)
             .map(|index| {
-                AccountConfigClaim::secp256k1_key(Address::left_padding_from(&index.to_be_bytes()))
+                B256::from(ConfigurableAccountsStorage::config_hash_slot(
+                    Address::left_padding_from(&index.to_be_bytes()),
+                ))
             })
             .collect();
+        slots.sort_unstable();
+        validator.register_config_validations(&slots).unwrap();
         let generation = validator.limit_class_generation();
-        validator.register_config_validations(&claims);
+        let full = B256::from(ConfigurableAccountsStorage::config_hash_slot(Address::ZERO));
+        validator.register_config_validations(&[full]).unwrap();
+
+        let err = validator.validate_base_tx_full(&signed).expect_err("registry full");
+        assert!(
+            matches!(&err, InvalidPoolTransactionError::Other(error) if !error.is_bad_transaction()),
+            "a full registry is temporary: {err:?}"
+        );
+        assert!(err.to_string().contains("at capacity"), "got {err:?}");
+        validator.register_config_validations(&[full]).expect("a tracked slot is not refused");
         assert_eq!(validator.limit_class_generation(), generation);
+
         validator.invalidate_limit_classes(&[]);
         assert_ne!(validator.limit_class_generation(), generation);
         assert_eq!(validator.tracked_config_validations(), 0);
+        validator.validate_base_tx_full(&signed).expect("admitted after the reset");
     }
 
     /// Seed-ownership recovery against the real proof of `RecoveryFixture`.
@@ -3023,6 +3093,8 @@ mod tests {
                 address: ConfigurableAccountsStorage::ADDRESS,
                 slot
             }));
+            // A pooled recovery is dropped if its sender gains code.
+            assert!(state.watch_set.contains(&InvalidationKey::CodeHash(RecoveryFixture::ACCOUNT)));
 
             let mut corrupted = RecoveryFixture::PROOF.to_vec();
             corrupted[1000] ^= 1;

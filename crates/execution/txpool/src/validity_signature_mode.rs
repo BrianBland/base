@@ -24,8 +24,8 @@ pub enum ValiditySignatureMode {
 
 impl ValiditySignatureMode {
     /// Checks sidecar shape and signature presence before cryptographic verification.
-    /// Trusted builder insert uses only this check. Raw ingress must also verify
-    /// signatures with [`crate::ValidityAuthorization`].
+    /// [`crate::ValidityAuthorization::check_unverified`] adds the sender-kind check;
+    /// raw ingress must also verify signatures with [`crate::ValidityAuthorization`].
     pub const fn check(
         self,
         has_predicates: bool,

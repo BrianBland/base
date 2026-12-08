@@ -1,7 +1,10 @@
 //! Checks on the sender-signed transaction a `payer_sendTransaction` request carries.
 
 use alloy_primitives::{Address, B256, U256};
-use base_common_consensus::{BaseTxEnvelope, TxBaseConstants, TxBaseSigned, decode_2718_canonical};
+use base_common_consensus::{
+    BaseTxEnvelope, TxBaseConstants, TxBaseRecoveryAuth, TxBaseSigned, TxBaseTimestampError,
+    decode_2718_canonical,
+};
 use base_execution_base_tx::{
     AccountConfigClaim, ResolvedSender, TransactionAuthorizer, TxAuthError, TxAuthFeatures,
 };
@@ -102,6 +105,33 @@ impl PayerTransaction {
         (nonce_key != TxBaseConstants::NONCE_KEY_MAX).then_some((self.sender.account(), nonce_key))
     }
 
+    /// Whether the sender presents a recovery proof, the costliest authorization to verify: the
+    /// node verifies it only once the transaction's nonce is known to be fresh.
+    pub fn is_recovery(&self) -> bool {
+        TxBaseRecoveryAuth::is_selected_by(self.signed.sender_auth())
+    }
+
+    /// The id under which inclusion of this transaction, as a nonce-free transaction, is recorded
+    /// against replay.
+    pub fn replay_id(&self) -> B256 {
+        self.signed.tx().replay_id(self.sender.account())
+    }
+
+    /// Rejects this nonce-free transaction when it cannot be included at `now_ms`: its nonce-free
+    /// fields are malformed, `now_ms` is outside its validity window, or its replay id is recorded
+    /// until `replay_expiry_ms` (zero when it is not recorded), after `now_ms`.
+    pub fn check_nonce_free(
+        &self,
+        now_ms: u64,
+        replay_expiry_ms: u64,
+    ) -> Result<(), PayerTransactionError> {
+        self.signed.validate_timestamp(now_ms)?;
+        if replay_expiry_ms > now_ms {
+            return Err(PayerTransactionError::NonceUsed);
+        }
+        Ok(())
+    }
+
     /// Rejects this transaction when `next`, the next unused nonce in its channel, is past its
     /// `nonce_sequence`. Such a transaction can never be included, such as one replayed from
     /// chain with its `payer_auth` stripped.
@@ -138,6 +168,9 @@ pub enum PayerTransactionError {
     /// The transaction's nonce was already used.
     #[error("transaction nonce was already used")]
     NonceUsed,
+    /// The transaction's validity window or nonce-free fields rule out inclusion.
+    #[error("transaction validity window: {0}")]
+    ValidityWindow(#[from] TxBaseTimestampError),
 }
 
 #[cfg(test)]

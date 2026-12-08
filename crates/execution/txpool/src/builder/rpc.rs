@@ -24,7 +24,8 @@ use tracing::debug;
 use super::metrics::Metrics as BuilderApiMetrics;
 use crate::{
     BasePooledTransaction, NoExtensions, PoolRejectionLabel, ValidatedTransaction,
-    ValidatedTransactionExtensions, ValiditySignatureMetrics, ValiditySignatureMode,
+    ValidatedTransactionExtensions, ValidityAuthorization, ValiditySignatureMetrics,
+    ValiditySignatureMode,
 };
 
 /// Host name of this builder, part of the validated-insert event ID.
@@ -287,16 +288,20 @@ where
         })?;
         // Every extension implementation must obey this builder's local rollout policy.
         let has_validity_predicates = !pool_tx.validity_conditions().is_empty();
-        self.validity_signature_mode
-            .check(has_validity_predicates, pool_tx.validity_signature().as_ref())
-            .map_err(|error| {
-                ValiditySignatureMetrics::rejected("builder", error.as_label()).increment(1);
-                ErrorObjectOwned::owned(
-                    ErrorCode::InvalidParams.code(),
-                    error.to_string(),
-                    Some(error.as_label()),
-                )
-            })?;
+        ValidityAuthorization::check_unverified(
+            &pool_tx,
+            has_validity_predicates,
+            pool_tx.validity_signature().as_ref(),
+            self.validity_signature_mode,
+        )
+        .map_err(|error| {
+            ValiditySignatureMetrics::rejected("builder", error.as_label()).increment(1);
+            ErrorObjectOwned::owned(
+                ErrorCode::InvalidParams.code(),
+                error.to_string(),
+                Some(error.as_label()),
+            )
+        })?;
         if has_validity_predicates {
             ValiditySignatureMetrics::accepted(
                 "builder",
@@ -414,11 +419,14 @@ mod tests {
 
     use alloy_consensus::{SignableTransaction, TxEip1559};
     use alloy_eips::eip2718::Encodable2718;
-    use alloy_primitives::{Address, Bytes, Signature, TxHash, TxKind, U256};
+    use alloy_primitives::{Address, B256, Bytes, Signature, TxHash, TxKind, U256};
     use alloy_signer::SignerSync;
     use alloy_signer_local::PrivateKeySigner;
     use base_bundles::MeterBundleResponse;
-    use base_common_consensus::{BaseTransactionSigned, BaseTypedTransaction, TxDeposit};
+    use base_common_consensus::{
+        BaseTransactionSigned, BaseTypedTransaction, TxBase, TxBaseAccountConfig,
+        TxBaseAccountOwner, TxBaseConfigAuth, TxBaseSigned, TxDeposit,
+    };
     use reth_transaction_pool::noop::NoopTransactionPool;
 
     use super::*;
@@ -568,6 +576,49 @@ mod tests {
             key.key().name() == "txpool.builder_rpc.extension_errors"
                 && matches!(value, metrics_util::debugging::DebugValue::Counter(n) if *n > 0)
         }));
+    }
+
+    /// A forwarded Base transaction whose sender authenticates as a
+    /// configurable account carries no signed predicates, in every mode.
+    #[rstest::rstest]
+    #[case::off(ValiditySignatureMode::Off)]
+    #[case::optional(ValiditySignatureMode::VerifyIfPresent)]
+    #[case::required(ValiditySignatureMode::Required)]
+    #[tokio::test]
+    async fn signed_predicates_of_a_configured_sender_are_rejected(
+        #[case] mode: ValiditySignatureMode,
+    ) {
+        let handler = BuilderApiImpl::<_, TransactionValidity>::with_extensions(
+            NoopTransactionPool::<BasePooledTransaction>::new(),
+            true,
+            DEFAULT_MAX_VALIDITY_PREDICATES,
+        )
+        .with_validity_signature_mode(mode);
+        let config = TxBaseAccountConfig {
+            salt: B256::ZERO,
+            version: 1,
+            threshold: 1,
+            owners: vec![TxBaseAccountOwner { owner: Address::repeat_byte(0x11), weight: 1 }],
+        };
+        let sender = Address::repeat_byte(0x5c);
+        let tx = TxBase {
+            chain_id: 8453,
+            sender: Some(sender),
+            max_fee_per_gas: 100,
+            gas_limit: 100_000,
+            ..Default::default()
+        };
+        let auth = TxBaseConfigAuth::encode(&config, &[&[0x1b; 65]]);
+        let signed =
+            BaseTransactionSigned::Base(TxBaseSigned::new(tx, Bytes::from(auth), Bytes::new()));
+        let mut forwarded = signed_validity_transaction();
+        forwarded.sender = sender;
+        forwarded.raw = signed.encoded_2718().into();
+
+        let error = handler.insert_validated_transaction(forwarded).await.unwrap_err();
+
+        assert_eq!(error.code(), ErrorCode::InvalidParams.code());
+        assert_eq!(error.data().unwrap().get(), r#""non_secp256k1_sender""#);
     }
 
     // ==========================================================================
