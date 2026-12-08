@@ -32,7 +32,7 @@ Before `Zenith`, every rule in this document is inactive and existing behavior i
 | Falcon FN-DSA-512 | `0x01` | `0x…0201` | 897 bytes | 666 bytes | `fn-dsa` 0.4, `logn = 9`, raw message, no context |
 | leanSPHINCS | `0x02` | `0x…0202` | 32 bytes | 7740 bytes | `lean_sphincs` from leanVM at `b813e679` |
 | SLH-DSA-SHA2-128s | `0x03` | `0x…0203` | 32 bytes | 7856 bytes | `fips205` 0.5 (FIPS 205), pure signing, empty context |
-| P-521 ECDSA (classical) | `0x05` | `0x…0205` | 67 bytes, SEC1 compressed | 132 bytes, `r || s` | RustCrypto `p521` 0.13, SHA-512, low-`s` only |
+| P-521 ECDSA (classical) | `0x05` | `0x…0205` | 67 bytes, SEC1 compressed | 132 bytes, `r || s` | SHA-512, low-`s` only. Verified with `aws-lc-rs` 1.17.3 on native `std` builds and RustCrypto `p521` 0.13 on `no_std` and WebAssembly builds |
 
 The signed message is always a 32-byte hash. SLH-DSA signs it as the message of pure (non-prehash)
 SLH-DSA with an empty context. P-521 signs it as the ECDSA message, hashed with SHA-512; a signature

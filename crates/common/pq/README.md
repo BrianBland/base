@@ -12,7 +12,7 @@ account addresses, and sign with a local key.
 | `Falcon512` | [`fn-dsa`] 0.4, `logn = 9` | `0x0000000000000000000000000000000000000201` | `0x01` | 897 bytes | 666 bytes | 32 bytes |
 | `LeanSphincs` | [`lean_sphincs`] at leanVM rev `b813e679` | `0x0000000000000000000000000000000000000202` | `0x02` | 32 bytes | 7740 bytes | 32 bytes |
 | `SlhDsaSha2128s` | [`fips205`] 0.5 | `0x0000000000000000000000000000000000000203` | `0x03` | 32 bytes | 7856 bytes | 32 bytes |
-| `P521` | [`p521`] 0.13 | `0x0000000000000000000000000000000000000205` | `0x05` | 67 bytes | 132 bytes | 32 bytes |
+| `P521` | [`p521`] 0.13 (signing; verification on `no_std` and wasm), `aws-lc-rs` 1.17.3 (verification on native `std`) | `0x0000000000000000000000000000000000000205` | `0x05` | 67 bytes | 132 bytes | 32 bytes |
 
 - FN-DSA signs the 32-byte message as raw data: no context string (`DOMAIN_NONE`) and the raw hash identifier
   (`HASH_ID_RAW`). Signatures use the crate's fixed-size 666-byte format.

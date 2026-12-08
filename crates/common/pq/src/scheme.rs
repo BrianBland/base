@@ -1,8 +1,6 @@
 use alloy_primitives::{Address, B256, Keccak256, address, hex};
 #[cfg(all(feature = "std", not(target_family = "wasm")))]
-use aws_lc_rs::signature::{
-    ECDSA_P521_SHA512_FIXED, EcdsaVerificationAlgorithm, UnparsedPublicKey,
-};
+use aws_lc_rs::signature::{ECDSA_P521_SHA512_FIXED, UnparsedPublicKey};
 use fips205::{
     slh_dsa_sha2_128s,
     traits::{SerDes, Verifier as _},
@@ -12,6 +10,7 @@ use fn_dsa::{
     vrfy_key_size,
 };
 use lean_sphincs::{LeanSphincsPublicKey, LeanSphincsSignature, PUB_KEY_SIZE, SIG_SIZE};
+#[cfg(any(test, not(all(feature = "std", not(target_family = "wasm")))))]
 use p521::ecdsa::{
     Signature as P521Signature, VerifyingKey as P521VerifyingKey, signature::Verifier as _,
 };
@@ -35,9 +34,6 @@ const P521_HALF_ORDER: [u8; P521_SCALAR_LEN] = hex!(
     "00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     "fd28c343c1df97cb35bfe600a47b84d2e81ddae4dc44ce23d75db7db8f489c3204"
 );
-
-#[cfg(all(feature = "std", not(target_family = "wasm")))]
-const P521_AWS_LC_ALGORITHM: Option<&EcdsaVerificationAlgorithm> = Some(&ECDSA_P521_SHA512_FIXED);
 
 /// A signature scheme accepted by Base besides secp256k1. Every variant is post-quantum except
 /// [`Self::P521`].
@@ -168,13 +164,20 @@ impl PqScheme {
             return false;
         }
 
-        #[cfg(all(feature = "std", not(target_family = "wasm")))]
-        if let Some(algorithm) = P521_AWS_LC_ALGORITHM {
-            return UnparsedPublicKey::new(algorithm, public_key)
-                .verify(message, signature)
-                .is_ok();
-        }
+        Self::verify_p521_checked(public_key, message, signature)
+    }
 
+    /// Native `std` builds verify with `aws-lc-rs`, about three times faster than the `p521`
+    /// crate the other builds use.
+    #[cfg(all(feature = "std", not(target_family = "wasm")))]
+    fn verify_p521_checked(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+        UnparsedPublicKey::new(&ECDSA_P521_SHA512_FIXED, public_key)
+            .verify(message, signature)
+            .is_ok()
+    }
+
+    #[cfg(not(all(feature = "std", not(target_family = "wasm"))))]
+    fn verify_p521_checked(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
         let (Ok(key), Ok(signature)) =
             (P521VerifyingKey::from_sec1_bytes(public_key), P521Signature::from_slice(signature))
         else {
@@ -377,12 +380,6 @@ mod tests {
         // The parser itself takes the compact form (and may resolve it to this very key).
         assert!(P521VerifyingKey::from_sec1_bytes(&compact).is_ok());
         assert!(!PqScheme::P521.verify(&compact, &message, &signature));
-    }
-
-    #[cfg(all(feature = "std", not(target_family = "wasm")))]
-    #[test]
-    fn p521_native_std_selects_aws_lc() {
-        assert!(P521_AWS_LC_ALGORITHM.is_some());
     }
 
     #[cfg(all(feature = "std", not(target_family = "wasm")))]
