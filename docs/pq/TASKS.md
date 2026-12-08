@@ -58,7 +58,7 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 | M3 | Re-measure SLH-DSA and P-521 verification on the devbox and reprice | orchestrator | complete | `1cacccd745`: SLH-DSA 175,000 (worst case computed from a measured average), P-521 161,000 |
 | M4 | Faster P-521 verification (owner request): `aws-lc-rs` on native builds, repriced | builder, orchestrator | complete | `14869184d6` and the repricing commit: 161,000 to 40,000 gas (252 µs devbox, 217 µs Mac through the precompile) |
 | M5 | Last devnet learnings: Falcon-512 ceiling at 200 ms, disk growth per scheme, follower catch-up | orchestrator | complete | `255f13e253`: ceiling is the data-availability footprint (723 Falcon-512 transfers per 400M-gas block) |
-| C8 | Falcon-512 public key registry (owner request): precompile `0x…aa05`, signature-only auth | builder, orchestrator | node side complete; tools running | `9b6b5afce0`, review fixes `2736763e5e` (separate signing digest for the key-omitted form); Linux validation passed at `1853b2a25c`; tools builder running, devnet run pending |
+| C8 | Falcon-512 public key registry (owner request): precompile `0x…aa05`, signature-only auth | builder, orchestrator | complete | `9b6b5afce0`, review fixes `2736763e5e` (separate signing digest for the key-omitted form), tools `fd2643507e`; Linux validation passed; devnet: runner 69 of 69, load to 10,000 TPS offered, playground driven in a browser |
 | R5 | Independent reviews of the key registry and of the P-521 backend switch | code-reviewer | complete | registry: 1 funds finding, fixed; P-521: no P0 or P1 |
 
 ## Phase 3: devnet, measurement, docs

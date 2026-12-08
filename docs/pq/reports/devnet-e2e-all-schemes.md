@@ -249,3 +249,31 @@ Each transfer went to a new address, so each gas figure includes 25,000 for crea
   ]
 }
 ```
+
+## Key registry, P-521 repricing (at `fd2643507e`)
+
+The devnet was rebuilt at `fd2643507e` (Falcon-512 key registry; P-521 verified with `aws-lc-rs` and priced
+at 40,000 gas) and the runner passed **69 of 69** steps. On Linux at `1853b2a25c` the workspace compile
+check, the tests of every crate this work touches and the aggregator's locked build passed; at
+`fd2643507e` the systems-test crate, the load tests and the CLI compile.
+
+Registry steps:
+
+| Step | Result | Gas used | Raw bytes |
+|---|---|---|---|
+| Signature-only transfer before registration | rejected by the pool | | 765 |
+| Register the key, sent from the Falcon-512 account itself | success | 265,124 | 2,699 |
+| Signature-only transfer | success | 40,496 | 765 |
+| Full-form transfer, after registration | success | 52,148 | 1,662 |
+| Register the same key again | success, entry unchanged | 265,124 | 2,699 |
+| Signature-only named payer | success | 48,196 | 831 |
+
+Registering again was billed the same 265,124 because Base bills the transaction's declared gas limit and
+the runner declares the same limit both times; the precompile call itself costs 2,600 for a key that is
+already registered (`eth_estimateGas` returns 59,094 for that call and 243,778 for a new key).
+
+The playground's Send tab was then driven in headless Chrome against the same devnet: status "not
+registered"; a first send, which used the full form (1,670 bytes, 76,576 gas to a new address); "Register
+key" (success, 265,124 gas); status "registered"; a signature-only send (772 bytes, 64,924 gas to a new
+address); a full-form send with the box checked (1,670 bytes); and registering again (success). The only
+browser errors were a missing favicon and extension noise.

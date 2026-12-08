@@ -9,7 +9,7 @@ This is the summary of a one-day prototype. The design is in [SPEC.md](SPEC.md),
 | Area | State | Evidence |
 |---|---|---|
 | Falcon-512, leanSPHINCS, SLH-DSA-SHA2-128s and P-521 (classical) as Base transaction (type `0x79`) signature schemes, for named senders and named payers | Works on a devnet | [End-to-end runner, 63 of 63 steps](reports/devnet-e2e-all-schemes.md); in-memory sequencer, batcher, L1 and verifier tests for the first two |
-| Falcon-512 public key registry: register a key once, then send the signature alone | Built; passes block-level and batcher-to-L1 tests. **Devnet run pending** | Independent review, findings fixed |
+| Falcon-512 public key registry: register a key once, then send the signature alone | Works on a devnet, from the runner, the load test and the playground | Runner steps, load runs to 10,000 TPS offered, browser drive; independent review, findings fixed |
 | SHRINCS | **Not implemented** | No Rust implementation matched the specification's test vectors |
 | Verify precompiles at `0x…0201`, `0x…0202`, `0x…0203` and `0x…0205` | Works on a devnet | Same runs; independent reviews, findings fixed |
 | Sequencer signing unsafe blocks with a PQ key (gossip envelope `v5`) | Works on a devnet with either scheme | Followers import every block; load tests under both |
@@ -93,6 +93,9 @@ once and send the signature alone afterwards ([SPEC section 3](SPEC.md#registere
 | L1 data per transaction, 100 per batch (measured in the in-memory batcher and L1 harness) | 1,600 bytes | 704 bytes |
 | Against an EIP-1559 transfer on L1 | 18 times | 7.9 times |
 | Authentication gas | 30,428 | 18,776 |
+| Transfers per 400M-gas block before the data-availability footprint limit (devnet) | 723 | 1,644 |
+| Sustained on the devnet at 200 ms blocks | about 3,600 per second | about 8,200 per second |
+| Transaction data on disk per transfer (devnet) | 1,726 bytes | 824 bytes |
 
 - **No system contract with access control is needed.** A PQ address is the hash of the key, so a stored
   `address -> key` entry checks itself: anyone may register any key and nobody can register a wrong one.
@@ -143,7 +146,9 @@ and a quantum attacker turns those into valid witnesses for any statement that s
 blocks at 2,000 Falcon-512 transfers per second with every transaction confirmed; building a block took
 15 ms. At equal rates Falcon-512 blocks built faster than secp256k1 blocks. Offered 4,000 and 6,000 per
 second, it settled at 3,615 per second with the cadence intact and block building at 20 ms: the limit
-reached was the block's data-availability footprint (below), not CPU.
+reached was the block's data-availability footprint (below), not CPU. With keys registered, the same
+devnet sustained about 8,200 Falcon-512 transfers per second before the same limit, with block building
+at 47 ms.
 
 | Resource | Against secp256k1 | Observation |
 |---|---|---|
@@ -167,7 +172,8 @@ reached was the block's data-availability footprint (below), not CPU.
    about 52,000 gas of execution, and a leanSPHINCS transfer 2,695,600, against 40,000 for a secp256k1 transfer.
    So a block holds 13.8 times fewer Falcon-512 transfers, and 67 times fewer leanSPHINCS transfers, than
    secp256k1 transfers before this limit, at any gas limit: 723 Falcon-512 transfers per block at the
-   devnet's 400,000,000. The scalar is set for secp256k1-sized transactions and would need revisiting.
+   devnet's 400,000,000. With a registered key, 1,644 fit. The scalar is set for secp256k1-sized
+   transactions and would need revisiting.
 4. **Proving throughput**, if aggregation is used: about 600 to 970 leanSPHINCS signatures per second per
    16-core machine. How it scales across machines was not measured.
 5. **leanSPHINCS block signing**, if that key were chosen for the sequencer.

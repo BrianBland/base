@@ -268,11 +268,38 @@ runs, load average 4 to 13 while they ran.
 | leanSPHINCS | 7,876 | 2,695,600 | 200,000 | 148 |
 
   So at any gas limit, a block bound by its footprint holds 13.8 times fewer Falcon-512 transfers and 67
-  times fewer leanSPHINCS transfers than secp256k1 transfers. Falcon-512 with a registered key (766 raw
-  bytes) should have a footprint near 194,000 and fit about 2,060 per block; that is computed, not yet run.
+  times fewer leanSPHINCS transfers than secp256k1 transfers. With a registered key a Falcon-512 transfer's
+  footprint is 243,600 and 1,644 fit per block (next section): 6.1 times fewer than secp256k1.
 - Past the ceiling the excess queued and was all included later; nothing was dropped in these 30-second
   runs. The 200 ms cadence held throughout.
 - The leanSPHINCS row's cadence p99 reflects the load generator's signing competing with the node for CPU.
+
+### Falcon-512 with registered keys
+
+Same devnet at `fd2643507e`, rebuilt, 30-second runs, load average 3 to 14 while they ran. In the
+registered-key runs each sender registered its key during setup and then sent signature-only transfers.
+
+| Workload | Offered | Achieved | Confirmed | Latency p50 / p99 | Transactions per block, p50 | Block build p50 / p99 | Block-to-block p99 / max | Block bytes, mean / max |
+|---|---|---|---|---|---|---|---|---|
+| Falcon-512, full form | 2,000 TPS | 1,997 TPS | 100% | 134 / 211 ms | 399 | 14.3 / 17.3 ms | 204 / 219 ms | 666 KB / 717 KB |
+| Falcon-512, key registered | 2,000 TPS | 1,997 TPS | 100% | 130 / 201 ms | 400 | 14.8 / 17.1 ms | 205 / 302 ms | 294 KB / 387 KB |
+| Falcon-512, key registered | 4,000 TPS | 3,995 TPS | 100% | 196 / 220 ms | 799 | 25.6 / 30.6 ms | 209 / 241 ms | 579 KB / 711 KB |
+| Falcon-512, key registered | 6,000 TPS | 5,996 TPS | 100% | 210 / 231 ms | 1,199 | 37.1 / 44.6 ms | 207 / 253 ms | 857 KB / 1,243 KB |
+| Falcon-512, key registered | 8,000 TPS | 7,947 TPS | 100% | 199 ms / 1.05 s | 1,470 | 47.0 / 67.2 ms | 224 / 303 ms | 1,115 KB / 1,271 KB |
+| Falcon-512, key registered | 10,000 TPS | 8,176 TPS | 100% | 379 ms / 7.2 s | 1,640 | 44.5 / 64.2 ms | 227 / 247 ms | 1,186 KB / 1,271 KB |
+
+- **The ceiling moved from 723 to 1,644 transfers per block** (about 3,600 to about 8,200 per second), and
+  it is still the data-availability footprint: a full block carried a footprint of 399,841,600 against the
+  400,000,000 limit. A registered-key transfer is 770 raw bytes with a footprint of 243,600, against 1,667
+  bytes and 552,800 for the full form. The earlier estimate of 2,060 per block assumed the footprint would
+  fall in proportion to the raw size; it fell less, because the bytes that remain are the incompressible
+  signature.
+- Block building reached 47 ms at the median (67 ms at p99) near the ceiling, so CPU is no longer far
+  behind: about a quarter of the slot at 1,470 transfers per block.
+- Blocks at the ceiling are about 1.2 MB every 200 ms, the same size as full-form blocks at their ceiling.
+- Bytes per transaction in blocks fell from 1,668 to 777.
+- Transaction data on disk: 1,726 bytes per full-form transfer and 824 per registered-key transfer.
+- L1 fell far behind in every run, as before (693 of 3,725 blocks safe at the end).
 
 ### With the batcher's data throttle as configured
 
