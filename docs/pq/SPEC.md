@@ -69,7 +69,7 @@ sender_auth = authenticator(20) || payload
 | Authenticator | Payload | Accepted when |
 |---|---|---|
 | `0x…0001` (k1) | `r || s || v` (65) | recovers to the named account (unchanged) |
-| `0x…0201` (Falcon-512) | `public_key(897) || signature(666)` | `address(public_key) == account` and the signature verifies over the signature hash |
+| `0x…0201` (Falcon-512) | `public_key(897) || signature(666)`, or `signature(666)` alone once the key is registered ([registered public keys](#registered-public-keys)) | `address(public_key) == account` and the signature verifies over the signature hash |
 | `0x…0202` (leanSPHINCS) | `public_key(32) || signature(7740)` | same |
 | `0x…0203` (SLH-DSA-SHA2-128s) | `public_key(32) || signature(7856)` | same |
 | `0x…0205` (P-521) | `public_key(67) || signature(132)` | same |
@@ -83,8 +83,8 @@ Rules:
   only, because they rely on public-key recovery.
 - The signature hash is unchanged: `sender_signature_hash()` for the sender and
   `payer_signature_hash(sender)` for the payer.
-- The payload length must be exact for its scheme. Any other length is a structural error, rejected
-  before any signature work.
+- The payload length must be exact for its scheme (for Falcon-512, one of its two forms). Any other
+  length is a structural error, rejected before any signature work.
 - An authenticator other than the seven above is rejected with `UnsupportedAuthenticator`, as today. The
   recovery authenticator is `UnsupportedAuthenticator` for a payer.
 - Before `PqTransactionAuth` is active, only `0x…0001` is accepted. The recovery authenticator also needs
@@ -99,6 +99,8 @@ Examples (sender named, self-paid):
 | Same, `sender` is some other address | 1583 | `SignerMismatch` |
 | Same, one signature bit flipped | 1583 | `SignatureRecovery` |
 | Falcon authenticator with a 665-byte signature | 1582 | structural error |
+| Falcon signature alone, `sender`'s key is registered | 686 | accepted |
+| Falcon signature alone, `sender` has no registered key | 686 | `KeyNotRegistered` |
 | leanSPHINCS key, valid signature | 7792 | accepted |
 | SLH-DSA-SHA2-128s key, valid signature | 7908 | accepted |
 | P-521 key, valid low-`s` signature | 219 | accepted |
@@ -112,6 +114,7 @@ Examples (sender named, self-paid):
 ```text
 auth_cost(k1)      = 3,000 + 2,100                                   (unchanged: 5,100)
 auth_cost(pq)      = AUTH_EXEC[scheme] + 2,100 + AUTH_BYTE_COST * len(auth blob)
+                     + (KEY_LOAD_COST if the blob omits the public key)
 auth_cost(config)  = 2,100 + CONFIG_SLOAD_COST + AUTH_BYTE_COST * len(auth blob)
                      + sum over owner signatures of AUTH_EXEC[scheme of that signature]
                      + (CONFIG_STORE_COST if config.version == 0)
@@ -126,6 +129,7 @@ auth_cost(recovery) = RECOVERY_VERIFY_GAS + 2,100 + CONFIG_STORE_COST + AUTH_BYT
 | `AUTH_EXEC[slhdsa-sha2-128s]` | 175,000 | measured relative to `ECRECOVER` and scaled to the worst-case hash count (same reference) |
 | `AUTH_EXEC[p521]` | 161,000 | measured relative to `ECRECOVER` (same reference) |
 | `AUTH_BYTE_COST` | 16 | EIP-2028 non-zero calldata byte; PQ auth bytes are high-entropy |
+| `KEY_LOAD_COST` | 2,700 | one cold account access (2,600) plus copying the 899-byte registry entry (3 gas per word, rounded up) |
 | `CONFIG_SLOAD_COST` | 2,100 | one cold storage read of the configuration hash |
 | `CONFIG_STORE_COST` | 20,000 | creating the stored configuration hash (`SSTORE` of a zero slot) |
 | `RECOVERY_VERIFY_GAS` | 1,800,000 | about 13 ms of recovery-proof verification priced like `ECRECOVER` (3,000 gas for about 22 µs) |
@@ -138,6 +142,80 @@ are metered because they are 2.6 to 93 times larger and would otherwise be free 
 version-0 configuration can store an account's first configuration hash, so every version-0 blob pays
 `CONFIG_STORE_COST`, including the later transactions of an account that never changed its configuration
 (an overcharge accepted to keep pricing stateless). A recovery always stores the hash.
+
+### Registered public keys
+
+A Falcon-512 auth blob is 1,583 bytes, of which 897 are the public key, repeated in every transaction.
+An account can have its key registered once and omit it afterwards:
+
+```text
+sender_auth = 0x…0201 || signature(666)                 (686 bytes: the key-omitted form)
+```
+
+The form is chosen by length. For the key-omitted form the node loads the registered key of the named
+account, checks that it derives that account's address (section 2), and verifies the signature under it.
+With no entry the transaction is rejected with `KeyNotRegistered`.
+
+The registry is a precompile at `0x813000000000000000000000000000000000aa05`:
+
+```solidity
+interface IPqKeyRegistry {
+    event KeyRegistered(address indexed account, address indexed authenticator);
+
+    function register(address authenticator, bytes calldata publicKey) external returns (address account);
+    function registeredKey(address account) external view returns (address authenticator, bytes memory publicKey);
+}
+```
+
+- `register` computes `account = keccak256(authenticator || publicKey)[12..]` and stores the key for it.
+  **Anyone may register any key, with no signature and no access control:** an address is the hash of its
+  key, so an entry can only ever hold the right key for its account. An entry is never changed or
+  removed. Registering a key that is already registered succeeds and changes nothing.
+- Only the Falcon-512 authenticator is accepted (`UnsupportedScheme` otherwise): the other schemes' keys
+  are 32 to 67 bytes, so a lookup would cost more than the bytes it saves. `publicKey` must be exactly 897
+  bytes (`InvalidPublicKey`). The key is not decoded: a malformed key makes only its own address unusable,
+  exactly as it does in the full form.
+- `registeredKey` returns the zero address and empty bytes for an account with no entry.
+- Both functions are nonpayable. `register` fails in a static call.
+
+**Storage.** The entry for `account` is the code of
+
+```text
+entry_address(account) = keccak256("base:pq-key-registry:v1" || account)[12..]
+code                   = 0xFE || scheme_id(1) || public_key
+```
+
+with that address's nonce set to 1, as for a created contract. `0xFE` is the `INVALID` opcode, so calling
+an entry fails. The key is stored as code and not in the precompile's storage because an 897-byte key
+would take 29 storage slots, which is 29 trie reads per transaction in the pool and again in execution;
+as code it is one account read and one code read.
+
+**Gas.**
+
+| Operation | Gas |
+|---|---|
+| `register`, storing a new entry | `KEY_REGISTER_BASE` (25,000, a new account) + `KEY_REGISTER_BYTE` (200, the code-deposit price) × 899 = 204,800 |
+| `register`, entry already present | 2,600 |
+| `registeredKey` | 2,600 + 3 per 32-byte word returned |
+| A key-omitted auth blob | `KEY_LOAD_COST` (2,700) on top of `auth_cost(pq)` |
+
+A Falcon-512 auth blob then costs 18,776 gas in place of 30,428, and a transfer is 897 bytes smaller on
+L2 and on L1. Registration pays for itself in execution gas after 18 transactions; the data saving starts
+with the first.
+
+**Rules.**
+
+- The key-omitted form is valid where a PQ authenticator is valid: a named sender and a named payer. It
+  is **not** accepted for an owner's signature inside a configurable-account blob; those carry the key.
+- It is active with `PqTransactionAuth`, like the registry precompile.
+- Pricing stays a function of the blob alone.
+- The pool admits a key-omitted transaction only if the entry exists in the state it validates against. A
+  wallet therefore waits for the registration to be included before it omits the key; a key-omitted
+  transaction submitted alongside its own registration is rejected. Because entries never change, a
+  pooled transaction needs no tracking, except across a reorg that removes the registration, where
+  inclusion rejects it and the pool drops it like any transaction that became invalid.
+- The payer RPC (`payer_sendTransaction`) rejects a key-omitted sender blob.
+- A proof program needs the code at the entry address in its witness (outside this prototype).
 
 ## 4. Configurable accounts
 
@@ -309,6 +387,8 @@ configurable accounts, and accepts only the Falcon-512 and leanSPHINCS precompil
   today. A recovery's auth blob (section 8.2, about 223 KB) does not count towards that limit; the rest
   of a recovery transaction does. The payer RPC (`payer_sendTransaction`) exempts it the same way from
   its 128 KiB decoded-transaction cap and, at two hex characters per byte, from its JSON request cap.
+- A key-omitted Falcon-512 blob (section 3) costs the pool one account read and one code read at
+  admission, and needs no invalidation tracking.
 - Signature verification cost moves from about one secp256k1 recovery to one PQ verification per auth
   blob. The pool verifies at admission; block execution verifies again. Measured in `MEASUREMENTS.md`.
 
