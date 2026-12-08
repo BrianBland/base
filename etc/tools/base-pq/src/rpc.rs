@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use alloy_primitives::{Address, B256, Bytes, U64, U256};
 use alloy_rpc_client::RpcClient;
-use base_pq_playground_wasm::{BaseTxRequest, Eip1559Request, PlaygroundCall, PlaygroundKey};
+use base_pq_playground_wasm::{
+    BaseTxRequest, Eip1559Request, PlaygroundCall, PlaygroundKey, PlaygroundKeyRegistry,
+};
 use eyre::{Result, WrapErr, ensure, eyre};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -121,6 +123,15 @@ impl Rpc {
             self.request::<Bytes>("eth_getCode", json!([address, "pending"])),
         )?;
         Ok(balance.is_zero() && nonce.is_zero() && code.is_empty())
+    }
+
+    /// The public key the Falcon-512 key registry holds for `account` at the latest block, `None`
+    /// when it holds none.
+    pub async fn registered_key(&self, account: Address) -> Result<Option<Bytes>> {
+        let call = PlaygroundKeyRegistry::lookup_call(account);
+        let output: Bytes =
+            self.request("eth_call", json!([{"to": call.to, "data": call.data}, "latest"])).await?;
+        Ok(PlaygroundKeyRegistry::decode_lookup(&output))
     }
 
     /// Nonce and fee quote for a Base transaction.

@@ -26,6 +26,7 @@ alloy-signer-local = { workspace = true, features = ["mnemonic"] }
 # base
 base-cli-utils.workspace = true
 base-common-network.workspace = true
+base-common-base-tx.workspace = true
 base-execution-txpool.workspace = true
 base-common-pq = { workspace = true, features = ["std"] }
 base-common-consensus = { workspace = true, features = ["k256"] }

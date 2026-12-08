@@ -129,7 +129,7 @@ appears in a process list.
 |---|---|
 | Keys | One "Generate" button per scheme in the module's `schemes` list (`id="gen-<scheme>"`), so a scheme the node adds appears without page changes; P-521 is labelled classical. Keys come from `crypto.getRandomValues`; the table shows address, key and signature sizes, and key generation, signing and verification times in the browser. SHRINCS is not offered: the node does not support it. |
 | Faucet | Funds any generated address through `/api/faucet` and shows its balance. |
-| Send | Sends the same transfer as Base transactions from a key of any scheme but secp256k1 (named sender) and from a secp256k1 key (bare sender); shows raw size, auth-blob size, intrinsic gas, hash, receipt status and gas used side by side. |
+| Send | Sends the same transfer as Base transactions from a key of any scheme but secp256k1 (named sender) and from a secp256k1 key (bare sender); shows raw size, auth-blob size, intrinsic gas, hash, receipt status and gas used side by side. For a Falcon-512 named sender it shows whether the key is registered (spec section 3, "Registered public keys", read with `registeredKey`), registers it from the key's own account, and once it is registered sends signature-only transactions unless "full form" is checked. Every send, registrations included, is appended to a table with its auth form, raw size and gas used, so the saving is visible. |
 | Precompiles | Signs a message with a key of any scheme but secp256k1, calls its verify precompile with `eth_call` and `eth_estimateGas`, and lets you corrupt one byte of the input to see it fail. |
 | 2-of-2 | Deploys `PqMultisigAccount` with a secp256k1 and a Falcon-512 or leanSPHINCS owner (the schemes its constructor accepts), funds it, executes a transfer with both signatures, and shows that each signature alone reverts. |
 | M-of-N | Builds a native configurable account (spec section 4) from owners added one by one, each a key of any scheme with a weight, and a threshold; derives and funds it; sends a transfer signed by the checked owners; rotates the owner set with `updateConfig`. A signer set that is not minimal is refused before signing, with the reason; a set below the threshold is sent and the node's rejection shown. Each send records its signers, auth-blob size, intrinsic and authentication gas, gas limit, signing time, outcome and gas used. |
@@ -154,6 +154,26 @@ Every control has a stable id, for a browser driver:
 
 A button is disabled while its action runs; wait for it to be enabled again before the next step.
 
+### Driving the Falcon-512 key registry on the Send tab
+
+1. Generate a Falcon-512 key (`#gen-falcon512`) and a secp256k1 key (`#gen-secp256k1`), and fund both on the
+   Faucet tab: set `#faucet-key` to the key handle and dispatch a `change` event (it fills `#faucet-address`),
+   click `#faucet-send` and wait for it to be enabled again ("Included" in `#faucet-out`).
+2. Open the tab with `#tab-send`. Set `#send-pq` to the Falcon-512 key handle and `#send-k1` to the
+   secp256k1 key handle (option values are key handles).
+3. Click `#send-registry-check`. `#send-registry-status` gets `data-registered="false"` (`"true"` once
+   registered, `"n/a"` for a key of another scheme).
+4. Click `#send-register` and wait for it to be enabled again. The registration is a row with Action
+   `register` in `#send-history-rows`, and `#send-registry-status` now has `data-registered="true"`.
+5. Optionally set `#send-to` and `#send-amount`, then click `#send-go`: it appends two `transfer` rows to
+   `#send-history-rows`, the Falcon-512 one with Auth form `signature only`. Check `#send-full-form` and
+   click `#send-go` again for a `full (key + signature)` row; its Raw transaction column is 897 bytes
+   larger.
+   `#send-rows` shows the latest pair side by side; errors, including the node's, are in `#send-out`.
+
+The history columns are Action, Sender, Auth form, Raw transaction, `sender_auth`, Intrinsic gas (auth), Gas
+limit, Result (`success` or `reverted`), Gas used and Hash.
+
 ## Tests
 
 ```sh
@@ -164,4 +184,5 @@ etc/tools/pq-playground/build.sh && node etc/tools/pq-playground/tests/wasm-smok
 The smoke test generates a key of every scheme the module lists, signs, verifies, builds a Base
 transaction and a precompile input with it, builds 2-of-3 configurable-account transactions with
 Falcon-512, SLH-DSA-SHA2-128s and P-521 owners, checks that all three owners are refused as not minimal,
-and prints the time of each step.
+builds a Falcon-512 registration and a signature-only transfer (686-byte auth blob, 897 bytes smaller than
+the full form), and prints the time of each step.

@@ -97,7 +97,7 @@ FUNDER_KEY=0x... LOAD_TEST_OUTPUT=denim-results.json \
 
 Activate Everest and `PqTransactionAuth` on a local native builder with 200 ms blocks.
 Each profile sends one self-paid EIP-8430 ETH transfer per transaction. The named
-secp256k1 profile is the comparison baseline. The four named profiles may be
+secp256k1 profile is the comparison baseline. The five named profiles may be
 mixed with one another and with bare EIP-8430 or ordinary ETH transfers. In a
 named run the weights allocate fixed sender cohorts (rounded to whole senders,
 with at least one per positive-weight type); the same seed and sender indices
@@ -113,11 +113,22 @@ calibration. Build and run the profiles in release mode, sequentially:
 ```bash
 export FUNDER_KEY=0x...  # Genesis-prefunded devnet key with at least 1 ETH plus fees per run
 cargo build --release -p base-load-tester-bin
-for profile in named-k1 falcon512 leansphincs config-2of2-falcon512 pq-mixed; do
+for profile in named-k1 falcon512 falcon512-registered leansphincs config-2of2-falcon512 pq-mixed; do
   LOAD_TEST_OUTPUT="eip8430-${profile}.json" target/release/base-load-tester \
     "crates/infra/load-tests/examples/eip8430-${profile}.yaml"
 done
 ```
+
+`eip8430-falcon512-registered.yaml` (workload `eip8430_transfer_falcon512_registered`)
+uses the Falcon-512 key registry (`docs/pq/SPEC.md`, section 3, "Registered public
+keys"). During setup, after funding and before calibration and the timed run, each
+of its senders registers its own key with a full-form transaction from its account
+(skipped when the key is already registered) and waits for inclusion; its transfers
+then carry the signature alone, a 686-byte auth blob, 897 bytes less than the
+Falcon-512 profile. Its declared gas ceiling is the Falcon-512 ceiling (70,000) less
+the intrinsic gas the omitted key saves (16 gas for each of the 897 key bytes, less
+the 2,700-gas key load), 58,348, so both keep the same margin over the node's
+intrinsic gas.
 
 Named runs sign in advance on a bounded CPU pool. Startup samples each signing
 scheme and warns when the requested gas/s implies more signing work than the

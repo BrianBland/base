@@ -1,10 +1,10 @@
 use alloy_primitives::{Address, B256, Bytes};
-use base_common_consensus::{TxBaseConstants, TxBaseSigned};
+use base_common_consensus::{TxBaseConstants, TxBaseRegisteredKeyAuth, TxBaseSigned};
 use base_common_pq::PqSigner;
 use coins_bip39::{English, Mnemonic};
 use k256::ecdsa::SigningKey;
 
-use crate::{PlaygroundError, PlaygroundScheme};
+use crate::{PlaygroundError, PlaygroundKeyRegistry, PlaygroundScheme};
 
 /// A throwaway devnet key held in memory.
 #[derive(Debug)]
@@ -49,6 +49,17 @@ impl PlaygroundKey {
                     .into()
             }
         }
+    }
+
+    /// The key-omitted auth blob `authenticator || signature`, the signature over
+    /// [`TxBaseRegisteredKeyAuth::signing_hash`] of `hash`, or zeros of its length without `hash`.
+    pub(super) fn key_omitted_auth(&self, hash: Option<B256>) -> Result<Bytes, PlaygroundError> {
+        let signer = PlaygroundKeyRegistry::signer(self)?;
+        let signature = hash.map_or_else(
+            || vec![0; self.signature_len()],
+            |hash| signer.sign(&TxBaseRegisteredKeyAuth::signing_hash(hash)),
+        );
+        Ok([signer.scheme().authenticator().as_slice(), &signature].concat().into())
     }
 
     /// The key for `scheme` derived from `seed`. A secp256k1 key uses `seed` as its secret scalar.

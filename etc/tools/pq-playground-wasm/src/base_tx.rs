@@ -58,6 +58,11 @@ pub struct SignedBaseTx {
 pub enum BaseTxSigner<'a> {
     /// A single key; bare for a secp256k1 sender, named otherwise.
     Key(&'a PlaygroundKey),
+    /// A named Falcon-512 key whose public key is registered, authenticating with its signature
+    /// alone (spec section 3, "Registered public keys"). Any other scheme is refused with
+    /// [`PlaygroundError::WrongScheme`]; an unregistered key is signed anyway, so the node's
+    /// `KeyNotRegistered` rejection can be shown.
+    RegisteredKey(&'a PlaygroundKey),
     /// A named configurable account and the owner keys that sign. A signer set that is not
     /// minimal is refused with [`PlaygroundError::NonMinimalSigners`]; signers below the threshold
     /// are signed anyway, so the node's rejection can be shown.
@@ -71,7 +76,7 @@ impl BaseTxSigner<'_> {
     /// The address of the signing account.
     pub fn address(self) -> Address {
         match self {
-            Self::Key(key) => key.address(),
+            Self::Key(key) | Self::RegisteredKey(key) => key.address(),
             Self::Configurable(account, _) | Self::ConfigurableNonMinimal(account, _) => {
                 account.address()
             }
@@ -86,6 +91,7 @@ impl BaseTxSigner<'_> {
     ) -> Result<Bytes, PlaygroundError> {
         match self {
             Self::Key(key) => Ok(key.tx_auth(hash, named, corrupt)),
+            Self::RegisteredKey(key) => key.key_omitted_auth(hash),
             Self::Configurable(account, keys) => account.auth(keys, hash, true),
             Self::ConfigurableNonMinimal(account, keys) => account.auth(keys, hash, false),
         }
@@ -181,9 +187,9 @@ mod tests {
     use alloy_eips::Decodable2718;
     use alloy_primitives::address;
     use base_common_consensus::TxBaseConfigAuth;
-    use base_common_pq::PqScheme;
+    use base_common_pq::{PqKeyRegistry, PqScheme};
     use base_execution_base_tx::{
-        ResolvedSender, TransactionAuthorizer, TxAuthError, TxAuthFeatures,
+        RegisteredKeys, ResolvedSender, TransactionAuthorizer, TxAuthError, TxAuthFeatures,
     };
 
     use super::*;
@@ -224,6 +230,29 @@ mod tests {
         let signed = TxBaseSigned::decode_2718(&mut out.raw.as_ref()).unwrap();
         let verdict = authorize(&signed, true);
         (out, signed, verdict)
+    }
+
+    /// The node's verdict on `signed` in a state where each key of `registered` is registered.
+    fn authorize_registered(
+        signed: &TxBaseSigned,
+        registered: &[&PlaygroundKey],
+    ) -> Result<Address, TxAuthError> {
+        let keys = RegisteredKeys::load(signed, |entry| {
+            let code = registered
+                .iter()
+                .find(|key| PqKeyRegistry::entry_address(key.address()) == entry)
+                .map(|key| PqKeyRegistry::entry_code(PqKeyRegistry::SCHEME, &key.public_key()));
+            Ok::<_, ()>(Bytes::from(code.unwrap_or_default()))
+        })
+        .unwrap();
+        let payer = ResolvedSender::resolve(signed)?.resolve_payer(signed)?;
+        TransactionAuthorizer::authorize_with_payer(
+            signed,
+            payer,
+            TxAuthFeatures { pq_auth: true, account_recovery: false },
+            &keys,
+        )
+        .map(|authorized| authorized.sender)
     }
 
     fn key(scheme: PqScheme, seed: u8) -> PlaygroundKey {
@@ -359,6 +388,55 @@ mod tests {
         let (_, _, verdict) =
             send(BaseTxSigner::ConfigurableNonMinimal(&account, &heavy_and_light));
         assert_eq!(verdict, Err(TxAuthError::SuperfluousSignature));
+    }
+
+    /// Spec section 3, "Registered public keys": a 686-byte signature-only Falcon-512 blob is
+    /// accepted as sender and as payer once the key is registered, is `KeyNotRegistered` before,
+    /// makes the transaction 897 bytes smaller, and is priced as the node prices it.
+    #[test]
+    fn signature_only_falcon_is_authorized_only_when_registered() {
+        let falcon = key(PqScheme::Falcon512, 9);
+        let k1 = PlaygroundKey::from_seed(PlaygroundScheme::Secp256k1, [3; 32]).unwrap();
+        let full = transfer().sign(&falcon);
+        let omitted = transfer().sign_with(BaseTxSigner::RegisteredKey(&falcon), None).unwrap();
+        assert_eq!(omitted.sender_auth_len, 686);
+        assert_eq!(full.raw_len - omitted.raw_len, 897);
+
+        let named_k1 = transfer()
+            .sign_with(BaseTxSigner::Key(&k1), Some(BaseTxSigner::RegisteredKey(&falcon)))
+            .unwrap();
+        assert_eq!(named_k1.payer_auth_len, 686);
+        for (out, sender) in [(&omitted, falcon.address()), (&named_k1, k1.address())] {
+            let signed = TxBaseSigned::decode_2718(&mut out.raw.as_ref()).unwrap();
+            assert_eq!(authorize_registered(&signed, &[&falcon]), Ok(sender));
+            assert_eq!(authorize_registered(&signed, &[]), Err(TxAuthError::KeyNotRegistered));
+            let gas = IntrinsicGas::compute(&signed, sender);
+            assert_eq!(out.intrinsic_gas, gas.sender_intrinsic());
+            assert_eq!(out.payer_auth_gas, gas.payer_auth_cost);
+            assert_eq!(out.gas_limit, gas.sender_intrinsic().max(gas.sender_floor()));
+        }
+
+        let p521 = key(PqScheme::P521, 9);
+        assert!(matches!(
+            transfer().sign_with(BaseTxSigner::RegisteredKey(&p521), None),
+            Err(PlaygroundError::WrongScheme(PlaygroundScheme::Pq(PqScheme::P521)))
+        ));
+    }
+
+    /// A signature-only blob signs a different digest from the full form, so a full-form
+    /// signature with its key stripped is rejected even when the key is registered.
+    #[test]
+    fn full_form_signature_with_its_key_stripped_is_rejected() {
+        let falcon = key(PqScheme::Falcon512, 9);
+        let full = TxBaseSigned::decode_2718(&mut transfer().sign(&falcon).raw.as_ref()).unwrap();
+        let auth = full.sender_auth();
+        let stripped = [&auth[..20], &auth[20 + 897..]].concat();
+        let stripped = TxBaseSigned::new(full.tx().clone(), stripped.into(), Bytes::new());
+        assert_eq!(stripped.sender_auth().len(), 686);
+        assert_eq!(
+            authorize_registered(&stripped, &[&falcon]),
+            Err(TxAuthError::SignatureRecovery)
+        );
     }
 
     #[test]

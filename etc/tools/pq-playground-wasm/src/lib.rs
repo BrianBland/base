@@ -15,6 +15,9 @@ pub use call::PlaygroundCall;
 mod base_tx;
 pub use base_tx::{BaseTxRequest, BaseTxSigner, SignedBaseTx};
 
+mod registry;
+pub use registry::PlaygroundKeyRegistry;
+
 mod configurable;
 pub use configurable::ConfigurableAccount;
 

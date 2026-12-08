@@ -216,27 +216,84 @@ onClick('faucet-refresh', 'faucet-out', refreshBalances);
 
 // ---------- send ----------
 
-async function sendBaseTransfer(key, to, value) {
-  const call = { to, value: toHex(value) };
-  const tx = { chain_id: chainId, nonce: await nonceOf(key.address), ...(await fees()), calls: [call], execution_gas: await newAccountGas(call) };
+// `omitKey` signs with the signature alone (a registered Falcon-512 key). A transaction the node refuses
+// throws, with the node's message.
+async function sendBase(key, calls, executionGas, omitKey = false) {
+  const tx = { chain_id: chainId, nonce: await nonceOf(key.address), ...(await fees()), calls, execution_gas: executionGas };
   await nextFrame();
-  const [built, signMs] = timed(() => wasm.call('base_tx', { key: key.key, tx }));
+  const [built, signMs] = timed(() => wasm.call('base_tx', { key: key.key, tx, omit_key: omitKey }));
   await rpc('eth_sendRawTransaction', built.raw);
   const receipt = await waitForReceipt(built.hash);
-  return { built, signMs, receipt };
+  return { built, signMs, receipt, omitKey };
 }
+
+async function sendBaseTransfer(key, to, value, omitKey) {
+  const call = { to, value: toHex(value) };
+  return sendBase(key, [call], await newAccountGas(call), omitKey);
+}
+
+const authForm = (key, omitKey) => (key.scheme === 'secp256k1' ? 'secp256k1' : omitKey ? 'signature only' : 'full (key + signature)');
+
+function recordSend(action, { key, built, receipt, omitKey }) {
+  $('send-history-rows').append(row([
+    action, `#${key.key} ${schemeLabel(key.scheme)}`, authForm(key, omitKey), `${built.raw_len} B`, `${built.sender_auth_len} B`,
+    `${built.intrinsic_gas} (${built.sender_auth_gas})`, String(built.gas_limit), receiptStatus(receipt),
+    String(BigInt(receipt.gasUsed)), built.hash,
+  ]));
+}
+
+// Whether the selected named sender's key is registered: `true`, `false`, or `undefined` for a key the
+// registry cannot hold. Shown in #send-registry-status, whose data-registered is `true`, `false` or `n/a`.
+async function refreshRegistry() {
+  const status = $('send-registry-status');
+  const key = keys[Number($('send-pq').value)];
+  if (!key || key.scheme !== 'falcon512') {
+    status.dataset.registered = 'n/a';
+    status.textContent = 'only a Falcon-512 key can be registered';
+    return undefined;
+  }
+  const { lookup } = wasm.call('key_registration', { key: key.key });
+  const output = await rpc('eth_call', lookup, 'latest');
+  // `registeredKey` returns the authenticator in its first word, zero for an account with no entry.
+  const registered = output.length > 2 && BigInt(output.slice(0, 66)) !== 0n;
+  status.dataset.registered = String(registered);
+  status.textContent = registered
+    ? `#${key.key} is registered: sends carry the signature alone unless the full form is checked`
+    : `#${key.key} is not registered`;
+  return registered;
+}
+
+$('send-pq').addEventListener('change', () => refreshRegistry().catch((error) => append('send-out', `Error: ${error.message}`)));
+onClick('send-registry-check', 'send-out', refreshRegistry);
+
+onClick('send-register', 'send-out', async () => {
+  const key = selectedKey('send-pq');
+  if (key.scheme !== 'falcon512') throw new Error('only a Falcon-512 key can be registered');
+  const { register, register_execution_gas: executionGas } = wasm.call('key_registration', { key: key.key });
+  show('send-out', `Registering the key of #${key.key} from its own account…`);
+  const result = await sendBase(key, [register], executionGas);
+  recordSend('register', { key, ...result });
+  append('send-out', `Registration ${result.built.hash}: ${receiptStatus(result.receipt)}, gas used ${BigInt(result.receipt.gasUsed)}.`);
+  await refreshRegistry();
+});
 
 onClick('send-go', 'send-out', async () => {
   const pq = selectedKey('send-pq');
   const k1 = selectedKey('send-k1');
   const to = requireAddress($('send-to').value);
   const value = parseEther($('send-amount').value);
+  const omitKey = (await refreshRegistry()) === true && !$('send-full-form').checked;
   show('send-out', 'Signing and sending both transactions…');
   const results = [];
-  for (const key of [pq, k1]) results.push({ key, ...(await sendBaseTransfer(key, to, value)) });
+  for (const [key, omit] of [[pq, omitKey], [k1, false]]) {
+    const result = { key, ...(await sendBaseTransfer(key, to, value, omit)) };
+    recordSend('transfer', result);
+    results.push(result);
+  }
   const line = (label, pick) => row([label, ...results.map(pick)]);
   $('send-rows').replaceChildren(
     line('Sender', (r) => `${r.built.sender} (${schemeLabel(r.key.scheme)})`),
+    line('Auth form', (r) => authForm(r.key, r.omitKey)),
     line('Raw transaction', (r) => `${r.built.raw_len} B`),
     line('sender_auth', (r) => `${r.built.sender_auth_len} B`),
     line('Intrinsic gas', (r) => `${r.built.intrinsic_gas} (auth ${r.built.sender_auth_gas}, payload ${r.built.payload_gas})`),

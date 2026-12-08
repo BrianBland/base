@@ -18,7 +18,7 @@
   <nav id="tabs">
     <button data-tab="keys" class="active">Keys</button>
     <button data-tab="faucet">Faucet</button>
-    <button data-tab="send">Send</button>
+    <button data-tab="send" id="tab-send">Send</button>
     <button data-tab="precompiles">Precompiles</button>
     <button data-tab="multisig">2-of-2</button>
     <button data-tab="mofn" id="tab-mofn">M-of-N</button>
@@ -68,6 +68,20 @@
         <label>Named sender <select id="send-pq" data-keys="pq"></select></label>
         <label>secp256k1 sender <select id="send-k1" data-keys="secp256k1"></select></label>
       </p>
+      <fieldset>
+        <legend>Falcon-512 key registry</legend>
+        <p>A Falcon-512 named sender can register its public key once (spec section 3, "Registered public
+          keys") and then send transactions that carry its signature alone: a 686-byte auth blob in place of
+          1,583 bytes, 897 bytes less per transaction. Registration is sent from the key's own account, so fund
+          it first. Once the key is registered, sends are signature-only unless the box below is checked.</p>
+        <p>
+          Registry: <span id="send-registry-status" data-registered="n/a">pick a Falcon-512 named sender</span>
+          <button id="send-registry-check">Check</button>
+          <button id="send-register">Register key</button>
+          <label><input type="checkbox" id="send-full-form"> Send the full form (public key in the
+            transaction) even when the key is registered</label>
+        </p>
+      </fieldset>
       <p>
         <label>Recipient <input id="send-to" size="44"></label>
         <label>Amount (ETH) <input id="send-amount" size="8" value="0.001"></label>
@@ -76,6 +90,12 @@
       <table>
         <thead><tr><th></th><th>Named sender</th><th>secp256k1 sender</th></tr></thead>
         <tbody id="send-rows"></tbody>
+      </table>
+      <h3>Every send</h3>
+      <table>
+        <thead><tr><th>Action</th><th>Sender</th><th>Auth form</th><th>Raw transaction</th><th>sender_auth</th>
+          <th>Intrinsic gas (auth)</th><th>Gas limit</th><th>Result</th><th>Gas used</th><th>Hash</th></tr></thead>
+        <tbody id="send-history-rows"></tbody>
       </table>
       <pre id="send-out"></pre>
     </section>

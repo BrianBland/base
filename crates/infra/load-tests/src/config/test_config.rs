@@ -274,6 +274,9 @@ pub enum TxTypeConfig {
     Eip8430TransferNamedK1,
     /// Native transfer using Falcon-512 sender authentication.
     Eip8430TransferFalcon512,
+    /// Native transfer using a registered Falcon-512 key: each sender registers its key during
+    /// setup, then authenticates with its signature alone.
+    Eip8430TransferFalcon512Registered,
     /// Native transfer using leanSPHINCS sender authentication.
     Eip8430TransferLeansphincs,
     /// Native transfer using secp256k1 + Falcon-512 2-of-2 sender authentication.
@@ -496,6 +499,7 @@ impl TxTypeConfig {
             | Self::Eip8430Transfer
             | Self::Eip8430TransferNamedK1
             | Self::Eip8430TransferFalcon512
+            | Self::Eip8430TransferFalcon512Registered
             | Self::Eip8430TransferLeansphincs
             | Self::Eip8430TransferConfig2of2Falcon512
             | Self::Calldata { .. }
@@ -877,6 +881,9 @@ impl TestConfig {
             }
             TxTypeConfig::Eip8430TransferFalcon512 => {
                 TxType::Eip8430NamedTransfer(crate::NamedAuthKind::Falcon512)
+            }
+            TxTypeConfig::Eip8430TransferFalcon512Registered => {
+                TxType::Eip8430NamedTransfer(crate::NamedAuthKind::Falcon512Registered)
             }
             TxTypeConfig::Eip8430TransferLeansphincs => {
                 TxType::Eip8430NamedTransfer(crate::NamedAuthKind::LeanSphincs)

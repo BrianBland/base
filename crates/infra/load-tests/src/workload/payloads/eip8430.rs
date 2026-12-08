@@ -2,7 +2,9 @@ use alloy_network::TransactionBuilder;
 use alloy_primitives::Address;
 use alloy_rpc_types::TransactionRequest;
 use async_trait::async_trait;
+use base_common_base_tx::TxBaseGasSchedule;
 use base_common_consensus::TxBaseConstants;
+use base_common_pq::PqScheme;
 
 use super::{Payload, TransferPayload};
 use crate::workload::SeededRng;
@@ -43,6 +45,12 @@ impl Eip8430NamedTransferPayload {
     /// Largest declared ceiling of any named workload.
     pub const GAS_LIMIT: u64 = 200_000;
 
+    /// How much less intrinsic gas a signature-only Falcon-512 auth blob needs than the full form:
+    /// the 897 metered key bytes, less the cost of loading the registered key.
+    pub const REGISTERED_FALCON512_AUTH_SAVING: u64 = TxBaseGasSchedule::AUTH_BYTE_COST
+        * PqScheme::Falcon512.public_key_len() as u64
+        - TxBaseGasSchedule::KEY_LOAD_COST;
+
     /// Declared ceiling for one value transfer under `kind`.
     ///
     /// Gas-limit billing charges a block for the declared limit, so each workload declares what its
@@ -52,6 +60,12 @@ impl Eip8430NamedTransferPayload {
         match kind {
             crate::NamedAuthKind::NamedK1 => 40_000,
             crate::NamedAuthKind::Falcon512 => 70_000,
+            // The Falcon-512 ceiling less the intrinsic gas the omitted key saves, so both keep the
+            // same margin over the node's intrinsic gas.
+            crate::NamedAuthKind::Falcon512Registered => {
+                Self::gas_limit(crate::NamedAuthKind::Falcon512)
+                    - Self::REGISTERED_FALCON512_AUTH_SAVING
+            }
             crate::NamedAuthKind::Config2Of2Falcon512 => 110_000,
             crate::NamedAuthKind::LeanSphincs => Self::GAS_LIMIT,
         }
@@ -79,9 +93,12 @@ mod tests {
 
     use alloy_eips::eip2718::Decodable2718;
     use alloy_primitives::{Bytes, U256};
-    use base_common_consensus::BaseTxEnvelope;
+    use base_common_consensus::{BaseTxEnvelope, TxBaseSigned};
+    use base_common_pq::PqKeyRegistry;
+    use base_common_precompiles::PqKeyRegistryPrecompile;
     use base_execution_base_tx::{
-        IntrinsicGas, ResolvedSender, TransactionAuthorizer, TxAuthFeatures,
+        IntrinsicGas, RegisteredKeys, ResolvedSender, TransactionAuthorizer, TxAuthError,
+        TxAuthFeatures,
     };
 
     use super::*;
@@ -93,11 +110,17 @@ mod tests {
 
     #[test]
     fn named_native_profiles_parse_with_the_expected_mix() {
-        use NamedAuthKind::{Config2Of2Falcon512, Falcon512, LeanSphincs, NamedK1};
+        use NamedAuthKind::{
+            Config2Of2Falcon512, Falcon512, Falcon512Registered, LeanSphincs, NamedK1,
+        };
 
         for (yaml, expected) in [
             (include_str!("../../../examples/eip8430-named-k1.yaml"), vec![(NamedK1, 100)]),
             (include_str!("../../../examples/eip8430-falcon512.yaml"), vec![(Falcon512, 100)]),
+            (
+                include_str!("../../../examples/eip8430-falcon512-registered.yaml"),
+                vec![(Falcon512Registered, 100)],
+            ),
             (include_str!("../../../examples/eip8430-leansphincs.yaml"), vec![(LeanSphincs, 100)]),
             (
                 include_str!("../../../examples/eip8430-config-2of2-falcon512.yaml"),
@@ -197,6 +220,104 @@ mod tests {
                 native.tx().gas_limit >= intrinsic.sender_intrinsic().max(intrinsic.sender_floor())
             );
         }
+    }
+
+    const PQ: TxAuthFeatures = TxAuthFeatures { pq_auth: true, account_recovery: false };
+
+    /// The first sender of a `kind` workload and the transfer it signs, decoded.
+    fn named_transfer(kind: NamedAuthKind) -> (Arc<NamedSenderSigner>, TxBaseSigned) {
+        let key = AccountPool::with_offset(12345, 1, 0).unwrap().accounts()[0].signer.clone();
+        let named = Arc::new(NamedSenderSigner::derive(kind, key));
+        let mut generator = WorkloadGenerator::from_tx_configs(
+            crate::WorkloadConfig::new("test"),
+            &[crate::TxConfig { weight: 100, tx_type: TxType::Eip8430NamedTransfer(kind) }],
+            None,
+        )
+        .unwrap();
+        let to = Address::repeat_byte(0xab);
+        let request = generator.calibration_requests(named.address(), to).unwrap().remove(0).0;
+        let prepared = PreparedTransaction {
+            native: true,
+            from: named.address(),
+            to: Some(to),
+            value: request.value.unwrap_or(U256::ZERO),
+            data: Bytes::new(),
+            gas_limit: request.gas.unwrap(),
+            estimated_gas: 0,
+            validity: Vec::new(),
+            cohort: SubmitCohort::Plain,
+        };
+        let signer = SenderSigner::Named(Arc::clone(&named));
+        let fees = Fees { max_fee: 100, priority_fee: 1 };
+        let signed =
+            SubmissionPipeline::sign_account_at_nonce(&signer, &prepared, 8453, 1, fees).unwrap();
+        let BaseTxEnvelope::Base(native) =
+            BaseTxEnvelope::decode_2718(&mut signed.raw.as_ref()).unwrap()
+        else {
+            panic!("expected native transaction")
+        };
+        (named, native)
+    }
+
+    /// Authorizes `signed` with the registry entries of `registered` loaded, as the pool does.
+    fn authorize_registered(
+        signed: &TxBaseSigned,
+        registered: &[&NamedSenderSigner],
+    ) -> Result<Address, TxAuthError> {
+        let keys = RegisteredKeys::load(signed, |entry| {
+            let code = registered.iter().find_map(|named| match named {
+                NamedSenderSigner::RegisteredFalcon512(key, address)
+                    if PqKeyRegistry::entry_address(*address) == entry =>
+                {
+                    Some(PqKeyRegistry::entry_code(key.scheme(), key.public_key()))
+                }
+                _ => None,
+            });
+            Ok::<_, ()>(Bytes::from(code.unwrap_or_default()))
+        })
+        .unwrap();
+        let payer = ResolvedSender::resolve(signed)?.resolve_payer(signed)?;
+        TransactionAuthorizer::authorize_with_payer(signed, payer, PQ, &keys)
+            .map(|authorized| authorized.sender)
+    }
+
+    /// A registered Falcon-512 sender registers its key with a full-form transaction the node
+    /// authorizes and prices, then sends signature-only transfers that the node accepts only once
+    /// the key is registered, with the same margin over intrinsic gas as the Falcon-512 workload.
+    #[test]
+    fn registered_falcon512_workload_registers_then_sends_signature_only_transfers() {
+        let (named, transfer) = named_transfer(NamedAuthKind::Falcon512Registered);
+        let from = named.address();
+        assert_eq!(transfer.tx().sender, Some(from));
+        assert_eq!(transfer.sender_auth().len(), 686);
+        assert_eq!(authorize_registered(&transfer, &[&named]), Ok(from));
+        assert_eq!(authorize_registered(&transfer, &[]), Err(TxAuthError::KeyNotRegistered));
+
+        let raw = named.registration(8453, 0, 100, 1).expect("registered workload registers");
+        let BaseTxEnvelope::Base(registration) =
+            BaseTxEnvelope::decode_2718(&mut raw.as_ref()).unwrap()
+        else {
+            panic!("expected native transaction")
+        };
+        assert_eq!(authorize_registered(&registration, &[]), Ok(from));
+        let call = &registration.tx().calls[0][0];
+        assert_eq!(call.to, PqKeyRegistry::ADDRESS);
+        let NamedSenderSigner::RegisteredFalcon512(key, _) = &*named else {
+            panic!("expected a registered Falcon-512 signer")
+        };
+        assert!(call.data.windows(key.public_key().len()).any(|window| window == key.public_key()));
+        let intrinsic = IntrinsicGas::compute(&registration, from);
+        assert_eq!(
+            registration.tx().gas_limit,
+            intrinsic.sender_intrinsic() + PqKeyRegistryPrecompile::REGISTER_COST
+        );
+
+        let (full_signer, full) = named_transfer(NamedAuthKind::Falcon512);
+        assert!(full_signer.registration(8453, 0, 100, 1).is_none());
+        let margin = |signed: &TxBaseSigned, sender| {
+            signed.tx().gas_limit - IntrinsicGas::compute(signed, sender).sender_intrinsic()
+        };
+        assert_eq!(margin(&transfer, from), margin(&full, full_signer.address()));
     }
 
     /// Both published profiles must map to native payloads with their exact transaction weights.

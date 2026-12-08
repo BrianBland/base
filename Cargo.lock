@@ -5068,6 +5068,7 @@ dependencies = [
  "async-channel",
  "async-trait",
  "base-cli-utils",
+ "base-common-base-tx",
  "base-common-consensus",
  "base-common-network",
  "base-common-pq",

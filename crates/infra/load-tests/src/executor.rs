@@ -222,6 +222,7 @@ impl LoadTestExecutor {
         info!(stage = LoadTestStage::Setup.as_str(), "funding test accounts");
         runner.fund_accounts(funding_key.clone(), setup.funding).await?;
         info!(stage = LoadTestStage::Setup.as_str(), "accounts funded");
+        runner.register_keys().await?;
 
         Self::setup_tokens(runner, funding_key, &setup).await?;
 

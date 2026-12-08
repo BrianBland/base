@@ -67,6 +67,27 @@ for (const { scheme, label, public_key_len, signature_len } of schemes) {
   );
 }
 
+// The Falcon-512 key registry: the registration call, then a signature-only transfer 897 bytes smaller.
+const registration = playground.call('key_registration', { key: keys.falcon512.key });
+assert.equal(registration.register.to.toLowerCase(), '0x813000000000000000000000000000000000aa05');
+assert.equal(registration.lookup.to, registration.register.to);
+assert.ok(registration.register_execution_gas > 0);
+const transfer = { chain_id: 84538453, nonce: 1, max_fee_per_gas: 2000000000, max_priority_fee_per_gas: 1000000, calls: [{ to: recipient, value: '0x1' }] };
+const registerTx = playground.call('base_tx', {
+  key: keys.falcon512.key, tx: { ...transfer, nonce: 0, calls: [registration.register], execution_gas: registration.register_execution_gas },
+});
+assert.ok(registerTx.gas_limit >= registerTx.intrinsic_gas + registration.register_execution_gas);
+const [omitted, omittedMs] = timed(() => playground.call('base_tx', { key: keys.falcon512.key, tx: transfer, omit_key: true }));
+const full = playground.call('base_tx', { key: keys.falcon512.key, tx: transfer });
+assert.equal(omitted.sender_auth_len, 686);
+assert.equal(full.raw_len - omitted.raw_len, 897);
+assert.ok(omitted.intrinsic_gas < full.intrinsic_gas);
+assert.throws(() => playground.call('key_registration', { key: keys.p521.key }), /P521/);
+console.log(
+  `falcon512 registry  register tx ${registerTx.raw_len} bytes (intrinsic gas ${registerTx.intrinsic_gas}), ` +
+    `signature-only tx ${omittedMs.toFixed(1)} ms (${omitted.raw_len} bytes, intrinsic gas ${omitted.intrinsic_gas}; full form ${full.raw_len} bytes, ${full.intrinsic_gas})`,
+);
+
 // A 2-of-3 account whose owners use three different schemes: a pair signs, all three are not minimal.
 const owners = ['falcon512', 'slh-dsa-sha2-128s', 'p521'].map((scheme) => keys[scheme]);
 const account = playground.call('config_derive', { salt: randomHex(32), threshold: 2, owners: owners.map((key) => [key.address, 1]) });

@@ -13,6 +13,8 @@ base-pq keygen --scheme falcon512
 base-pq address --scheme falcon512 --seed "$BASE_PQ_SEED"
 base-pq fund --rpc-url http://localhost:8545 --to "$ADDRESS" --value 100000000000000000
 base-pq send --rpc-url http://localhost:8545 --scheme falcon512 --to "$RECIPIENT" --value 1
+base-pq register-key --rpc-url http://localhost:8545 --seed "$BASE_PQ_SEED"
+base-pq send --rpc-url http://localhost:8545 --scheme falcon512 --omit-key --to "$RECIPIENT" --value 1
 base-pq call-precompile --rpc-url http://localhost:8545 --scheme falcon512
 base-pq account --owner "falcon512:$SEED_A" --owner "slh-dsa-sha2-128s:$SEED_B" --owner "p521:$SEED_C" --threshold 2
 base-pq account-send --rpc-url http://localhost:8545 --owner "falcon512:$SEED_A" --owner "slh-dsa-sha2-128s:$SEED_B" \
@@ -28,6 +30,13 @@ and `--payer-key` with `--payer-scheme`. By default it adds execution gas for a 
 empty recipient; pass `--execution-gas` to set the full execution allowance for other calls. Values are in wei. Each standalone command produces one
 JSON object. RPC commands allow only chain 84538453 by default, or an explicitly named chain with
 `--allow-chain-id <id>`.
+
+`register-key` puts a Falcon-512 key into the key registry (spec section 3, "Registered public keys"). It
+sends the `register` call from the key's own account, so fund that address first, waits for inclusion and
+checks that `registeredKey` returns the key. Registering a key twice succeeds and changes nothing. Afterwards
+`send --omit-key` signs with the signature alone (a 686-byte auth blob, 897 bytes smaller than the full form);
+before the registration is included the node rejects such a transaction. `--omit-key` with another scheme is
+an error.
 
 An M-of-N account (spec section 4) is described by its owners and threshold. Each `--owner` is
 `<scheme>:<32-byte hex seed>[:<weight>]`, weight 1 by default; repeat the flag or separate owners with
@@ -50,7 +59,12 @@ The M-of-N steps use a 2-of-3 account owned by Falcon-512, SLH-DSA-SHA2-128s and
 accepted, the P-521 owner alone rejected with `ThresholdNotMet`, all three refused locally and rejected by
 the node as a superfluous signature) and a weighted account (secp256k1 weight 2, Falcon-512 and P-521
 weight 1, threshold 2: the heavy owner alone accepted, heavy plus Falcon-512 refused locally and
-rejected by the node as non-minimal). Included transactions record gas used, inclusion
+rejected by the node as non-minimal). The registry steps use the Falcon-512 key: a signature-only transfer is
+rejected by the pool before registration (`no public key is registered`, the `KeyNotRegistered` message);
+the registration succeeds and `registeredKey` returns the key; a signature-only transfer succeeds and is
+exactly 897 bytes smaller than the same transfer in full form; the full form still succeeds; registering
+again succeeds and `registeredKey` returns the same entry; and the key pays as a signature-only named payer
+for a secp256k1 sender. Included transactions record gas used, inclusion
 height, hash and encoded sizes; rejected transactions record their local hash and RPC error.
 If requested, the follower must converge within three blocks, agree at a common height and expose
 all included transactions at the same block hashes. This checks propagation, not the configured

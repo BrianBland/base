@@ -971,10 +971,7 @@ mod tests {
         }
         for signed in &rewritten {
             let keys = registered_keys(signed, &[(account, &signer)]);
-            assert_eq!(
-                authorize_with_keys(signed, PQ, &keys),
-                Err(TxAuthError::SignatureRecovery)
-            );
+            assert_eq!(authorize_with_keys(signed, PQ, &keys), Err(TxAuthError::SignatureRecovery));
         }
     }
 

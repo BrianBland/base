@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 
 use crate::{
     BaseTxRequest, BaseTxSigner, ConfigurableAccount, Eip1559Request, MultisigSigners,
-    PlaygroundCall, PlaygroundError, PlaygroundKey, PlaygroundScheme, PqMultisig,
-    RecoveryTxRequest,
+    PlaygroundCall, PlaygroundError, PlaygroundKey, PlaygroundKeyRegistry, PlaygroundScheme,
+    PqMultisig, RecoveryTxRequest,
 };
 
 /// One playground operation; see the crate README for each operation's result.
@@ -53,6 +53,14 @@ pub enum PlaygroundRequest {
         key: usize,
         /// The transaction.
         tx: BaseTxRequest,
+        /// Authenticate with the signature alone, for a Falcon-512 key that is registered.
+        #[serde(default)]
+        omit_key: bool,
+    },
+    /// The registry calls for a Falcon-512 key: its registration and the lookup of its account.
+    KeyRegistration {
+        /// Falcon-512 key handle.
+        key: usize,
     },
     /// Sign an EIP-1559 transaction with a secp256k1 key.
     Eip1559Tx {
@@ -218,7 +226,25 @@ impl Playground {
             PlaygroundRequest::Verify { key, hash, signature } => {
                 json!({ "valid": self.key(key)?.verify(&hash, &signature) })
             }
-            PlaygroundRequest::BaseTx { key, tx } => to_value(tx.sign(self.key(key)?)),
+            PlaygroundRequest::BaseTx { key, tx, omit_key } => {
+                let key = self.key(key)?;
+                let signer = if omit_key {
+                    BaseTxSigner::RegisteredKey(key)
+                } else {
+                    BaseTxSigner::Key(key)
+                };
+                to_value(tx.sign_with(signer, None)?)
+            }
+            PlaygroundRequest::KeyRegistration { key } => {
+                let key = self.key(key)?;
+                let register = PlaygroundKeyRegistry::register_call(key)?;
+                let lookup = PlaygroundKeyRegistry::lookup_call(key.address());
+                json!({
+                    "register": {"to": register.to, "value": register.value, "data": register.data},
+                    "register_execution_gas": PlaygroundKeyRegistry::REGISTER_EXECUTION_GAS,
+                    "lookup": {"to": lookup.to, "data": lookup.data},
+                })
+            }
             PlaygroundRequest::Eip1559Tx { key, tx } => to_value(tx.sign(self.key(key)?)?),
             PlaygroundRequest::RecoveryTx { tx } => to_value(tx.build()),
             PlaygroundRequest::PrecompileInput { key, hash } => {
@@ -371,6 +397,44 @@ mod tests {
             ok(&mut playground, json!({ "op": "eip1559_tx", "key": k1["key"], "tx": deploy }));
         let deployer: Address = serde_json::from_value(k1["address"].clone()).unwrap();
         assert_eq!(created["created"], json!(deployer.create(0)));
+    }
+
+    /// The page's registry flow: the registration call of a Falcon-512 key, then a signature-only
+    /// transfer and the full form on request.
+    #[test]
+    fn key_registration_and_signature_only_transfers_from_page_json() {
+        let mut playground = Playground::default();
+        let seed = format!("0x{}", hex::encode([3u8; 32]));
+        let pq = ok(
+            &mut playground,
+            json!({ "op": "key_from_seed", "scheme": "falcon512", "seed": seed }),
+        );
+        let registration =
+            ok(&mut playground, json!({ "op": "key_registration", "key": pq["key"] }));
+        let registry = json!(base_common_pq::PqKeyRegistry::ADDRESS);
+        assert_eq!(registration["register"]["to"], registry);
+        assert_eq!(registration["lookup"]["to"], registry);
+        assert_eq!(
+            registration["register_execution_gas"],
+            PlaygroundKeyRegistry::REGISTER_EXECUTION_GAS
+        );
+
+        let tx = json!({ "chain_id": 84538453, "nonce": 1, "max_fee_per_gas": 2_000_000_000u64,
+            "max_priority_fee_per_gas": 1, "calls": [{ "to": pq["address"], "value": "0x1" }] });
+        let omitted = ok(
+            &mut playground,
+            json!({ "op": "base_tx", "key": pq["key"], "tx": tx, "omit_key": true }),
+        );
+        let full = ok(&mut playground, json!({ "op": "base_tx", "key": pq["key"], "tx": tx }));
+        assert_eq!(omitted["sender_auth_len"], 686);
+        assert_eq!(full["sender_auth_len"], 1583);
+
+        let k1 = ok(
+            &mut playground,
+            json!({ "op": "key_from_seed", "scheme": "secp256k1", "seed": seed }),
+        );
+        let refused = json!({ "op": "key_registration", "key": k1["key"] }).to_string();
+        assert!(error(&mut playground, &refused).contains("Secp256k1"));
     }
 
     #[test]

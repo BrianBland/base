@@ -1,12 +1,13 @@
 use std::{convert::Infallible, fmt, path::PathBuf, str::FromStr};
 
 use alloy_primitives::{Address, B256, Bytes, U64, U256};
+use base_common_pq::PqScheme;
 use base_pq_playground_wasm::{
     BaseTxRequest, BaseTxSigner, ConfigurableAccount, PlaygroundCall, PlaygroundKey,
-    PlaygroundScheme,
+    PlaygroundKeyRegistry, PlaygroundScheme,
 };
 use clap::{Args, Parser, Subcommand, ValueEnum, builder::PossibleValue};
-use eyre::{Result, eyre};
+use eyre::{Result, ensure, eyre};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -242,6 +243,19 @@ pub enum Command {
         /// Optional named payer's scheme.
         #[arg(long, requires = "payer_key")]
         payer_scheme: Option<Scheme>,
+        /// Sign with the signature alone, omitting the public key: Falcon-512 only, and the key must
+        /// already be registered (`register-key`).
+        #[arg(long)]
+        omit_key: bool,
+    },
+    /// Register a Falcon-512 key in the key registry, sent from that key's own (funded) account.
+    RegisterKey {
+        /// Builder connection.
+        #[command(flatten)]
+        rpc: RpcArgs,
+        /// 32-byte hex seed of the Falcon-512 key.
+        #[arg(long, env = "BASE_PQ_SEED", hide_env_values = true, allow_hyphen_values = true)]
+        seed: SecretSeed,
     },
     /// Derive an M-of-N configurable account and print its address and owners.
     Account {
@@ -353,6 +367,7 @@ impl Cli {
                 execution_gas,
                 payer_key,
                 payer_scheme,
+                omit_key,
             } => {
                 let key = Self::key(scheme, &seed)?;
                 key.pq()?;
@@ -360,14 +375,38 @@ impl Cli {
                     .zip(payer_scheme)
                     .map(|(seed, scheme)| Self::key(scheme, &seed))
                     .transpose()?;
+                let sender = if omit_key {
+                    BaseTxSigner::RegisteredKey(&key)
+                } else {
+                    BaseTxSigner::Key(&key)
+                };
                 let rpc = Rpc::connect(&rpc.rpc_url, rpc.allow_chain_id).await?;
                 let mut step = Step::new("send");
                 let result = async {
                     let execution_gas = Self::execution_gas(&rpc, execution_gas, key.address(), to, value).await?;
                     let tx = rpc.base_request(key.address(), PlaygroundCall { to, value, data }, execution_gas).await?;
-                    let signed = tx.sign_with(BaseTxSigner::Key(&key), payer.as_ref().map(BaseTxSigner::Key))?;
+                    let signed = tx.sign_with(sender, payer.as_ref().map(BaseTxSigner::Key))?;
                     step.submit_base(&rpc, signed).await?;
-                    Ok(json!({"to": to, "value": value, "payer": payer.as_ref().map(PlaygroundKey::address)}))
+                    Ok(json!({"to": to, "value": value, "payer": payer.as_ref().map(PlaygroundKey::address), "omit_key": omit_key}))
+                }.await;
+                step.finish(result);
+                return Ok(Some(json!(step)));
+            }
+            Command::RegisterKey { rpc, seed } => {
+                let key = Self::key(Scheme(PlaygroundScheme::Pq(PqScheme::Falcon512)), &seed)?;
+                let register = PlaygroundKeyRegistry::register_call(&key)?;
+                let rpc = Rpc::connect(&rpc.rpc_url, rpc.allow_chain_id).await?;
+                let mut step = Step::new("register-key");
+                let result = async {
+                    let tx = rpc.base_request(key.address(), register, PlaygroundKeyRegistry::REGISTER_EXECUTION_GAS).await?;
+                    step.submit_base(&rpc, tx.sign(&key)).await?;
+                    let registered = rpc.registered_key(key.address()).await?;
+                    ensure!(
+                        registered.as_ref() == Some(&key.public_key()),
+                        "eth_call registeredKey({}): the registry does not hold the key after its registration was included",
+                        key.address()
+                    );
+                    Ok(json!({"account": key.address(), "registered": true}))
                 }.await;
                 step.finish(result);
                 return Ok(Some(json!(step)));
@@ -454,7 +493,6 @@ impl Cli {
 
 #[cfg(test)]
 mod tests {
-    use base_common_pq::PqScheme;
     use clap::Parser;
 
     use super::*;
@@ -556,6 +594,45 @@ mod tests {
         );
         let error = AccountArgs::signers(&keys, &[3]).unwrap_err().to_string();
         assert_eq!(error, "--signers 3 is not an owner index (0 to 2)");
+    }
+
+    #[test]
+    fn send_takes_omit_key_and_register_key_takes_a_seed() {
+        let send = |extra: &[&str]| {
+            let mut args = vec![
+                "base-pq",
+                "send",
+                "--rpc-url",
+                "http://localhost:8545",
+                "--scheme",
+                "falcon512",
+                "--seed",
+                "0x0101010101010101010101010101010101010101010101010101010101010101",
+                "--to",
+                "0x3333333333333333333333333333333333333333",
+            ];
+            args.extend_from_slice(extra);
+            match Cli::try_parse_from(args).unwrap().command {
+                Command::Send { omit_key, .. } => omit_key,
+                command => panic!("not a send command: {command:?}"),
+            }
+        };
+        assert!(!send(&[]));
+        assert!(send(&["--omit-key"]));
+
+        let secret = "42".repeat(32);
+        let cli = Cli::try_parse_from([
+            "base-pq",
+            "register-key",
+            "--rpc-url",
+            "http://localhost:8545",
+            "--seed",
+            &secret,
+        ])
+        .unwrap();
+        assert!(matches!(cli.command, Command::RegisterKey { .. }));
+        assert!(!format!("{cli:?}").contains(&secret));
+        assert!(Cli::try_parse_from(["base-pq", "register-key", "--scheme", "p521"]).is_err());
     }
 
     #[tokio::test]

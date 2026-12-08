@@ -4,7 +4,7 @@ use alloy_primitives::{Address, B256, Bytes, U64, U256, bytes};
 use base_common_pq::PqScheme;
 use base_pq_playground_wasm::{
     BaseTxSigner, ConfigurableAccount, MultisigSigners, PlaygroundCall, PlaygroundError,
-    PlaygroundKey, PlaygroundScheme, PqMultisig,
+    PlaygroundKey, PlaygroundKeyRegistry, PlaygroundScheme, PqMultisig,
 };
 use eyre::{Result, WrapErr, ensure, eyre};
 use serde_json::{Value, json};
@@ -41,6 +41,8 @@ impl Runner {
     const UPDATE_EXECUTION_GAS: u64 = 50_000;
     const BLOCK_TIME_WINDOW: u64 = 100;
     const NAMED_K1_AUTH_BYTES: usize = 85;
+    /// The pool's message for `TxAuthError::KeyNotRegistered`, its `Display` text.
+    const KEY_NOT_REGISTERED: &str = "no public key is registered";
 
     /// Prepares fresh account keys for this run.
     pub fn new(rpc: Rpc, funder: PlaygroundKey) -> Result<Self> {
@@ -152,6 +154,7 @@ impl Runner {
         }
         self.two_of_three(&mut report).await;
         self.weighted(&mut report).await;
+        self.registry(&mut report).await;
         if let Some(follower) = follower {
             check!(report, "Follower converges and exposes included transactions", _step, {
                 self.follower(follower, allow_chain_id, &report).await
@@ -431,6 +434,79 @@ impl Runner {
         check!(report, "M-of-N weighted heavy + light rejected as non-minimal", step, {
             self.reject_non_minimal(step, account()?, &[heavy, light[0]]).await
         });
+    }
+
+    /// The Falcon-512 key registry (spec section 3, "Registered public keys") with the funded
+    /// Falcon-512 key: a signature-only transaction is refused until the key is registered, then
+    /// accepted as sender and as named payer and 897 bytes smaller than the full form, which still
+    /// works; registering again succeeds and leaves the entry as it was.
+    async fn registry(&self, report: &mut Report) {
+        let falcon = self.pq(PqScheme::Falcon512);
+        let account = falcon.address();
+        check!(report, "Registry: Falcon-512 signature-only rejected before registration", step, {
+            let request = self.rpc.base_request(account, self.transfer.clone(), 0).await?;
+            let signed = request.sign_with(BaseTxSigner::RegisteredKey(falcon), None)?;
+            step.reject_base(&self.rpc, signed, Self::KEY_NOT_REGISTERED).await
+        });
+        check!(report, "Registry: register the Falcon-512 key", step, {
+            let mut details = self.register(step, falcon).await?;
+            let entry = self.rpc.registered_key(account).await?;
+            ensure!(
+                entry.as_ref() == Some(&falcon.public_key()),
+                "eth_call registeredKey({account}): expected the registered 897-byte key, got {entry:?}"
+            );
+            details["registered_key_bytes"] = json!(falcon.public_key().len());
+            Ok(details)
+        });
+        check!(report, "Registry: Falcon-512 signature-only transfer", step, {
+            let request = self.rpc.base_request(account, self.transfer.clone(), 0).await?;
+            let full = request.sign(falcon);
+            let omitted = request.sign_with(BaseTxSigner::RegisteredKey(falcon), None)?;
+            let (full_bytes, omitted_bytes) = (full.raw_len, omitted.raw_len);
+            ensure!(
+                full_bytes.checked_sub(omitted_bytes) == Some(falcon.public_key().len()),
+                "signature-only transaction is {omitted_bytes} bytes and the same transfer in full form \
+                 {full_bytes} bytes; expected exactly the 897-byte public key less"
+            );
+            step.submit_base(&self.rpc, omitted).await?;
+            Ok(
+                json!({"sender": account, "raw_bytes": omitted_bytes, "full_form_raw_bytes": full_bytes}),
+            )
+        });
+        check!(report, "Registry: Falcon-512 full form still accepted", step, {
+            self.send_base(step, BaseTxSigner::Key(falcon), None, self.transfer.clone(), 0).await
+        });
+        check!(report, "Registry: registering again changes nothing", step, {
+            let before = self.rpc.registered_key(account).await?;
+            let details = self.register(step, falcon).await?;
+            let after = self.rpc.registered_key(account).await?;
+            ensure!(
+                before.is_some() && after == before,
+                "eth_call registeredKey({account}): {before:?} before the second registration, {after:?} after"
+            );
+            Ok(details)
+        });
+        check!(report, "Registry: Falcon-512 signature-only named payer", step, {
+            self.send_base(
+                step,
+                BaseTxSigner::Key(&self.k1),
+                Some(BaseTxSigner::RegisteredKey(falcon)),
+                self.transfer.clone(),
+                0,
+            )
+            .await
+        });
+    }
+
+    /// Sends the registration of `key` from its own account, requiring a successful receipt.
+    async fn register(&self, step: &mut Step, key: &PlaygroundKey) -> Result<Value> {
+        let call = PlaygroundKeyRegistry::register_call(key)?;
+        let request = self
+            .rpc
+            .base_request(key.address(), call, PlaygroundKeyRegistry::REGISTER_EXECUTION_GAS)
+            .await?;
+        let receipt = step.submit_base(&self.rpc, request.sign(key)).await?;
+        Ok(json!({"account": key.address(), "gas_used": receipt.gas_used.to::<u64>()}))
     }
 
     /// A fresh-salt account owned by `owners` with their weights.

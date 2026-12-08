@@ -12,6 +12,8 @@ use alloy_network::{EthereumWallet, ReceiptResponse, TransactionBuilder};
 use alloy_primitives::{Address, B256, TxHash, U256};
 use alloy_provider::Provider;
 use base_common_consensus::TxBaseConstants;
+use base_common_pq::PqKeyRegistry;
+use futures::{StreamExt, stream};
 use rand::Rng;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, instrument, warn};
@@ -336,6 +338,83 @@ impl LoadRunner {
             );
         }
         Ok(SigningReport { workers, required_cores, capacity_shortfall, by_scheme })
+    }
+
+    /// Registers the key of every sender whose workload signs with a registered key
+    /// ([`NamedSenderSigner::registration`]), each from its own funded account, and waits for every
+    /// registration to be included: the node admits a signature-only transaction only once the
+    /// entry is in its state. A sender whose key is already registered sends nothing.
+    pub async fn register_keys(&self) -> Result<()> {
+        let senders: Vec<_> = self
+            .signers
+            .iter()
+            .filter_map(|(address, signer)| match signer {
+                SenderSigner::Named(named)
+                    if matches!(**named, NamedSenderSigner::RegisteredFalcon512(..)) =>
+                {
+                    Some((*address, Arc::clone(named)))
+                }
+                _ => None,
+            })
+            .collect();
+        if senders.is_empty() {
+            return Ok(());
+        }
+        let submission = RpcProviders::query(self.config.primary_submission_rpc().clone())?;
+        let pb = self.progress_bar(senders.len() as u64, "Registering keys");
+        let registrations = senders.into_iter().map(|(address, named)| {
+            let submission = submission.clone();
+            async move {
+                let entry = submission
+                    .get_code_at(PqKeyRegistry::entry_address(address))
+                    .await
+                    .rpc("read key registry entry")?;
+                if !entry.is_empty() {
+                    return Ok(false);
+                }
+                let nonce = submission
+                    .get_transaction_count(address)
+                    .pending()
+                    .await
+                    .rpc("get registration nonce")?;
+                let base_fee = self.client.get_base_fee().await?;
+                let priority_fee = (base_fee / 10).max(1);
+                let max_fee = SubmissionPipeline::submission_max_fee(
+                    base_fee,
+                    priority_fee,
+                    self.config.max_gas_price,
+                );
+                let raw = named
+                    .registration(self.config.chain_id, nonce, max_fee, priority_fee)
+                    .expect("filtered to registering signers");
+                let receipt = submission
+                    .send_raw_transaction(&raw)
+                    .await
+                    .rpc("submit key registration")?
+                    .with_timeout(Some(Duration::from_secs(60)))
+                    .get_receipt()
+                    .await
+                    .rpc("confirm key registration")?;
+                if !receipt.status() {
+                    return Err(BaselineError::Transaction(format!(
+                        "key registration for sender {address} reverted"
+                    )));
+                }
+                Ok(true)
+            }
+        });
+        let results: Vec<Result<bool>> = stream::iter(registrations)
+            .buffer_unordered(PREP_CONCURRENCY)
+            .inspect(|_| pb.inc(1))
+            .collect()
+            .await;
+        pb.finish_and_clear();
+        let mut registered = 0;
+        for result in results {
+            registered += usize::from(result?);
+        }
+        info!(registered, "sender keys registered");
+        Ok(())
     }
 
     pub(super) async fn calibrate_avg_gas(&self) -> Result<u64> {

@@ -1,12 +1,17 @@
 use std::sync::Arc;
 
-use alloy_primitives::{Address, B256, Bytes, keccak256};
+use alloy_eips::Encodable2718;
+use alloy_primitives::{Address, B256, Bytes, U256, keccak256};
 use alloy_signer::SignerSync;
 use alloy_signer_local::PrivateKeySigner;
+use alloy_sol_types::SolCall;
+use base_common_base_tx::IntrinsicGas;
 use base_common_consensus::{
-    TxBaseAccountConfig, TxBaseAccountOwner, TxBaseConfigAuth, TxBaseConstants,
+    Call, TxBase, TxBaseAccountConfig, TxBaseAccountOwner, TxBaseConfigAuth, TxBaseConstants,
+    TxBaseRegisteredKeyAuth, TxBaseSigned,
 };
-use base_common_pq::{PqScheme, PqSigner};
+use base_common_pq::{PqKeyRegistry, PqScheme, PqSigner};
+use base_common_precompiles::{IPqKeyRegistry, PqKeyRegistryPrecompile};
 
 use crate::{BaselineError, Result};
 
@@ -17,6 +22,8 @@ pub enum NamedAuthKind {
     NamedK1,
     /// Falcon-512.
     Falcon512,
+    /// Falcon-512 with its key registered during setup, authenticating with its signature alone.
+    Falcon512Registered,
     /// leanSPHINCS.
     LeanSphincs,
     /// Configurable account requiring both secp256k1 and Falcon-512.
@@ -29,6 +36,7 @@ impl NamedAuthKind {
         match self {
             Self::NamedK1 => "eip8430_transfer_named_k1",
             Self::Falcon512 => "eip8430_transfer_falcon512",
+            Self::Falcon512Registered => "eip8430_transfer_falcon512_registered",
             Self::LeanSphincs => "eip8430_transfer_leansphincs",
             Self::Config2Of2Falcon512 => "eip8430_transfer_config_2of2_falcon512",
         }
@@ -61,6 +69,9 @@ pub enum NamedSenderSigner {
     K1(PrivateKeySigner),
     /// Single PQ signer and cached address.
     Pq(PqSigner, Address),
+    /// Falcon-512 signer whose key is registered, and its cached address: signs with the signature
+    /// alone.
+    RegisteredFalcon512(PqSigner, Address),
     /// A version-zero two-owner account and its derived address.
     Config {
         /// First or second signer, as determined by owner address.
@@ -110,6 +121,8 @@ impl NamedSenderSigner {
             };
             let account = config.account();
             Self::Config { k1, falcon: pq, config, account }
+        } else if kind == NamedAuthKind::Falcon512Registered {
+            Self::RegisteredFalcon512(pq, address)
         } else {
             Self::Pq(pq, address)
         }
@@ -119,7 +132,9 @@ impl NamedSenderSigner {
     pub const fn address(&self) -> Address {
         match self {
             Self::K1(key) => key.address(),
-            Self::Pq(_, address) | Self::Config { account: address, .. } => *address,
+            Self::Pq(_, address)
+            | Self::RegisteredFalcon512(_, address)
+            | Self::Config { account: address, .. } => *address,
         }
     }
 
@@ -138,6 +153,11 @@ impl NamedSenderSigner {
                 [TxBaseConstants::K1_AUTHENTICATOR.as_slice(), &sign_k1(key, &hash)?].concat()
             }
             Self::Pq(key, _) => sign_pq(key, &hash),
+            Self::RegisteredFalcon512(key, _) => [
+                key.scheme().authenticator().as_slice(),
+                &key.sign(&TxBaseRegisteredKeyAuth::signing_hash(hash)),
+            ]
+            .concat(),
             Self::Config { k1, falcon, config, account } => {
                 let digest = config.owner_digest(hash, *account);
                 let k1_sig = sign_k1(k1, &digest)?;
@@ -149,5 +169,54 @@ impl NamedSenderSigner {
                 TxBaseConfigAuth::encode(config, &signatures)
             }
         }))
+    }
+
+    /// The encoded Base transaction that registers this signer's key in the key registry, sent
+    /// from its own account at `nonce` and carrying the key, or `None` for a signer whose
+    /// transfers carry their keys. Its gas limit is the node's intrinsic gas plus the price of
+    /// storing a new entry.
+    pub fn registration(
+        &self,
+        chain_id: u64,
+        nonce: u64,
+        max_fee_per_gas: u128,
+        max_priority_fee_per_gas: u128,
+    ) -> Option<Bytes> {
+        let Self::RegisteredFalcon512(key, address) = self else {
+            return None;
+        };
+        let data = IPqKeyRegistry::registerCall {
+            authenticator: key.scheme().authenticator(),
+            publicKey: Bytes::copy_from_slice(key.public_key()),
+        }
+        .abi_encode();
+        let mut tx = TxBase {
+            chain_id,
+            sender: Some(*address),
+            nonce_sequence: nonce,
+            max_fee_per_gas,
+            max_priority_fee_per_gas,
+            calls: vec![vec![Call {
+                to: PqKeyRegistry::ADDRESS,
+                value: U256::ZERO,
+                data: data.into(),
+            }]],
+            ..Default::default()
+        };
+        let auth = |signature: &[u8]| {
+            Bytes::from(
+                [key.scheme().authenticator().as_slice(), key.public_key(), signature].concat(),
+            )
+        };
+        // Intrinsic gas depends on the auth blob's length, not its signature.
+        let unsigned = vec![0; key.scheme().signature_len()];
+        let intrinsic = IntrinsicGas::compute(
+            &TxBaseSigned::new(tx.clone(), auth(&unsigned), Bytes::new()),
+            *address,
+        );
+        tx.gas_limit = (intrinsic.sender_intrinsic() + PqKeyRegistryPrecompile::REGISTER_COST)
+            .max(intrinsic.sender_floor());
+        let signature = key.sign(&tx.sender_signature_hash());
+        Some(Bytes::from(TxBaseSigned::new(tx, auth(&signature), Bytes::new()).encoded_2718()))
     }
 }
