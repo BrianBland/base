@@ -54,7 +54,7 @@ use base_common_consensus::{Predeploys, TxBaseConstants};
 use base_common_precompiles::{ConfigurableAccountsStorage, NonceManagerStorage, TxContextStorage};
 use base_execution_base_tx::{
     AccountConfigClaim, FeeCheck, FeeError, IntrinsicGas, NonceMode, NonceValidator,
-    ResolvedSender, TransactionAuthorizer, TxAuthError, TxAuthFeatures, TxBaseGasSchedule,
+    ResolvedSender, TransactionAuthorizer, TxAuthFeatures, TxBaseGasSchedule,
 };
 use base_precompile_storage::{JournalStorageProvider, StorageCtx};
 use revm::{
@@ -304,13 +304,14 @@ impl TxBaseExecutor {
             *ctx.chain_mut() = fetched;
         }
 
-        let outcome = match Self::authorize_and_apply(ctx, &signed, now_ms, base_fee) {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                Self::discard_transaction_state(evm);
-                return Err(err);
-            }
-        };
+        let (outcome, prepay) =
+            match Self::authorize_and_apply(ctx, &signed, &encoded, now_ms, base_fee) {
+                Ok(outcome) => outcome,
+                Err(err) => {
+                    Self::discard_transaction_state(evm);
+                    return Err(err);
+                }
+            };
 
         // Consume the sender's nonce and publish the sender as `tx.origin`, then
         // pre-charge the payer the worst-case fee (so `calls` cannot spend the gas
@@ -321,17 +322,10 @@ impl TxBaseExecutor {
             Self::discard_transaction_state(evm);
             return Err(err);
         }
-        let prepay = if fee_charge_disabled {
-            U256::ZERO
-        } else {
-            match Self::prepay(ctx, &outcome, &encoded, spec) {
-                Ok(prepay) => prepay,
-                Err(err) => {
-                    Self::discard_transaction_state(evm);
-                    return Err(err);
-                }
-            }
-        };
+        if !fee_charge_disabled && let Err(err) = Self::debit_prepay(ctx, outcome.payer, prepay) {
+            Self::discard_transaction_state(evm);
+            return Err(err);
+        }
 
         // Mirror the mainnet handler's `load_accounts` pre-execution step, which
         // the Base transaction path bypasses: set the journal's EVM spec id and warm the
@@ -913,11 +907,12 @@ impl TxBaseExecutor {
             let open_payer_claim = (signed.tx().is_open_payer() && features.account_recovery)
                 .then(|| AccountConfigClaim::secp256k1_key(payer))
                 .filter(|claim| claim.account != Self::UNSIGNED_OPEN_PAYER);
-            Self::apply_account_claims(
-                sctx,
-                TransactionAuthorizer::declared_claims(signed, sender, features)
-                    .chain(open_payer_claim),
-            )?;
+            for claim in TransactionAuthorizer::declared_claims(signed, sender, features)
+                .chain(open_payer_claim)
+            {
+                Self::check_recovery_code(sctx, &claim)?;
+                Self::apply_account_claim(sctx, &claim)?;
+            }
 
             // 2. Install the delegation so the calls run against post-change
             //    code.
@@ -967,9 +962,10 @@ impl TxBaseExecutor {
     fn authorize_and_apply<DB>(
         ctx: &mut BaseContext<DB>,
         signed: &base_common_consensus::TxBaseSigned,
+        encoded: &[u8],
         now_ms: u64,
         base_fee: u128,
-    ) -> Result<TxBaseOutcome, EVMError<DB::Error, BaseTransactionError>>
+    ) -> Result<(TxBaseOutcome, U256), EVMError<DB::Error, BaseTransactionError>>
     where
         DB: AlloyDatabase,
         BaseContext<DB>: BaseContextTr
@@ -1019,7 +1015,8 @@ impl TxBaseExecutor {
             );
         }
 
-        let internals = EvmInternals::from_context(ctx);
+        let (block, tx_env, cfg, journal, chain, _) = ctx.all_mut();
+        let internals = EvmInternals::new(journal, block, cfg, tx_env);
         let mut provider = JournalStorageProvider::new(internals, Address::ZERO);
 
         let outcome = StorageCtx::enter(&mut provider, |sctx| {
@@ -1072,11 +1069,13 @@ impl TxBaseExecutor {
                     "transaction gas exceeds the EIP-7825 per-transaction cap",
                 ));
             }
-            let payer = signed
-                .resolved_payer(sender)
-                .map_err(|_| BaseTransactionError::base_tx(TxAuthError::PayerRecovery))?;
+            let resolved_payer =
+                resolved_sender.resolve_payer(signed).map_err(BaseTransactionError::base_tx)?;
+            let payer = resolved_payer.account();
             FeeCheck::validate_fees(max_fee, max_priority, base_fee)
                 .map_err(BaseTransactionError::base_tx)?;
+            let effective = FeeCheck::effective_gas_price(max_fee, max_priority, base_fee);
+            let mut prepay = U256::ZERO;
             if !fee_charge_disabled {
                 let payer_balance = sctx
                     .with_account_info(payer, |info| Ok(info.balance))
@@ -1093,6 +1092,17 @@ impl TxBaseExecutor {
                     }
                     error => BaseTransactionError::base_tx(error),
                 })?;
+                prepay = Self::prepay_amount(
+                    chain,
+                    encoded,
+                    tx_env.enveloped_tx_fastlz_size,
+                    cfg.spec(),
+                    FeeCheck::max_chargeable_gas(gas_limit, intrinsic.payer_auth_cost),
+                    effective,
+                )?;
+                if payer_balance < prepay {
+                    return Err(Self::payer_cannot_pay(payer_balance, prepay));
+                }
             }
             let open_payer_claim = (tx.is_open_payer() && features.account_recovery)
                 .then(|| AccountConfigClaim::secp256k1_key(payer));
@@ -1104,12 +1114,7 @@ impl TxBaseExecutor {
                 let stored = ConfigurableAccountsStorage::new(sctx)
                     .config_hash(claim.account)
                     .map_err(BaseTransactionError::base_tx)?;
-                if claim.requires_no_code() {
-                    let code_hash = sctx
-                        .with_account_info(claim.account, |info| Ok(info.code_hash))
-                        .map_err(BaseTransactionError::base_tx)?;
-                    claim.check_code(code_hash).map_err(BaseTransactionError::base_tx)?;
-                }
+                Self::check_recovery_code(sctx, claim)?;
                 checked.push((claim, stored));
             }
             AccountConfigClaim::check_in_order(checked).map_err(BaseTransactionError::base_tx)?;
@@ -1117,15 +1122,18 @@ impl TxBaseExecutor {
             // 2. Authenticate the sender and payer by secp256k1 recovery,
             //    post-quantum verification, configurable-account owner
             //    signatures or a recovery proof. This reads no state.
-            let authorized = TransactionAuthorizer::authorize(signed, resolved_sender, features)
-                .map_err(BaseTransactionError::base_tx)?;
+            let authorized =
+                TransactionAuthorizer::authorize_with_payer(signed, resolved_payer, features)
+                    .map_err(BaseTransactionError::base_tx)?;
 
             // 2b. Every claim must hold against the stored configuration
             //     hashes. A configurable account's first included transaction
             //     and a recovery record the configuration's hash; like the
             //     nonce advance, the write is outside the calls' checkpoints and
             //     survives a revert.
-            Self::apply_account_claims(sctx, authorized.account_configs().copied())?;
+            for claim in authorized.account_configs() {
+                Self::apply_account_claim(sctx, claim)?;
+            }
 
             // 3. Install the delegation indicator.
             if let Some(delegation) = &authorized.delegation {
@@ -1155,18 +1163,21 @@ impl TxBaseExecutor {
                 .set_context(sender, payer, Self::sender_actor_id(sender))
                 .map_err(BaseTransactionError::base_tx)?;
 
-            Ok(TxBaseOutcome {
-                sender,
-                payer,
-                gas_limit,
-                sender_intrinsic: intrinsic.sender_intrinsic(),
-                sender_floor: intrinsic.sender_floor(),
-                payer_auth_cost: intrinsic.payer_auth_cost,
-                execution_gas_available,
-                effective: FeeCheck::effective_gas_price(max_fee, max_priority, base_fee),
-                base_fee,
-                bump_protocol_nonce,
-            })
+            Ok((
+                TxBaseOutcome {
+                    sender,
+                    payer,
+                    gas_limit,
+                    sender_intrinsic: intrinsic.sender_intrinsic(),
+                    sender_floor: intrinsic.sender_floor(),
+                    payer_auth_cost: intrinsic.payer_auth_cost,
+                    execution_gas_available,
+                    effective,
+                    base_fee,
+                    bump_protocol_nonce,
+                },
+                prepay,
+            ))
         });
         Self::finish_pre_call(&mut provider, outcome)
     }
@@ -1177,10 +1188,10 @@ impl TxBaseExecutor {
     /// state it read cannot be trusted, and reporting it as an invalid
     /// transaction would wrongly reject the block (or the transaction) instead of
     /// failing the node.
-    fn finish_pre_call<E>(
+    fn finish_pre_call<T, E>(
         provider: &mut JournalStorageProvider<'_>,
-        outcome: Result<TxBaseOutcome, BaseTransactionError>,
-    ) -> Result<TxBaseOutcome, EVMError<E, BaseTransactionError>> {
+        outcome: Result<T, BaseTransactionError>,
+    ) -> Result<T, EVMError<E, BaseTransactionError>> {
         if let Some(error) = provider.take_database_error() {
             return Err(EVMError::Custom(error));
         }
@@ -1212,50 +1223,46 @@ impl TxBaseExecutor {
         Ok(())
     }
 
-    /// Pre-charges the payer the worst-case fee, returning the amount debited.
-    /// The full `gas_limit` (plus payer authentication) is reserved at the
-    /// effective price — alongside the L1 and worst-case operator fee — so the
-    /// `calls` cannot spend gas money. [`Self::settle_fees`] refunds the surplus
-    /// over the billed gas; under gas-limit billing the billed gas is the whole
-    /// reservation, so the gas surplus is zero. Skipped entirely when fee
-    /// charging is disabled.
-    fn prepay<DB>(
-        ctx: &mut BaseContext<DB>,
-        outcome: &TxBaseOutcome,
+    /// Calculates the maximum gas reservation at the effective price, plus L1 and operator fees.
+    fn prepay_amount(
+        chain: &mut L1BlockInfo,
         encoded: &[u8],
+        fastlz_size: Option<u32>,
         spec: BaseSpecId,
-    ) -> Result<U256, EVMError<DB::Error, BaseTransactionError>>
+        max_gas: u64,
+        effective: u128,
+    ) -> Result<U256, BaseTransactionError> {
+        let gas_charge =
+            U256::from(max_gas).checked_mul(U256::from(effective)).ok_or_else(|| {
+                BaseTransactionError::base_tx("Base transaction gas pre-charge overflow")
+            })?;
+        let l1_cost = chain.calculate_tx_l1_cost_with_fastlz_size(encoded, fastlz_size, spec);
+        let operator_cost = chain.operator_fee_charge(encoded, U256::from(max_gas), spec);
+        gas_charge
+            .checked_add(l1_cost)
+            .and_then(|v| v.checked_add(operator_cost))
+            .ok_or_else(|| BaseTransactionError::base_tx("Base transaction pre-charge overflow"))
+    }
+
+    /// Debits the checked reservation before calls can spend it; settlement refunds the surplus.
+    fn debit_prepay<DB>(
+        ctx: &mut BaseContext<DB>,
+        payer: Address,
+        prepay: U256,
+    ) -> Result<(), EVMError<DB::Error, BaseTransactionError>>
     where
         DB: AlloyDatabase,
         BaseContext<DB>:
             BaseContextTr + ContextTr<Db = DB, Tx = BaseTransaction<TxEnv>, Block = BlockEnv>,
     {
-        // Worst-case chargeable gas: the full sender budget plus payer
-        // authentication, both billed at the effective price.
-        let max_gas = FeeCheck::max_chargeable_gas(outcome.gas_limit, outcome.payer_auth_cost);
-        let gas_charge =
-            U256::from(max_gas).checked_mul(U256::from(outcome.effective)).ok_or_else(|| {
-                BaseTransactionError::base_tx("Base transaction gas pre-charge overflow")
-            })?;
-        // `encoded` is the transaction's enveloped bytes, so any cached FastLZ size applies.
-        let fastlz_size = ctx.tx.enveloped_tx_fastlz_size;
-        let l1_cost =
-            ctx.chain_mut().calculate_tx_l1_cost_with_fastlz_size(encoded, fastlz_size, spec);
-        let operator_cost = ctx.chain().operator_fee_charge(encoded, U256::from(max_gas), spec);
-        let prepay = gas_charge
-            .checked_add(l1_cost)
-            .and_then(|v| v.checked_add(operator_cost))
-            .ok_or_else(|| BaseTransactionError::base_tx("Base transaction pre-charge overflow"))?;
-
         let mut payer_acc =
-            ctx.journal_mut().load_account_mut(outcome.payer).map_err(EVMError::Database)?;
+            ctx.journal_mut().load_account_mut(payer).map_err(EVMError::Database)?;
         let balance = *payer_acc.balance();
         let debited = balance
             .checked_sub(prepay)
             .ok_or_else(|| EVMError::Transaction(Self::payer_cannot_pay(balance, prepay)))?;
         payer_acc.set_balance(debited);
-
-        Ok(prepay)
+        Ok(())
     }
 
     /// Dispatches the transaction's `calls` as EVM call frames, phase by phase,
@@ -1901,31 +1908,31 @@ impl TxBaseExecutor {
         }
     }
 
-    /// Checks `claim` against the stored configuration hash of its account and
-    /// returns whether it records its hash.
-    fn check_account_claim(
+    /// Rejects a recovery when its sender has code, including a delegation indicator.
+    fn check_recovery_code(
         sctx: StorageCtx<'_>,
         claim: &AccountConfigClaim,
-    ) -> Result<bool, BaseTransactionError> {
-        let stored = ConfigurableAccountsStorage::new(sctx)
-            .config_hash(claim.account)
-            .map_err(BaseTransactionError::base_tx)?;
-        claim.check(stored).map_err(BaseTransactionError::base_tx)
+    ) -> Result<(), BaseTransactionError> {
+        if claim.requires_no_code() {
+            let code_hash = sctx
+                .with_account_info(claim.account, |info| Ok(info.code_hash))
+                .map_err(BaseTransactionError::base_tx)?;
+            claim.check_code(code_hash).map_err(BaseTransactionError::base_tx)?;
+        }
+        Ok(())
     }
 
-    /// Checks every claim in order and records the hash of each one that is a
-    /// configurable account's first use or a recovery, so a later claim on the
-    /// same account sees it.
-    fn apply_account_claims(
+    /// Applies a claim in order, so a later claim on the same account sees the write.
+    fn apply_account_claim(
         sctx: StorageCtx<'_>,
-        claims: impl IntoIterator<Item = AccountConfigClaim>,
+        claim: &AccountConfigClaim,
     ) -> Result<(), BaseTransactionError> {
-        for claim in claims {
-            if Self::check_account_claim(sctx, &claim)? {
-                ConfigurableAccountsStorage::new(sctx)
-                    .initialize_config_hash(claim.account, claim.config_hash)
-                    .map_err(BaseTransactionError::base_tx)?;
-            }
+        let mut storage = ConfigurableAccountsStorage::new(sctx);
+        let stored = storage.config_hash(claim.account).map_err(BaseTransactionError::base_tx)?;
+        if claim.check(stored).map_err(BaseTransactionError::base_tx)? {
+            storage
+                .initialize_config_hash(claim.account, claim.config_hash)
+                .map_err(BaseTransactionError::base_tx)?;
         }
         Ok(())
     }
@@ -1967,9 +1974,11 @@ mod tests {
     use alloy_primitives::{Address, B256, Bytes, U256, address, bytes, keccak256};
     use alloy_sol_types::SolCall;
     use base_common_consensus::{
-        AccountChange, BaseTxEnvelope, Call, Delegation, Predeploys, TxBase, TxBaseSigned,
+        AccountChange, BaseTxEnvelope, Call, Delegation, Predeploys, TxBase, TxBaseAccountConfig,
+        TxBaseAccountOwner, TxBaseRecoveryAuth, TxBaseSigned,
     };
     use base_common_pq::{PqScheme, PqSigner};
+    use base_common_pq_recovery::test_utils::RecoveryFixture;
     use base_common_precompiles::ITransactionContext;
     use k256::ecdsa::SigningKey;
     use revm::{
@@ -4303,6 +4312,64 @@ mod tests {
         assert!(err.to_string().contains("open payer signature"), "got {err}");
     }
 
+    fn recovery_with_invalid_proof(tx: TxBase, sender: Address) -> TxBaseSigned {
+        let config = TxBaseAccountConfig {
+            salt: B256::ZERO,
+            version: 1,
+            threshold: 1,
+            owners: vec![TxBaseAccountOwner { owner: Address::repeat_byte(0x11), weight: 1 }],
+        };
+        let mut proof = RecoveryFixture::PROOF.to_vec();
+        proof[1000] ^= 1;
+        let auth = TxBaseRecoveryAuth::encode(RecoveryFixture::HASH_ID, &config, &proof);
+        TxBaseSigned::new(TxBase { sender: Some(sender), ..tx }, Bytes::from(auth), Bytes::new())
+    }
+
+    #[test]
+    fn estimation_rejects_recovery_of_a_delegated_sender() {
+        let sender = RecoveryFixture::ACCOUNT;
+        let signed = recovery_with_invalid_proof(RecoveryFixture::tx(), sender);
+        let mut evm = evm_with(settlement_funding(), sender);
+        evm.ctx_mut().cfg.spec = BaseSpecId::new(BaseUpgrade::Zenith);
+        let code = Bytecode::new_eip7702(BENEFICIARY);
+        seed_account_code(&mut evm, sender, code.original_bytes());
+        let mut sim = into_base_tx(&signed);
+        sim.base.caller = sender;
+        sim.base_tx.as_mut().unwrap().mode = TxBaseExecutionMode::Simulate;
+        evm.ctx_mut().tx = sim;
+        let error = TxBaseExecutor::simulate(&mut evm).unwrap_err();
+        assert!(error.to_string().contains("must have no code"), "{error}");
+    }
+
+    #[test]
+    fn recovery_checks_the_full_precharge_before_its_proof() {
+        let sender = RecoveryFixture::ACCOUNT;
+        let tx = TxBase {
+            max_fee_per_gas: u128::from(BASE_FEE),
+            max_priority_fee_per_gas: 0,
+            ..RecoveryFixture::tx()
+        };
+        let gas_charge = U256::from(tx.gas_limit) * U256::from(BASE_FEE);
+        let signed = recovery_with_invalid_proof(tx, sender);
+        let mut scalars = [0; 32];
+        scalars[L1BlockInfo::BASE_FEE_SCALAR_OFFSET..L1BlockInfo::BASE_FEE_SCALAR_OFFSET + 4]
+            .copy_from_slice(&1u32.to_be_bytes());
+        let l1_storage = [
+            (Predeploys::L1_BLOCK_INFO, L1BlockInfo::L1_BASE_FEE_SLOT, U256::from(BASE_FEE)),
+            (
+                Predeploys::L1_BLOCK_INFO,
+                L1BlockInfo::ECOTONE_L1_FEE_SCALARS_SLOT,
+                U256::from_be_bytes(scalars),
+            ),
+        ];
+        for storage in [l1_storage.as_slice(), &[operator_fee_storage()]] {
+            let mut evm = evm_with_accounts_and_storage(gas_charge, sender, &[], storage);
+            evm.ctx_mut().cfg.spec = BaseSpecId::new(BaseUpgrade::Zenith);
+            let error = evm.transact_raw(into_base_tx(&signed)).unwrap_err();
+            assert!(error.to_string().contains("lack of funds"), "{error}");
+        }
+    }
+
     /// Estimation prices a post-quantum sender from its authenticator and blob
     /// length, without verifying it: a correctly sized dummy blob estimates
     /// exactly the spec's authentication cost above a k1 one.
@@ -4319,7 +4386,7 @@ mod tests {
         let mut k1_auth = TxBaseConstants::K1_AUTHENTICATOR.to_vec();
         k1_auth.extend_from_slice(&[0xab; 65]);
         let k1 = estimate(Bytes::from(k1_auth));
-        for (scheme, auth_cost) in [(PqScheme::Falcon512, 30_428), (PqScheme::LeanSphincs, 132_772)]
+        for (scheme, auth_cost) in [(PqScheme::Falcon512, 30_428), (PqScheme::LeanSphincs, 143_772)]
         {
             assert_eq!(
                 estimate(dummy_pq_auth(scheme)) - k1,

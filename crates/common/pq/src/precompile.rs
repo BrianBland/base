@@ -3,10 +3,10 @@ use alloy_primitives::{B256, Bytes};
 use crate::PqScheme;
 
 impl PqScheme {
-    /// Provisional flat gas for the Falcon-512 verify precompile.
+    /// Flat gas for Falcon-512 verification, set at `ECRECOVER` parity (docs/pq/MEASUREMENTS.md §2).
     pub const FALCON512_VERIFY_GAS: u64 = 3_000;
-    /// Provisional flat gas for the leanSPHINCS verify precompile.
-    pub const LEANSPHINCS_VERIFY_GAS: u64 = 6_000;
+    /// Flat gas for leanSPHINCS verification, priced against `ECRECOVER` (docs/pq/MEASUREMENTS.md §2).
+    pub const LEANSPHINCS_VERIFY_GAS: u64 = 17_000;
     /// Flat gas for the SLH-DSA-SHA2-128s verify precompile: `3,000 × t_verify / t_ecrecover`,
     /// rounded up to a thousand. Measured with criterion in release builds on an Apple Silicon Mac
     /// under load average 17 to 29: 642 µs (`pq_signatures`) and 528 µs (`pq_verify` precompile

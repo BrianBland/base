@@ -903,7 +903,7 @@ mod tests {
 
         let transfers = [
             (PqScheme::Falcon512, 3_000),
-            (PqScheme::LeanSphincs, 6_000),
+            (PqScheme::LeanSphincs, 17_000),
             (PqScheme::SlhDsaSha2128s, 103_000),
             (PqScheme::P521, 101_000),
         ]
@@ -1162,12 +1162,12 @@ mod tests {
     /// A block with a 2-of-2 (secp256k1 + Falcon-512) transfer and a 2-of-2
     /// (secp256k1 + leanSPHINCS) transfer executes: each moves its value, is
     /// charged its `gas_limit`, whose authentication term is the spec's 38,408
-    /// and 140,752 gas plus the 20,000-gas creation of the configuration hash a
+    /// and 151,752 gas plus the 20,000-gas creation of the configuration hash a
     /// version-0 configuration may store, and records that hash on first use.
     #[test]
     fn block_with_configurable_account_transfers_executes() {
         let value = 1_000_000u64;
-        let accounts = [(PqScheme::Falcon512, 58_408), (PqScheme::LeanSphincs, 160_752)].map(
+        let accounts = [(PqScheme::Falcon512, 58_408), (PqScheme::LeanSphincs, 171_752)].map(
             |(scheme, auth_cost)| {
                 let k1 = Owner::K1(SigningKey::from_slice(&[0x81; 32]).unwrap());
                 let pq = Owner::Pq(PqSigner::from_seed(scheme, [0x82; 32]));

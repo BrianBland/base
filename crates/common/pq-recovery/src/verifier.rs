@@ -125,8 +125,9 @@ impl RecoveryVerifier {
             return Err(RecoveryError::Parameters);
         }
         reader.take(32)?;
-        reader.u32()?;
-        if reader.u32()? != Self::CONTROL_INCLUSION_DEPTH {
+        if reader.u32()? >= 1 << Self::CONTROL_INCLUSION_DEPTH
+            || reader.u32()? != Self::CONTROL_INCLUSION_DEPTH
+        {
             return Err(RecoveryError::Malformed);
         }
         reader.field_elements(Self::CONTROL_INCLUSION_DEPTH as usize * 8)?;
@@ -235,6 +236,17 @@ mod tests {
         assert_eq!(RecoveryVerifier::verify(&public, &proof), Err(RecoveryError::Malformed));
     }
 
+    #[test]
+    fn a_control_inclusion_index_outside_the_tree_is_rejected() {
+        let mut proof = RecoveryFixture::PROOF.to_vec();
+        let index_offset = proof.len() - 8 * 32 - 8;
+        proof[index_offset + 1] |= 1;
+        assert_eq!(
+            RecoveryVerifier::verify(&RecoveryFixture::public_values(), &proof),
+            Err(RecoveryError::Malformed)
+        );
+    }
+
     thread_local! {
         static LARGEST_ALLOCATION: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     }
@@ -278,12 +290,28 @@ mod tests {
     }
 
     /// Verification ignores `RISC0_DEV_MODE`: with it set, the fixture still
-    /// verifies and a corrupted proof is still rejected, without a panic.
+    /// verifies and a corrupted proof is still rejected, without a panic. The
+    /// test reruns itself in a child process with the variable set, so the
+    /// shared test process's environment is never mutated.
     #[test]
     fn verification_ignores_risc0_dev_mode() {
-        // SAFETY: verification never reads the variable, so concurrent tests
-        // are unaffected.
-        unsafe { std::env::set_var("RISC0_DEV_MODE", "1") };
+        const CHILD: &str = "BASE_RECOVERY_DEV_MODE_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "verifier::tests::verification_ignores_risc0_dev_mode",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("RISC0_DEV_MODE", "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
+            return;
+        }
+        assert_eq!(std::env::var("RISC0_DEV_MODE").as_deref(), Ok("1"));
         let public = RecoveryFixture::public_values();
         assert_eq!(RecoveryVerifier::verify(&public, RecoveryFixture::PROOF), Ok(()));
         let mut flipped = RecoveryFixture::PROOF.to_vec();

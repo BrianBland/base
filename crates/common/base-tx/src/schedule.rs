@@ -107,11 +107,10 @@ impl TxBaseGasSchedule {
     /// `sender_auth_cost`, and `payer_auth_cost` for a sponsored transaction:
     /// one secp256k1 recovery plus one cold SLOAD.
     pub const K1_AUTH_COST: u64 = Self::AUTH_EXEC_K1 + Self::COLD_SLOAD;
-    /// FN-DSA-512 (Falcon-512) verification gas. Provisional: equal to
-    /// `ECRECOVER` until measured.
-    pub const AUTH_EXEC_FALCON512: u64 = 3_000;
-    /// leanSPHINCS verification gas. Provisional until measured.
-    pub const AUTH_EXEC_LEAN_SPHINCS: u64 = 6_000;
+    /// FN-DSA-512 (Falcon-512) verification gas, matching the verify precompile.
+    pub const AUTH_EXEC_FALCON512: u64 = PqScheme::FALCON512_VERIFY_GAS;
+    /// leanSPHINCS verification gas, matching the verify precompile.
+    pub const AUTH_EXEC_LEAN_SPHINCS: u64 = PqScheme::LEANSPHINCS_VERIFY_GAS;
     /// SLH-DSA-SHA2-128s verification gas: the price of its verify precompile, which carries the
     /// measurement.
     pub const AUTH_EXEC_SLH_DSA_SHA2_128S: u64 = PqScheme::SLH_DSA_SHA2_128S_VERIFY_GAS;

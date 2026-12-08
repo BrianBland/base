@@ -705,7 +705,7 @@ mod tests {
 
         for (scheme, cost) in [
             (PqScheme::Falcon512, 3_000),
-            (PqScheme::LeanSphincs, 6_000),
+            (PqScheme::LeanSphincs, 17_000),
             (PqScheme::SlhDsaSha2128s, 103_000),
             (PqScheme::P521, 101_000),
         ] {

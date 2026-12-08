@@ -93,8 +93,8 @@ where
     /// Rejects a transaction the payer would reject as `INVALID_TRANSACTION`, without forwarding
     /// it: one that does not decode, does not leave a payer to co-sign, reuses a nonce, or lacks
     /// a valid sender signature. The sender's signatures or recovery proof are verified last,
-    /// after the stored configuration hash and the nonce, so a stale transaction buys no
-    /// verification.
+    /// after the stored configuration hash, a recovered sender's code and the nonce, so a stale
+    /// or inadmissible transaction buys no verification.
     ///
     /// Execution is left to the payer, which simulates before co-signing and answers a failed
     /// payment with a more specific rejection than the node could, such as
@@ -126,6 +126,12 @@ where
                 PayerRejection::invalid_transaction(error)
             })?;
         }
+        if let Some(account) = transaction.code_checked_account() {
+            transaction.check_sender_code(self.code_hash(account)?).map_err(|error| {
+                debug!(error = %error, "rejected payer_sendTransaction recovered sender code before forward");
+                PayerRejection::invalid_transaction(error)
+            })?;
+        }
         if let Some((sender, nonce_key)) = transaction.nonce_channel() {
             match self.state.nonce(sender, nonce_key).await {
                 Ok(next) => transaction.check_nonce(next).map_err(|error| {
@@ -154,6 +160,18 @@ where
             .map_err(|error| {
                 warn!(error = %error, "failed to read the configuration hash for payer_sendTransaction");
                 PayerRejection::temporarily_unavailable("failed to read the configuration hash")
+            })
+    }
+
+    /// `account`'s code hash in the latest state, zero when it does not exist.
+    fn code_hash(&self, account: Address) -> RpcResult<B256> {
+        self.provider
+            .latest()
+            .and_then(|state| state.basic_account(&account))
+            .map(|account| account.and_then(|account| account.bytecode_hash).unwrap_or_default())
+            .map_err(|error| {
+                warn!(error = %error, "failed to read the sender's code for payer_sendTransaction");
+                PayerRejection::temporarily_unavailable("failed to read the sender's code")
             })
     }
 
@@ -212,7 +230,7 @@ mod tests {
     use base_common_chains::ChainConfig;
     use base_common_consensus::{
         BasePrimitives, BaseTxEnvelope, Call, TxBase, TxBaseAccountConfig, TxBaseAccountOwner,
-        TxBaseConfigAuth, TxBaseConstants, TxBaseSigned,
+        TxBaseConfigAuth, TxBaseConstants, TxBaseRecoveryAuth, TxBaseSigned,
     };
     use base_execution_chainspec::{BaseChainSpec, BaseChainSpecBuilder};
     use base_test_utils::build_test_genesis_everest;
@@ -515,6 +533,48 @@ mod tests {
         api.send_transaction(send_request()).await.unwrap();
 
         mock.assert_calls(1);
+    }
+
+    #[tokio::test]
+    async fn rejects_recovery_of_a_sender_with_code_before_verifying_the_proof() {
+        let sender = Address::repeat_byte(0x55);
+        let mut genesis = build_test_genesis_everest();
+        genesis.config.chain_id = ChainConfig::mainnet().chain_id;
+        genesis.config.extra_fields.get_mut("base").unwrap()["zenith"] = 0.into();
+        let provider = MockEthProvider::<BasePrimitives>::new()
+            .with_chain_spec(Arc::new(BaseChainSpec::from_genesis(genesis)))
+            .with_genesis_block();
+        provider.add_account(
+            sender,
+            ExtendedAccount::new(0, U256::ZERO).with_bytecode(Bytes::from_static(&[0])),
+        );
+        let api = PayerApiImpl::new(
+            provider,
+            SequencerClient::new_http_with_headers("http://127.0.0.1:9", vec![]).unwrap(),
+            passing_state(),
+        );
+        let tx = TxBase {
+            chain_id: ChainConfig::mainnet().chain_id,
+            sender: Some(sender),
+            payer: Some(Address::repeat_byte(0xaa)),
+            ..Default::default()
+        };
+        let config = TxBaseAccountConfig {
+            salt: B256::ZERO,
+            version: 1,
+            threshold: 1,
+            owners: vec![TxBaseAccountOwner { owner: Address::repeat_byte(0x22), weight: 1 }],
+        };
+        let signed = TxBaseSigned::new(
+            tx,
+            Bytes::from(TxBaseRecoveryAuth::encode(1, &config, &[1])),
+            Bytes::new(),
+        );
+        let request = json!({ "transaction": hex::encode_prefixed(BaseTxEnvelope::Base(signed).encoded_2718()) });
+        let error = api.send_transaction(request).await.expect_err("coded sender");
+        let data = rejection_data(&error);
+        assert_eq!(data["code"], "INVALID_TRANSACTION");
+        assert!(data["reason"].as_str().unwrap().contains("must have no code"), "{data}");
     }
 
     /// A configurable sender is checked against its stored configuration hash

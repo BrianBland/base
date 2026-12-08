@@ -138,6 +138,38 @@ impl ResolvedSender {
             Err(TxAuthError::ResolvedSenderMismatch)
         }
     }
+
+    /// Resolves the payer of `signed` without authenticating a named payer:
+    /// this sender for self-pay, the named payer, or the signer of an open
+    /// payer's `payer_auth`, which its recovery authenticates.
+    ///
+    /// # Errors
+    /// Returns [`TxAuthError::ResolvedSenderMismatch`] when this sender was
+    /// resolved from a different transaction, and [`TxAuthError::PayerRecovery`]
+    /// when an open payer's `payer_auth` does not recover a signer.
+    pub fn resolve_payer(&self, signed: &TxBaseSigned) -> Result<ResolvedPayer, TxAuthError> {
+        self.check_resolved_from(signed)?;
+        let account =
+            signed.resolved_payer(self.account).map_err(|_| TxAuthError::PayerRecovery)?;
+        Ok(ResolvedPayer { sender: *self, account })
+    }
+}
+
+/// The sender and payer accounts of a signed Base transaction, resolved but
+/// not yet authenticated, except that an open payer's recovery is its
+/// authentication: [`TransactionAuthorizer::authorize_with_payer`] does not
+/// recover it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedPayer {
+    sender: ResolvedSender,
+    account: Address,
+}
+
+impl ResolvedPayer {
+    /// The resolved payer account.
+    pub const fn account(&self) -> Address {
+        self.account
+    }
 }
 
 /// Authorizes signed Base transactions.
@@ -190,36 +222,57 @@ impl TransactionAuthorizer {
     ) -> Result<AuthorizedTransaction, TxAuthError> {
         sender.check_resolved_from(signed)?;
         Self::check(signed, features)?;
+        Self::authorize_checked(signed, sender.resolve_payer(signed)?, features)
+    }
+
+    /// [`Self::authorize`] for a transaction whose payer the caller already
+    /// resolved, so an open payer's signature is recovered only once.
+    ///
+    /// # Errors
+    /// As [`Self::authorize`]; [`TxAuthError::ResolvedSenderMismatch`] when
+    /// `payer` was resolved from a different transaction.
+    pub fn authorize_with_payer(
+        signed: &TxBaseSigned,
+        payer: ResolvedPayer,
+        features: TxAuthFeatures,
+    ) -> Result<AuthorizedTransaction, TxAuthError> {
+        payer.sender.check_resolved_from(signed)?;
+        Self::check(signed, features)?;
+        Self::authorize_checked(signed, payer, features)
+    }
+
+    /// Authorizes `signed`, whose shape has been checked and whose sender and
+    /// payer were resolved from it.
+    fn authorize_checked(
+        signed: &TxBaseSigned,
+        payer: ResolvedPayer,
+        features: TxAuthFeatures,
+    ) -> Result<AuthorizedTransaction, TxAuthError> {
         let tx = signed.tx();
-        let resolved = sender;
-        let sender = resolved.account;
+        let sender = payer.sender.account;
 
         // The payer first: its authentication is cheap, and a recovery
         // naming a payer that did not sign buys no proof verification.
-        let (payer, payer_config) = match tx.payer {
-            None => (sender, None),
-            Some(_) if tx.is_open_payer() => {
-                let payer = TxBaseSigned::recover_raw_k1(
-                    tx.payer_signature_hash(sender),
-                    signed.payer_auth(),
-                )
-                .map_err(|_| TxAuthError::PayerRecovery)?;
-                (payer, Self::k1_claim(payer, features))
-            }
-            Some(account) => (
+        let payer_config = match tx.payer {
+            None => None,
+            Some(_) if tx.is_open_payer() => Self::k1_claim(payer.account, features),
+            Some(account) => Self::authenticate_named(
                 account,
-                Self::authenticate_named(
-                    account,
-                    tx.payer_signature_hash(sender),
-                    signed.payer_auth(),
-                    features,
-                )?,
-            ),
+                tx.payer_signature_hash(sender),
+                signed.payer_auth(),
+                features,
+            )?,
         };
 
-        let sender_config = Self::authenticate_sender(signed, resolved, features)?;
+        let sender_config = Self::authenticate_sender(signed, payer.sender, features)?;
         let delegation = Self::delegation(signed, sender)?;
-        Ok(AuthorizedTransaction { sender, payer, delegation, sender_config, payer_config })
+        Ok(AuthorizedTransaction {
+            sender,
+            payer: payer.account,
+            delegation,
+            sender_config,
+            payer_config,
+        })
     }
 
     /// Authorizes only the sender of `signed`, whose sender was resolved as
@@ -1294,6 +1347,33 @@ mod tests {
 
     /// `PqTransactionAuth` and `PqAccountRecovery` active.
     const RECOVERY: TxAuthFeatures = TxAuthFeatures { pq_auth: true, account_recovery: true };
+
+    /// An open payer resolved ahead of authorization is the authorized payer,
+    /// and a payer resolved from another transaction is refused.
+    #[test]
+    fn authorization_uses_a_payer_resolved_from_the_same_transaction() {
+        let sender_key = key(0x62);
+        let payer_key = key(0x63);
+        let sender = addr(&sender_key);
+        let open_payer = |nonce| {
+            let tx = TxBase {
+                nonce_sequence: nonce,
+                ..tx_with(Some(sender), Some(TxBaseConstants::OPEN_PAYER), Vec::new())
+            };
+            let sender_auth = auth_blob(K1, &sig(&sender_key, tx.sender_signature_hash()));
+            let payer_auth = Bytes::from(sig(&payer_key, tx.payer_signature_hash(sender)));
+            TxBaseSigned::new(tx, sender_auth, payer_auth)
+        };
+        let (first, second) = (open_payer(0), open_payer(1));
+        let payer = ResolvedSender::resolve(&first).unwrap().resolve_payer(&first).unwrap();
+        assert_eq!(payer.account(), addr(&payer_key));
+        let authorized = TransactionAuthorizer::authorize_with_payer(&first, payer, RECOVERY);
+        assert_eq!(authorized.unwrap().payer, addr(&payer_key));
+        assert_eq!(
+            TransactionAuthorizer::authorize_with_payer(&second, payer, RECOVERY),
+            Err(TxAuthError::ResolvedSenderMismatch)
+        );
+    }
 
     /// With `PqAccountRecovery` active, every account authenticated by its own
     /// secp256k1 key carries a claim that its key is not retired: a bare

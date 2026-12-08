@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use base_common_chains::{BaseFeature, ChainConfig, Upgrades};
-use base_execution_base_tx::TxAuthFeatures;
+use base_execution_base_tx::{RecoveryVerifierMissing, TxAuthFeatures};
 use base_execution_chainspec::BaseChainSpec;
 use reth_cli::chainspec::{ChainSpecParser, parse_genesis};
 use reth_ethereum_forks::ForkCondition;
@@ -29,6 +29,13 @@ impl ChainSpecParser for BaseChainSpecParser {
 /// A chain that schedules `PqAccountRecovery` is refused when this build cannot verify recovery
 /// proofs ([`TxAuthFeatures::require_recovery_verifier`]), so no running node disagrees on it.
 pub fn chain_value_parser(s: &str) -> eyre::Result<Arc<BaseChainSpec>, eyre::Error> {
+    resolve_chain(s, TxAuthFeatures::require_recovery_verifier)
+}
+
+fn resolve_chain(
+    s: &str,
+    check_verifier: impl FnOnce(bool) -> Result<(), RecoveryVerifierMissing>,
+) -> eyre::Result<Arc<BaseChainSpec>> {
     let spec = match BaseChainSpec::parse_chain(s) {
         Some(base_chain_spec) => base_chain_spec,
         None => Arc::new(BaseChainSpec::try_from_genesis(parse_genesis(s)?)?),
@@ -36,7 +43,7 @@ pub fn chain_value_parser(s: &str) -> eyre::Result<Arc<BaseChainSpec>, eyre::Err
     let recovery_scheduled = spec
         .fork_condition(BaseFeature::PqAccountRecovery.activation_upgrade())
         != ForkCondition::Never;
-    TxAuthFeatures::require_recovery_verifier(recovery_scheduled)?;
+    check_verifier(recovery_scheduled)?;
     Ok(spec)
 }
 
@@ -55,6 +62,20 @@ mod tests {
                 "Failed to parse {chain}"
             );
         }
+    }
+
+    #[test]
+    fn resolving_a_recovery_chain_requires_the_verifier() {
+        let scheduled = r#"{"config":{"chainId":8453,"base":{"zenith":1000000}}}"#;
+        let unscheduled = r#"{"config":{"chainId":8453}}"#;
+        let missing = |scheduled| {
+            if scheduled { Err(RecoveryVerifierMissing) } else { Ok(()) }
+        };
+        assert!(chain_value_parser(scheduled).is_ok());
+        assert!(chain_value_parser(unscheduled).is_ok());
+        let error = resolve_chain(scheduled, missing).unwrap_err();
+        assert!(error.downcast_ref::<RecoveryVerifierMissing>().is_some(), "{error}");
+        assert!(resolve_chain(unscheduled, missing).is_ok());
     }
 
     #[rstest]

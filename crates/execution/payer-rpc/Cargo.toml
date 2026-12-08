@@ -41,6 +41,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 # base
+base-execution-base-tx = { workspace = true, features = ["pq-recovery"] }
 base-node-runner = { workspace = true, features = ["test-utils"] }
 base-execution-chainspec.workspace = true
 base-test-utils.workspace = true

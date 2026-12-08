@@ -13,7 +13,7 @@ use crate::env::{FUNDING, PqTestEnv, TRANSFER, Transfer};
 
 #[rstest]
 #[case(PqScheme::Falcon512, 3_000, 1_583)]
-#[case(PqScheme::LeanSphincs, 6_000, 7_792)]
+#[case(PqScheme::LeanSphincs, 17_000, 7_792)]
 #[tokio::test(flavor = "current_thread")]
 async fn named_sender_executes_and_derives(
     #[case] scheme: PqScheme,

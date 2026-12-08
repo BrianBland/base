@@ -59,13 +59,15 @@ impl ValidityAuthorization {
         mode: ValiditySignatureMode,
     ) -> Result<TransactionValidity, ValidityAuthorizationError> {
         mode.check(!sidecar.validity.is_empty(), sidecar.validity_signature.as_ref())?;
+        if sidecar.validity_signature.is_some()
+            && tx.as_base_tx().is_some_and(|signed| !Self::is_secp256k1_sender(signed))
+        {
+            return Err(ValidityAuthorizationError::NonSecp256k1Sender);
+        }
         if mode != ValiditySignatureMode::Off
             && let Some(signature) = &sidecar.validity_signature
         {
             let chain_id = tx.chain_id().ok_or(ValidityAuthorizationError::MissingChainId)?;
-            if tx.as_base_tx().is_some_and(|signed| !Self::is_secp256k1_sender(signed)) {
-                return Err(ValidityAuthorizationError::NonSecp256k1Sender);
-            }
             if signature.normalize_s().is_some() {
                 return Err(ValidityAuthorizationError::InvalidSignature);
             }
@@ -324,9 +326,27 @@ mod tests {
             verify(&configured, &predicates(), Some(&signature)),
             Err(ValidityAuthorizationError::NonSecp256k1Sender)
         );
+        assert_eq!(
+            ValidityAuthorization::validate_recovered(
+                &configured,
+                TransactionValidity { validity: predicates(), validity_signature: Some(signature) },
+                ValiditySignatureMode::Off,
+            ),
+            Err(ValidityAuthorizationError::NonSecp256k1Sender)
+        );
         let own_key = base_tx(Vec::new());
         let signature = sign(&signer, &own_key, &predicates());
         assert_eq!(verify(&own_key, &predicates(), Some(&signature)), Ok(()));
+        let sidecar =
+            TransactionValidity { validity: predicates(), validity_signature: Some(signature) };
+        assert_eq!(
+            ValidityAuthorization::validate_recovered(
+                &own_key,
+                sidecar.clone(),
+                ValiditySignatureMode::Off
+            ),
+            Ok(sidecar)
+        );
     }
 
     #[test]

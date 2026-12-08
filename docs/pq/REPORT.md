@@ -57,7 +57,7 @@ precompiles cost to use from Solidity.
 | Operation | Suggested | Now in code |
 |---|---|---|
 | Falcon-512 verification (precompile and transaction auth) | 3,000 | 3,000 |
-| leanSPHINCS verification | 17,000 | 6,000 |
+| leanSPHINCS verification | 17,000 | 17,000 |
 | Each byte of a PQ auth blob | 16 | 16 |
 | First use of a configurable account (new storage slot) | 20,000 | not charged |
 | Recovery proof verification | 1,800,000 | not merged |
@@ -246,7 +246,6 @@ Found while building and running this, beyond the features themselves.
 - **The recovery prover's zero-knowledge claim** rests on the builder's reading of RISC Zero's source and
   documentation; it was not checked independently, and RISC Zero itself calls the property unproven. The
   program identifier pinned in the node comes from a non-reproducible macOS build.
-- **Gas constants in the code are still provisional** for leanSPHINCS.
 - **Signature aggregation is not in consensus.** Recursive merging of proofs was measured only under heavy
   machine load.
 - **Load tests ran with the load generator, another benchmark and a mainnet node on the same machine.**

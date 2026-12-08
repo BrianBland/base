@@ -22,8 +22,8 @@ pub use config_claim::{AccountClaimKind, AccountConfigClaim};
 
 mod transaction;
 pub use transaction::{
-    AuthorizedTransaction, RecoveryVerifierMissing, ResolvedSender, TransactionAuthorizer,
-    TxAuthFeatures,
+    AuthorizedTransaction, RecoveryVerifierMissing, ResolvedPayer, ResolvedSender,
+    TransactionAuthorizer, TxAuthFeatures,
 };
 
 mod fee;

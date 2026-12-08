@@ -81,6 +81,20 @@ impl PayerTransaction {
         })
     }
 
+    /// The account that must have no code for the sender's authorization to
+    /// hold: a recovered sender, checked with [`Self::check_sender_code`].
+    pub fn code_checked_account(&self) -> Option<Address> {
+        self.sender_claim.filter(AccountConfigClaim::requires_no_code).map(|claim| claim.account)
+    }
+
+    /// Rejects this transaction when its sender is recovered but has code,
+    /// whose hash in the latest state is `code_hash`, as inclusion would.
+    pub fn check_sender_code(&self, code_hash: B256) -> Result<(), PayerTransactionError> {
+        self.sender_claim.map_or(Ok(()), |claim| {
+            claim.check_code(code_hash).map_err(PayerTransactionError::from)
+        })
+    }
+
     /// The sender and `nonce_key` whose nonce this transaction uses, or `None` for a nonce-free
     /// transaction, which relies on its expiry instead.
     pub fn nonce_channel(&self) -> Option<(Address, U256)> {

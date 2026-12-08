@@ -46,7 +46,7 @@ In a browser (WebAssembly build of the same crates, headless Chrome on the Mac, 
 Criterion on the precompile entry point with valid inputs, same run as `ECRECOVER`. Source:
 `crates/common/precompiles/benches/pq_verify.rs`.
 
-| Precompile | devbox (two runs) | Mac (load about 30) | Gas today |
+| Precompile | devbox (two runs) | Mac (load about 30) | Gas during benchmark |
 |---|---|---|---|
 | `ECRECOVER` | 23.0 to 23.3 µs | 19.5 µs | 3,000 |
 | `P256VERIFY` | 131.9 to 133.1 µs | 172.6 µs | 6,900 |
@@ -60,12 +60,11 @@ Priced by time against `ECRECOVER` (3,000 gas):
 | Operation | devbox | Mac | Suggested | Why |
 |---|---|---|---|---|
 | Falcon-512 verification | 985 gas | 3,220 gas | **3,000** | Parity with `ECRECOVER` covers the slower machine. About 1,000 would be justified on x86 alone |
-| leanSPHINCS verification | 16,800 gas | 15,450 gas | **17,000** | The provisional 6,000 underprices it by almost 3 times |
+| leanSPHINCS verification | 16,800 gas | 15,450 gas | **17,000** | The former provisional 6,000 underpriced it by almost 3 times |
 
 `P256VERIFY` takes the same time as leanSPHINCS verification and is priced at 6,900, so by that precedent
 leanSPHINCS would be about 6,800 and Falcon-512 about 400. The `ECRECOVER` anchor is the conservative one
-and is what the table recommends. The constants in the code are still the provisional ones; changing them
-is queued behind the account-recovery work, which edits the same files.
+and is the basis for the adopted 3,000 (Falcon-512) and 17,000 (leanSPHINCS) prices.
 
 Transaction authentication (SPEC section 3) charges the same verification gas plus 2,100 and 16 gas per
 byte of the auth blob. The per-byte charge dominates:

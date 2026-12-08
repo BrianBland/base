@@ -346,12 +346,16 @@ pub struct BaseTransactionValidator<Client, Tx, Evm> {
     /// the operator allowlist, so it needs no eviction.
     allowlisted_validations: Arc<RwLock<AddressSet>>,
     /// Configuration-hash slots claimed by validations since they last
-    /// changed, each with the number of validations that registered it, so a
-    /// write to one advances [`Self::limit_class_generation`]. A validation
-    /// registers its slots before it reads state and releases them when it
-    /// fails; the map is cleared (advancing the generation) when it outgrows
+    /// changed, so a write to one advances [`Self::limit_class_generation`].
+    /// Each slot's entry holds the generation it was created at, which a
+    /// validation's registration token records, and the number of validations
+    /// that registered it. A validation registers its slots before it reads
+    /// state and releases its tokens when it fails; a token releases only the
+    /// entry it registered, not one recreated after an invalidation. The
+    /// map is cleared (advancing the generation) by the next
+    /// [`Self::invalidate_limit_classes`] once it outgrows
     /// [`Self::MAX_CONFIG_VALIDATIONS`].
-    config_validations: Arc<RwLock<alloy_primitives::map::B256Map<usize>>>,
+    config_validations: Arc<RwLock<alloy_primitives::map::B256Map<(u64, usize)>>>,
     /// Advanced whenever a canonical state change may invalidate a limit
     /// classification captured by an in-flight validation.
     limit_class_generation: Arc<AtomicU64>,
@@ -473,10 +477,18 @@ impl<Client, Tx, Evm> BaseTransactionValidator<Client, Tx, Evm> {
     /// change: ordinary balance churn, the vast majority, is unrelated to any
     /// book and must not advance the generation and bounce unrelated
     /// admissions, which fail as stale.
+    ///
+    /// Also resets configuration-hash tracking that outgrew
+    /// [`Self::MAX_CONFIG_VALIDATIONS`]. The pool calls this under its
+    /// admission lock, so every generation change is serialized with
+    /// admission.
     pub fn invalidate_limit_classes(&self, diffs: &[crate::AccountStateDiff]) {
         let mut validations = self.allowlisted_validations.write();
         let mut config_validations = self.config_validations.write();
-        let mut changed = false;
+        let mut changed = config_validations.len() > Self::MAX_CONFIG_VALIDATIONS;
+        if changed {
+            config_validations.clear();
+        }
         for diff in diffs {
             if diff.balance.is_some() && validations.remove(&diff.address) {
                 changed = true;
@@ -507,28 +519,35 @@ impl<Client, Tx, Evm> BaseTransactionValidator<Client, Tx, Evm> {
 
     /// Registers the slots of `claims` before a validation reads state, so a
     /// write that lands after the read advances the generation and makes the
-    /// admission stale. Past [`Self::MAX_CONFIG_VALIDATIONS`] slots the
-    /// tracking is reset and the generation advanced, which re-validates every
-    /// in-flight admission instead of growing without bound.
-    fn register_config_validations(&self, claims: &[AccountConfigClaim]) {
+    /// admission stale. Returns the registration's tokens: each slot with the
+    /// generation its entry was created at.
+    ///
+    /// Every generation change holds the `config_validations` lock, so an
+    /// entry removed by an invalidation or a reset is never recreated with
+    /// the generation an outstanding token records.
+    fn register_config_validations(&self, claims: &[AccountConfigClaim]) -> Vec<(B256, u64)> {
         let mut validations = self.config_validations.write();
-        for slot in Self::claim_slots(claims) {
-            *validations.entry(slot).or_default() += 1;
-        }
-        if validations.len() > Self::MAX_CONFIG_VALIDATIONS {
-            validations.clear();
-            self.limit_class_generation.fetch_add(1, Ordering::Release);
-        }
+        let generation = self.limit_class_generation();
+        Self::claim_slots(claims)
+            .map(|slot| {
+                let entry = validations.entry(slot).or_insert((generation, 0));
+                entry.1 += 1;
+                (slot, entry.0)
+            })
+            .collect()
     }
 
-    /// Releases the slots a failed validation registered.
-    fn release_config_validations(&self, claims: &[AccountConfigClaim]) {
+    /// Releases the registration of a failed validation: each token
+    /// decrements its own entry, and leaves a slot's newer entry alone.
+    fn release_config_validations(&self, tokens: &[(B256, u64)]) {
         let mut validations = self.config_validations.write();
-        for slot in Self::claim_slots(claims) {
-            if let Some(count) = validations.get_mut(&slot) {
-                *count -= 1;
-                if *count == 0 {
-                    validations.remove(&slot);
+        for (slot, created) in tokens {
+            if let Some(entry) = validations.get_mut(slot)
+                && entry.0 == *created
+            {
+                entry.1 -= 1;
+                if entry.1 == 0 {
+                    validations.remove(slot);
                 }
             }
         }
@@ -542,7 +561,8 @@ impl<Client, Tx, Evm> BaseTransactionValidator<Client, Tx, Evm> {
     /// Resets classification tracking after a state-diff feed gap.
     pub fn clear_limit_classes(&self) {
         self.allowlisted_validations.write().clear();
-        self.config_validations.write().clear();
+        let mut config_validations = self.config_validations.write();
+        config_validations.clear();
         self.limit_class_generation.fetch_add(1, Ordering::Release);
     }
 }
@@ -816,7 +836,7 @@ where
             .resolved_payer(sender)
             .map_err(|_| Self::map_tx_auth_error(TxAuthError::PayerRecovery))?;
         let claims = Self::claims_of(signed, sender, Some(payer), features);
-        self.register_config_validations(&claims);
+        let registration = self.register_config_validations(&claims);
         let validation = self.validate_base_tx_against_state(
             signed,
             resolved_sender,
@@ -826,7 +846,7 @@ where
             classification_generation,
         );
         if validation.is_err() {
-            self.release_config_validations(&claims);
+            self.release_config_validations(&registration);
         }
         validation
     }
@@ -2873,6 +2893,59 @@ mod tests {
         assert_eq!(validator.tracked_config_validations(), 0);
         validator.validate_base_tx_full(&signed_by(&funded)).expect("funded");
         assert_eq!(validator.tracked_config_validations(), 1);
+    }
+
+    /// A validation whose slot was invalidated, failing after another
+    /// validation registered the same slot again, releases only its own
+    /// registration: a later write to the slot still advances the generation.
+    #[test]
+    fn a_stale_registration_does_not_release_a_newer_one() {
+        let account = Address::repeat_byte(0x61);
+        let validator = build_test_validator_with_spec_and_account(
+            zenith_chain_spec(),
+            account,
+            funded_account(),
+        );
+        let claims = [AccountConfigClaim::secp256k1_key(account)];
+        let write = crate::AccountStateDiff {
+            changed_slots: vec![(
+                B256::from(ConfigurableAccountsStorage::config_hash_slot(account)),
+                U256::from(1),
+            )],
+            ..crate::AccountStateDiff::new(ConfigurableAccountsStorage::ADDRESS)
+        };
+        let first = validator.register_config_validations(&claims);
+        validator.invalidate_limit_classes(core::slice::from_ref(&write));
+        validator.register_config_validations(&claims);
+        validator.release_config_validations(&first);
+        assert_eq!(validator.tracked_config_validations(), 1);
+        let generation = validator.limit_class_generation();
+        validator.invalidate_limit_classes(&[write]);
+        assert_ne!(validator.limit_class_generation(), generation);
+    }
+
+    /// Registering past [`BaseTransactionValidator::MAX_CONFIG_VALIDATIONS`]
+    /// does not advance the generation during validation; the next
+    /// canonical-state invalidation, which the pool runs under its admission
+    /// lock, resets the tracking and advances it.
+    #[test]
+    fn config_validation_overflow_resets_at_the_next_invalidation() {
+        let validator = build_test_validator_with_spec_and_account(
+            zenith_chain_spec(),
+            Address::repeat_byte(0x61),
+            funded_account(),
+        );
+        let claims: Vec<_> = (0..=TestValidator::MAX_CONFIG_VALIDATIONS as u64)
+            .map(|index| {
+                AccountConfigClaim::secp256k1_key(Address::left_padding_from(&index.to_be_bytes()))
+            })
+            .collect();
+        let generation = validator.limit_class_generation();
+        validator.register_config_validations(&claims);
+        assert_eq!(validator.limit_class_generation(), generation);
+        validator.invalidate_limit_classes(&[]);
+        assert_ne!(validator.limit_class_generation(), generation);
+        assert_eq!(validator.tracked_config_validations(), 0);
     }
 
     /// Seed-ownership recovery against the real proof of `RecoveryFixture`.

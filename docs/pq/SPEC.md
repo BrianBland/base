@@ -118,11 +118,11 @@ auth_cost(config)  = 2,100 + CONFIG_SLOAD_COST + AUTH_BYTE_COST * len(auth blob)
 auth_cost(recovery) = RECOVERY_VERIFY_GAS + 2,100 + CONFIG_STORE_COST + AUTH_BYTE_COST * len(auth blob)
 ```
 
-| Constant | Provisional value | Basis |
+| Constant | Value | Basis |
 |---|---|---|
 | `AUTH_EXEC[k1]` | 3,000 | `ECRECOVER` |
-| `AUTH_EXEC[falcon512]` | 3,000 | set to `3,000 × t_verify / t_ecrecover` after measurement |
-| `AUTH_EXEC[leansphincs]` | 6,000 | same |
+| `AUTH_EXEC[falcon512]` | 3,000 | retained at `ECRECOVER` parity based on [measurements §2](MEASUREMENTS.md#2-verify-precompiles-and-suggested-gas) |
+| `AUTH_EXEC[leansphincs]` | 17,000 | measured relative to `ECRECOVER` (same reference) |
 | `AUTH_EXEC[slhdsa-sha2-128s]` | 103,000 | measured: 642 µs per verification against 18.7 µs for `ECRECOVER` |
 | `AUTH_EXEC[p521]` | 101,000 | measured: 630 µs per verification against 18.7 µs for `ECRECOVER` |
 | `AUTH_BYTE_COST` | 16 | EIP-2028 non-zero calldata byte; PQ auth bytes are high-entropy |
@@ -233,8 +233,10 @@ A pooled transaction watches the stored hash of every account it claims. A write
 against the claim: an account's queued transactions survive its first transaction storing the hash they
 expect, and are dropped when the configuration is changed away. A write that lands between a
 transaction's validation and its admission makes the admission stale, and it is re-validated: the
-claimed slots are registered before the validation reads state, released when the validation fails, and
-the registry is reset (re-validating every in-flight admission) when it exceeds 65,536 slots.
+claimed slots are registered before the validation reads state and released when the validation fails;
+a failed validation releases only its own registration, never one made for the same slot after a write
+invalidated its own. A registry that exceeds 65,536 slots is reset (re-validating every in-flight
+admission) at the next canonical state update, serialized with admission.
 
 Configurable-account authorization is gated on `PqTransactionAuth`. Before it, the authenticator is
 `UnsupportedAuthenticator` and the precompile address is an empty account.
@@ -242,8 +244,8 @@ Configurable-account authorization is gated on `PqTransactionAuth`. Before it, t
 Example (2-of-2 with one secp256k1 owner and one PQ owner, both weight 1, threshold 2, signatures in
 ascending owner order, version 1): the Falcon-512 blob is 1,763 bytes and costs
 `2,100 + 2,100 + 16 × 1,763 + 3,000 + 3,000 = 38,408` gas; the leanSPHINCS blob is 7,972 bytes and
-costs `2,100 + 2,100 + 16 × 7,972 + 3,000 + 6,000 = 140,752` gas. At version 0 each costs
-`CONFIG_STORE_COST` more: 58,408 and 160,752.
+costs `2,100 + 2,100 + 16 × 7,972 + 3,000 + 17,000 = 151,752` gas. At version 0 each costs
+`CONFIG_STORE_COST` more: 58,408 and 171,752.
 
 ### Changing the configuration
 
@@ -277,10 +279,10 @@ configurable accounts, and accepts only the Falcon-512 and leanSPHINCS precompil
 
 ## 5. Verify precompiles
 
-| Address | Scheme | Input | Gas (provisional for `0x0201` and `0x0202`) |
+| Address | Scheme | Input | Gas |
 |---|---|---|---|
 | `0x…0201` | Falcon-512 | `message(32) || public_key(897) || signature(666)` = 1595 bytes | 3,000 |
-| `0x…0202` | leanSPHINCS | `message(32) || public_key(32) || signature(7740)` = 7804 bytes | 6,000 |
+| `0x…0202` | leanSPHINCS | `message(32) || public_key(32) || signature(7740)` = 7804 bytes | 17,000 |
 | `0x…0203` | SLH-DSA-SHA2-128s | `message(32) || public_key(32) || signature(7856)` = 7920 bytes | 103,000 |
 | `0x…0205` | P-521 ECDSA | `message(32) || public_key(67) || signature(132)` = 231 bytes | 101,000 |
 
@@ -480,7 +482,7 @@ A BIP-39 seed is a BIP-32 seed, so the holder of a mnemonic can also prove `hash
 derives, at about 1/68 of the proving cost.
 
 Public values, committed as 61 bytes: `account(20) || new_owner(32) || be64(chain_id) || hash_id(1)`, where
-`new_owner` commits to the configurable account (section 4) that takes over and to the transaction that
+`new_owner` commits to the configurable account (section 4) that takes over and to the transaction body that
 carries the proof:
 
 ```text
@@ -492,9 +494,10 @@ every body field: chain id, the named sender, the nonce key and sequence, the va
 the gas limit, the account changes, the calls, the metadata and the payer. It does not cover the auth
 blobs: `sender_auth` carries the proof and `new_config` (bound through `config_hash`) and `hash_id`
 (a public value); `payer_auth` is the payer's own signature over the payer signature hash, which covers
-the same body. A proof therefore authorizes one transaction: anyone who sees a pending recovery can only
-resubmit that same transaction, and a changed nonce, fee, call or payer needs a new proof. The proof is
-made after the nonce and fees are fixed, so a wallet shows the user the exact transaction first.
+the same body. A changed nonce, fee, call, named payer or payer mode needs a new proof. The proof
+does not bind the signed envelope or its transaction hash: in open payer mode, the body commits only
+to that mode, and a different sponsor can sign it, changing the resolved payer and transaction hash.
+The proof is made after the nonce and fees are fixed, so a wallet shows the user the exact body first.
 
 **Transaction.** A Base transaction whose named sender is the account being recovered, with
 
@@ -512,8 +515,9 @@ payer RPC):
    `UnsupportedAuthenticator`. Before `PqAccountRecovery` it is `UnsupportedAuthenticator`.
 2. Nonce, gas floor and per-transaction gas cap.
 3. Payer: resolved without verification (the sender for self-pay, the named payer, or an open payer by
-   one secp256k1 recovery), the fee caps, and its balance covering the worst-case fee (in the pool, with
-   the L1 fee).
+   one secp256k1 recovery), the fee caps, and its balance covering the worst-case fee. In block execution,
+   the payer must also cover the actual precharge (gas at the effective price plus L1 and operator fees)
+   before verification.
 4. State: the sender has **no** stored configuration hash (`AccountAlreadyConfigured` otherwise). Recovery
    is one-time: anyone can replay the public proof, and without this rule a replay would reset the account
    to the first recovery's owners after the real owner rotated them. The payer's claim (a secp256k1 payer:
@@ -523,7 +527,7 @@ payer RPC):
    (`RecoveryAccountHasCode`). Code or a delegate that trusts the old key would keep acting for the
    account after recovery; the holder clears a delegation (with the old key) before recovering. A
    delegation entry in the recovery's own `account_changes` is bound by the proof and installed after the
-   recovery.
+   recovery. Estimation and the payer RPC also enforce the no-code check.
 6. Payer authentication: a named payer's signature (any authenticator of section 3) is verified.
 7. Proof: the node keeps a table of allowed `(system, program_id)` pairs. Only `system = 1` (RISC Zero
    3.1 succinct, `program_id` = the guest image ID) is registered. The proof must verify for
@@ -531,7 +535,7 @@ payer RPC):
    `new_owner` recomputed from the transaction being validated (`InvalidRecoveryProof` otherwise,
    including an unknown `system`). Before verification the receipt's encoding is checked: it is a borsh
    `SuccinctReceipt` with its claim pruned to a digest, `hashfn = "poseidon2"`, a control-inclusion path
-   of depth 8, every declared length backed by input bytes, and every seal word, the control id and every
+   of depth 8 with an index below 256, every declared length backed by input bytes, and every seal word, the control id and every
    inclusion digest word a reduced BabyBear element; anything else is rejected without reaching RISC Zero.
    Verification reads no environment variable (`RISC0_DEV_MODE` has no effect), and a panic inside RISC
    Zero is an invalid proof. The pinned image ID comes from a local, non-reproducible guest build and
@@ -556,17 +560,23 @@ account that has a stored configuration hash authorizes nothing:
 - Deposits: a user deposit's sender is its L1 address, authorized on L1 by the same secp256k1 key. A
   deposit whose sender has a stored hash fails like any failed deposit: its mint is credited to the
   sender and its nonce advances, and nothing else runs (no value transfer, no call). Derivation is not
-  blocked.
+  blocked. This applies to every account with a stored configuration hash, not just recovered accounts.
+  The old L1 key can still submit a deposit from a recovered address and invalidate its owners’
+  pending protocol-nonce transactions by advancing the nonce, but cannot act as the account.
 - Validity predicates (the pool's `base_sendRawTransactionValidity` sidecar, pool policy and not block
   data) may be signed only for a sender authenticated by its own secp256k1 key: a Base transaction whose
   sender authenticates with a configurable account, a recovery or a PQ key carries no signed predicates
-  (`NonSecp256k1Sender`), so a recovered account's retired key cannot attach them.
+  (`NonSecp256k1Sender`) in every validity-signature mode, including the default one that does not verify
+  the signature, so a recovered account's retired key cannot attach them.
 - A configurable account's address is a hash, so no secp256k1 key controls it; for accounts that never
   recovered, nothing changes.
 
 These reads (one storage read per secp256k1 signer) are **not charged** in this prototype. The pool also
 drops pooled Base transactions whose claims a recovery makes stale; pooled transactions of other types
 from a just-recovered account are dropped only when the builder fails them.
+
+**Open risk.** A funded self-payer can trigger proof verification at unauthenticated ingress;
+verification is not rate-limited here.
 
 **Gas.** `auth_cost(recovery) = RECOVERY_VERIFY_GAS + 2,100 + CONFIG_STORE_COST + AUTH_BYTE_COST ×
 len(auth blob)`, priced from the blob alone (section 3). With a 223,047-byte proof the blob is about
