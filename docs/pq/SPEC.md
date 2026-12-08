@@ -21,6 +21,7 @@ variants. `Zenith` already implies `Everest` (Base transactions). Run a devnet w
 | `PqVerifyPrecompiles` | Verify precompiles at `0x0201`, `0x0202`, `0x0203` and `0x0205` (section 5) |
 | `PqBlockSigning` | PQ-signed unsafe block gossip (section 7) |
 | `PqAccountRecovery` | Seed-ownership recovery of secp256k1 accounts and retirement of a recovered account's secp256k1 key (section 8.2) |
+| `PqSecp256k1Tripwire` | Optional chain-wide `secp256k1` and `ecrecover` tripwire (section 8.3) |
 
 Before `Zenith`, every rule in this document is inactive and existing behavior is unchanged.
 
@@ -488,14 +489,146 @@ Known limitation: the network actor signs synchronously on its event loop, which
 Peers report `gossip_blocks` in the p2p peers RPC when they are subscribed to any block topic
 version, `v1` to `v5`; a peer subscribed to `v5` alone, after `v4` retires, gossips blocks.
 
-Out of scope here: the remote signer, libp2p/discv5 node identity keys, and Noise/RLPx transport
-encryption. They are classical and are listed in `REPORT.md` as follow-up work.
+### 7.1 Certified ephemeral XMSS epoch trees (`scheme_id = 0x10`)
+
+Stateless hash-based signatures (`leanSPHINCS`, `SLH-DSA-SHA2-128s`) rebuild subtree leaves on every
+signature (about 127 ms and 563 ms per block), while persistent stateful hash-based schemes (`XMSS`,
+`LMS`) break if a crash or clone reuses a leaf index. To achieve sub-millisecond hash-only block signing
+without persistent state, `v5` accepts a block-only certified ephemeral epoch scheme (`scheme_id = 0x10`,
+never valid in transactions).
+
+**Epoch tree (`EpochXmss`, `base-common-pq`).** An in-memory Merkle tree of height `H = 10` (`1,024`
+one-time keys, about 3.4 minutes at 200 ms blocks) using standard 32-byte SHA-256 WOTS+ chains (`N = 32`,
+base `W = 16`, `64` message hex digits + `3` checksum hex digits = `67` chains of `0..15` steps, zero
+grinding) and RFC 8391-style per-signature randomized message compression:
+
+- Secret seed `epoch_secret_seed` (32 bytes) and `pub_seed` (32 bytes) are drawn from the OS CSPRNG in
+  memory and **never written to disk**.
+- Secret chain starts: `sk(leaf, chain) = SHA256(0x00 || epoch_secret_seed || leaf(4 BE) || chain(4 BE))`.
+- Chain step `s` (`0 <= s < 15`): `F(pub_seed, leaf, chain, s, x) = SHA256(0x01 || pub_seed || leaf(4 BE) || chain(4 BE) || s(4 BE) || x)`.
+- Leaf public key: `leaf_pk(leaf) = SHA256(0x02 || pub_seed || leaf(4 BE) || top_0 || ... || top_66)`.
+- Internal node at `level` (`0..H`), index `j`: `SHA256(0x03 || pub_seed || level(4 BE) || j(4 BE) || left || right)`.
+- Per-signature randomizer (no live RNG needed at sign time):
+  `r = SHA256(0x04 || epoch_secret_seed || leaf(4 BE) || message)` (32 bytes).
+- Message digest compressed to 67 base-16 digits:
+  `d = SHA256(0x05 || r || pub_seed || epoch_root || leaf(4 BE) || message)` (64 hex nibbles, big-endian
+  per byte, followed by the 3-nibble big-endian Winternitz checksum `sum_{i=0..63}(15 - d_i)` in `0..960`).
+
+**Root certification.** The sequencer's long-term PQ key (`root_scheme` in `{0x01 Falcon-512, 0x02 leanSPHINCS, 0x03 SLH-DSA-SHA2-128s}`, whose 20-byte PQ address is `unsafeBlockSigner`) certifies the epoch root once off the critical path:
+
+```text
+cert_digest = keccak256(
+    "base:block-epoch-cert:v1"
+    || chain_id(8 BE)
+    || root_scheme(1)
+    || height(1)
+    || valid_from(8 BE)
+    || valid_until(8 BE)
+    || pub_seed(32)
+    || epoch_root(32)
+)
+```
+
+`height` MUST equal `10`. The signer claims each leaf with an atomic fetch-add *before* computing the
+signature; if `leaf >= 1024`, signing fails closed rather than reusing a leaf. At leaf `512` (50% usage),
+or when within 60 seconds of `valid_until`, a background worker pre-builds and certifies the next epoch
+tree and swaps it in seamlessly. After any restart, fresh OS entropy yields a distinct `epoch_root` and
+certificate without disk synchronization.
+
+```mermaid
+stateDiagram-v2
+    [*] --> BuildingInitial
+    BuildingInitial --> Active: CSPRNG seed + root cert ready
+    Active --> PrebuildingNext: leaf == 512 or near valid_until
+    PrebuildingNext --> Active: atomic swap to next certified tree
+    Active --> Exhausted: leaf >= 1024 before next ready (fail closed)
+```
+
+**Wire format on `v5` (`scheme_id = 0x10`).**
+
+```text
+0x10
+|| root_scheme(1)
+|| root_pk(len(root_scheme))
+|| cert_sig(sig_len(root_scheme))
+|| valid_from(8 BE)
+|| valid_until(8 BE)
+|| pub_seed(32)
+|| epoch_root(32)
+|| leaf_idx(4 BE)
+|| r(32)
+|| wots_sig(67 * 32 = 2144)
+|| auth_path(10 * 32 = 320)
+```
+
+Followed by `parent_beacon_block_root(32) || ssz(payload)` as in `v5`. Enabled on the sequencer via
+`--p2p.sequencer.pq-epoch` (`BASE_NODE_P2P_SEQUENCER_PQ_EPOCH=true`) alongside
+`--p2p.sequencer.pq-scheme <falcon512|leansphincs|slh-dsa-sha2-128s>` and `--p2p.sequencer.pq-seed`.
+(`slh-dsa-sha2-128s` is accepted for `--p2p.sequencer.pq-scheme` **only** when `--p2p.sequencer.pq-epoch`
+is enabled, since direct per-block SLH-DSA signing takes ~563 ms.)
+
+**Receiver validation (cheapest first):**
+1. Prefix matches exact length for `(0x10, root_scheme)` (`root_scheme` in `{0x01, 0x02, 0x03}`),
+   `leaf_idx < 1024`, `valid_from <= valid_until`, `valid_until - valid_from <= 7200`, and
+   `valid_from <= block.timestamp <= valid_until`.
+2. `PqAddress(root_scheme, root_pk) == expected_unsafe_block_signer`.
+3. Look up `(expected_signer, keccak256(cert_fields || cert_sig))` in a bounded 8-entry LRU cache; on a
+   miss, verify `cert_sig` over `cert_digest` with `root_scheme` and insert on success.
+4. Recompute the 67 WOTS+ chain tops from `(r, pub_seed, epoch_root, leaf_idx, signature_message)` and
+   walk the 10-sibling `auth_path`; accept iff the root equals `epoch_root`.
+
+### 7.2 Post-quantum consensus P2P (`/base/pq-transport/1` and ENR locator)
+
+Consensus `gossipsub` runs with `MessageAuthenticity::Anonymous` and `ValidationMode::None`: peer identity
+keys authenticate transport connections, never gossip frames. Without forking `libp2p-identity` or
+`discv5`, consensus TCP connections layer a post-quantum identity and hybrid key-exchange upgrade
+(`/base/pq-transport/1`) immediately after `Noise_XX_25519` and before `Yamux`.
+
+**Pluggable PQ peer identity (`PqPeerIdentity`).** Configured via
+`--p2p.pq-identity-scheme <falcon512|leansphincs|slh-dsa-sha2-128s>` and `--p2p.pq-identity-seed <32-byte hex>`
+(or generated ephemerally when `--p2p.pq-identity-scheme` is set without a seed), plus `--p2p.pq-required`
+to reject peers that do not complete `/base/pq-transport/1`.
+
+- Canonical node identifier: `PqNodeId = keccak256("base:p2p-node-id:v1" || scheme_id(1) || root_pk)` (32 bytes).
+- **Applying fast epoch signing to P2P:** `Falcon-512` signs handshake transcripts directly (~105 µs).
+  Hash-based peer identities (`leanSPHINCS`, `SLH-DSA-SHA2-128s`) certify an in-memory `EpochXmss`
+  tree (`domain = "base:p2p-epoch-cert:v1"`, `chain_id`, `root_scheme`, `height = 10`, `valid_from`,
+  `valid_until`, `pub_seed`, `epoch_root`, rotated automatically in the background) so inbound connection
+  bursts cannot force 100–560 ms hash-based signatures on the handshake path.
+
+**Encryption model (hybrid `X25519 + ML-KEM-768`).** Noise's symmetric `ChaCha20-Poly1305` cipher (256-bit
+key, ~128-bit Grover security) remains post-quantum sound, whereas Noise's `X25519` Diffie-Hellman key
+exchange does not resist harvest-now-decrypt-later quantum adversaries. Inside the established Noise
+stream:
+
+1. Initiator sends `Init { nonce_i(32), mlkem768_ek(1184), identity_claim_i }`.
+2. Responder encapsulates `(mlkem768_ct(1088), shared_secret(32))`, signs the transcript hash
+   `th = SHA256("base:pq-transport:v1" || chain_id(8 BE) || initiator_peer_id_bytes || responder_peer_id_bytes || nonce_i || nonce_r || mlkem768_ek || mlkem768_ct || pq_node_id_i || pq_node_id_r)`
+   with domain `"responder"`, and sends `Resp { nonce_r(32), mlkem768_ct(1088), identity_bundle_r, sig_r }`.
+3. Initiator decapsulates `shared_secret`, verifies `identity_bundle_r` and `sig_r`, signs `th` with
+   domain `"initiator"`, and sends `Confirm { identity_bundle_i, sig_i }`.
+4. Both sides derive directional `ChaCha20-Poly1305` keys and 4-byte IV prefixes via `HKDF-SHA256` from
+   `shared_secret` bound to `th`, wrapping all subsequent `Yamux` frames in length-prefixed AEAD records
+   (max payload 65,535 bytes, monotonic 64-bit counter nonces). Confidentiality holds if *either* `X25519`
+   (outer Noise) or `ML-KEM-768` (inner tunnel) remains unbroken.
+
+When `--p2p.pq-required` is false, a node negotiates `/base/pq-transport/1` when both peers support it and
+falls back to plain Noise passthrough when the remote peer does not offer `/base/pq-transport/1`; when
+`--p2p.pq-required` is true, fallback is disabled and unauthenticated peers fail the upgrade.
+
+**Discovery (`discv5` ENR locator).** When a PQ peer identity is configured, `LocalNode` writes a 33-byte
+custom ENR entry `"pq" = scheme_id(1) || PqNodeId(32)` (~197 bytes total for an IPv4 Base ENR, within the
+300-byte ENR v4 cap). When `--p2p.pq-required` is set, discovery filters out ENRs lacking a well-formed
+`"pq"` entry, and the `/base/pq-transport/1` upgrade verifies that the peer's authenticated `PqNodeId`
+matches any expected `"pq"` hint associated with that `PeerId`. **Residual classical surface:** `discv5`
+ENR signatures and UDP session handshakes remain `secp256k1` (`enr` v4); `"pq"` is an untrusted discovery
+locator verified over TCP before `Yamux` streams open. Out of scope: the remote block signer and
+execution-layer `RLPx` (`devp2p`).
 
 ## 8. Stretch: signature aggregation and seed-ownership recovery
 
-Status: 8.1 is design only. 8.2 is implemented as a prototype behind `PqAccountRecovery`. Numbers marked
-"measured" in 8.1 come from `reports/leanvm-aggregation.md`; they were taken on a loaded machine and are
-being re-measured.
+Status: 8.1 is design only. 8.2 is implemented behind `PqAccountRecovery`. 8.3 is implemented behind
+`PqSecp256k1Tripwire`.
 
 ### 8.1 Segregated signatures and aggregate proofs
 
@@ -710,10 +843,78 @@ activates `PqAccountRecovery` cannot be fault-proven past its first recovery.**
   named in recoveries with garbage proofs, each costing one verification at pool admission; the cheap
   checks above (nonce, payer affordability, stored hash, code, payer signature) run first, but the pool
   does not otherwise rate-limit recovery verifications in this prototype.
-- Not covered: keys that were not derived through BIP-32; accounts whose public key was never revealed
-  and that never migrate (they stay safe only until they sign); and a chain-wide switch that disables
-  secp256k1 for accounts that have not migrated, which the proposal also calls for and which is a
-  governance decision outside this prototype.
+- Not covered by 8.2 alone: keys that were not derived through BIP-32, and accounts whose public key was
+  never revealed and that never migrate (they stay safe only until they sign). Section 8.3 adds the
+  optional chain-wide switch that disables `secp256k1` and `ecrecover` for unmigrated accounts.
+
+### 8.3 Optional `secp256k1` and `ecrecover` tripwire
+
+Once `PqSecp256k1Tripwire` is active (under `Zenith`), the chain supports an irreversible switch
+(`secp256k1_disabled`) that disables L2 `secp256k1` transaction authentication and the `ecrecover`
+precompile, forcing unmigrated BIP-32 `secp256k1` EOAs through seed-ownership recovery (section 8.2).
+
+**Triggers and block-boundary latching.** For block `N` at timestamp `t`:
+
+```text
+secp256k1_disabled(N) =
+    PqSecp256k1Tripwire active at t
+    && (
+        rollup_config.pq_secp256k1_tripwire_time.is_some_and(|ts| t >= ts)
+        || parent_state(N - 1).activation_registry.is_activated(ActivationFeature::Secp256k1Tripwire)
+    )
+```
+
+- `ActivationFeature::Secp256k1Tripwire` has feature id `keccak256("base.pq.secp256k1_tripwire")` in
+  `ActivationRegistry` (`0x8453000000000000000000000000000000000001`). It is a **one-way latch**:
+  `activate` sets the slot and emits `FeatureActivated` as normal, whereas `deactivate` on
+  `Secp256k1Tripwire` always reverts with `IActivationRegistry::IrreversibleFeature { feature }`.
+- Because `secp256k1_disabled(N)` reads **parent-block (pre-block) state** once before transaction `0`,
+  an admin transaction in block `N` that activates `Secp256k1Tripwire` takes effect starting at block
+  `N + 1` (never for later transactions in block `N`, and not at all if it reverts). That single boolean
+  is passed into `BasePrecompiles`, `TxAuthFeatures`, `BaseHandler`, simulation/estimation, and txpool
+  head-state validation (`head == N`, which is parent state for `N + 1`). State-read errors propagate as
+  database errors rather than defaulting to `false`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Inactive: pre-Zenith or tripwire not triggered
+    Inactive --> TrippedNextBlock: ActivationRegistry.activate(Secp256k1Tripwire) in block N
+    Inactive --> Tripped: block.timestamp >= pq_secp256k1_tripwire_time
+    TrippedNextBlock --> Tripped: block N+1 begins (parent latch == true)
+    Tripped --> Tripped: deactivate reverts (IrreversibleFeature)
+```
+
+**Behavior when `secp256k1_disabled == true`:**
+
+1. **Classical transaction types rejected (`Secp256k1Disabled`).** Legacy (`0x00`), EIP-2930 (`0x01`),
+   EIP-1559 (`0x02`), EIP-4844 (`0x03`), and EIP-7702 (`0x04`) transactions are invalid (except unsigned
+   read-only simulations where nonce checks are disabled). Any transaction with a non-empty EIP-7702
+   `authorization_list` is invalid.
+2. **Base transactions (`0x79`).** Bare `secp256k1` sender (`sender == None`), open `secp256k1` payer
+   (`is_open_payer()`), and named `0x…0001` (`AUTHENTICATOR_K1`) sender or payer fail in both `check` and
+   `authorize` with `TxAuthError::Secp256k1Disabled` before any elliptic-curve recovery runs.
+3. **Configurable accounts (`0x8130…aa03`).** Any supplied `secp256k1` owner signature in
+   `TxBaseConfigAuth` (sender or payer) is rejected outright with `TxAuthError::Secp256k1Disabled`.
+   Accounts whose configuration still lists a dormant `secp256k1` owner remain usable whenever a minimal
+   subset of their non-`secp256k1` owners meets `threshold`; accounts whose threshold requires a
+   `secp256k1` owner (such as 2-of-2 `secp256k1` + PQ) cannot authorize transactions until rotated
+   beforehand.
+4. **Seed-ownership recovery (`0x8130…aa04`) remains valid.** An unmigrated `secp256k1` EOA submits a
+   Base transaction authenticated by a section 8.2 seed-ownership proof, either self-paid from its
+   existing L2 balance (`payer == None`) or paid by a named PQ / configurable payer. Once included, the
+   account holds a PQ configuration and transacts normally.
+5. **Deposits (`0x7e`).** L1 is out of scope and L2 cannot distinguish aliased L1 contracts/bridges from
+   L1 EOAs, so `0x7e` deposit rules are unchanged: system attributes and unrecovered L1 deposits execute,
+   while configured/recovered accounts remain mint-only (`handler.rs`). Residual L1 deposit authority for
+   unmigrated addresses is an explicit non-goal of this L2-only switch.
+6. **`0x01` (`ECRECOVER`) and native B20 `permit`.** Address `0x0000000000000000000000000000000000000001`
+   stays installed: it charges `3,000` gas (`OutOfGas` if `gas_limit < 3,000`) and returns empty output
+   (`0` bytes) without performing recovery, matching `ECRECOVER`'s standard invalid-signature return so
+   callers checking `recovered == address(0)` fail closed. Native B20 `permit` charges its `3,000`-gas
+   recovery fee and reverts with its existing invalid-signature error without modifying state.
+7. **Transaction pool and RPC.** Pool admission and `eth_estimateGas` / `payer_sendTransaction` enforce
+   the same `secp256k1_disabled` predicate against the current head state and evict newly invalid
+   `secp256k1` transactions when a new head or reorg flips the latch.
 
 ## 9. Security notes
 
@@ -721,9 +922,9 @@ activates `PqAccountRecovery` cannot be fault-proven past its first recovery.**
   between a PQ public key and its account. This matches every other address-based commitment in the
   EVM today and is the weakest link of the design; a production design should consider 32-byte account
   identifiers.
-- Existing secp256k1 accounts remain forgeable by a quantum attacker once their public key is known.
-  This prototype adds PQ accounts and lets a seed holder recover an account (section 8.2), which retires
-  that account's secp256k1 key; it does not disable secp256k1 for accounts that have not recovered.
+- Existing secp256k1 accounts remain forgeable by a quantum attacker once their public key is known
+  until either the account recovers (section 8.2) or the chain activates the `secp256k1` tripwire
+  (section 8.3), leaving only L1-originated deposits until L1 itself migrates.
 - `fn-dsa` signing uses floating-point arithmetic; the crate documents its constant-time posture.
   leanSPHINCS relies only on Keccak.
 - SLH-DSA-SHA2-128s is the conservative choice: it is standardized (NIST FIPS 205) and relies only on
