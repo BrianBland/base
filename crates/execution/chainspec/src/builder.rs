@@ -185,10 +185,12 @@ impl BaseChainSpecBuilder {
             &inner.genesis,
             &inner.hardforks,
         ));
+        let secp256k1_tripwire_time = BaseChainSpec::secp256k1_tripwire_time_of(&inner.genesis)?;
         Ok(BaseChainSpec {
             inner,
             activation_admin_address: self.activation_admin_address,
             block_time: self.block_time,
+            secp256k1_tripwire_time,
         })
     }
 

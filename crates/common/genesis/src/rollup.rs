@@ -65,6 +65,11 @@ pub struct RollupConfig {
         serde(rename = "blobs_data", skip_serializing_if = "Option::is_none")
     )]
     pub blobs_enabled_l1_timestamp: Option<u64>,
+    /// Timestamp from which the optional chain-wide `secp256k1` and `ecrecover` tripwire is
+    /// tripped, while `BaseFeature::PqSecp256k1Tripwire` is active (`docs/pq/SPEC.md` section
+    /// 8.3). `None` leaves the tripwire to the activation registry latch alone.
+    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
+    pub pq_secp256k1_tripwire_time: Option<u64>,
     /// `chain_op_config` is the chain-specific EIP1559 config for the rollup.
     #[cfg_attr(feature = "serde", serde(default = "FeeConfig::base_mainnet"))]
     pub chain_op_config: FeeConfig,
@@ -88,6 +93,7 @@ impl<'a> arbitrary::Arbitrary<'a> for RollupConfig {
             l1_system_config_address: Address::arbitrary(u)?,
             protocol_versions_address: Address::arbitrary(u)?,
             blobs_enabled_l1_timestamp: Option::<u64>::arbitrary(u)?,
+            pq_secp256k1_tripwire_time: Option::<u64>::arbitrary(u)?,
             chain_op_config: FeeConfig::base_mainnet(),
         })
     }
@@ -111,6 +117,7 @@ impl Default for RollupConfig {
             l1_system_config_address: Address::ZERO,
             protocol_versions_address: Address::ZERO,
             blobs_enabled_l1_timestamp: None,
+            pq_secp256k1_tripwire_time: None,
             chain_op_config: FeeConfig::base_mainnet(),
         }
     }
@@ -704,7 +711,8 @@ mod tests {
                 BaseFeature::PqTransactionAuth
                 | BaseFeature::PqVerifyPrecompiles
                 | BaseFeature::PqBlockSigning
-                | BaseFeature::PqAccountRecovery => BaseUpgrade::Zenith,
+                | BaseFeature::PqAccountRecovery
+                | BaseFeature::PqSecp256k1Tripwire => BaseUpgrade::Zenith,
             };
             assert_eq!(feature.activation_upgrade(), upgrade, "{feature:?}");
             let mut cfg = RollupConfig::default();
@@ -1029,6 +1037,7 @@ mod tests {
             l1_system_config_address: address!("94ee52a9d8edd72a85dea7fae3ba6d75e4bf1710"),
             protocol_versions_address: Address::ZERO,
             blobs_enabled_l1_timestamp: None,
+            pq_secp256k1_tripwire_time: None,
             chain_op_config: FeeConfig::base_mainnet(),
         };
 
@@ -1084,6 +1093,19 @@ mod tests {
 
         let err = serde_json::from_str::<RollupConfig>(raw).unwrap_err();
         assert_eq!(err.classify(), serde_json::error::Category::Data);
+    }
+
+    #[test]
+    #[cfg(feature = "serde")]
+    fn secp256k1_tripwire_time_is_optional_and_round_trips() {
+        let unscheduled = serde_json::to_value(RollupConfig::default()).unwrap();
+        assert!(unscheduled.get("pq_secp256k1_tripwire_time").is_none());
+
+        let mut json = unscheduled;
+        json["pq_secp256k1_tripwire_time"] = 1_700_000_000u64.into();
+        let scheduled: RollupConfig = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(scheduled.pq_secp256k1_tripwire_time, Some(1_700_000_000));
+        assert_eq!(serde_json::to_value(&scheduled).unwrap(), json);
     }
 
     #[test]

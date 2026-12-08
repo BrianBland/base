@@ -46,6 +46,20 @@ pub trait Upgrades: EthereumHardforks {
         None
     }
 
+    /// The timestamp from which the chain-wide `secp256k1` tripwire is scheduled, if any
+    /// (`docs/pq/SPEC.md` section 8.3).
+    fn secp256k1_tripwire_time(&self) -> Option<u64> {
+        None
+    }
+
+    /// Whether the chain-wide `secp256k1` tripwire is tripped by its schedule at `timestamp`:
+    /// [`BaseFeature::PqSecp256k1Tripwire`] is active and the scheduled time has been reached.
+    /// The activation registry latch can trip it earlier; that needs state.
+    fn is_secp256k1_tripwire_scheduled_at_timestamp(&self, timestamp: u64) -> bool {
+        self.is_feature_active_at_timestamp(BaseFeature::PqSecp256k1Tripwire, timestamp)
+            && self.secp256k1_tripwire_time().is_some_and(|scheduled| timestamp >= scheduled)
+    }
+
     /// Convenience method to check if [`BaseUpgrade::Bedrock`] is active at a given block
     /// number.
     fn is_bedrock_active_at_block(&self, block_number: u64) -> bool {
@@ -184,6 +198,10 @@ impl Upgrades for RollupConfig {
             _ => ForkCondition::Never,
         }
     }
+
+    fn secp256k1_tripwire_time(&self) -> Option<u64> {
+        self.pq_secp256k1_tripwire_time
+    }
 }
 
 #[cfg(test)]
@@ -192,6 +210,23 @@ mod tests {
 
     use super::*;
     use crate::{BaseUpgradeExt, ChainUpgrades};
+
+    #[test]
+    fn secp256k1_tripwire_schedule_needs_zenith_and_the_scheduled_time() {
+        let mut cfg = RollupConfig { pq_secp256k1_tripwire_time: Some(100), ..Default::default() };
+        assert!(!cfg.is_secp256k1_tripwire_scheduled_at_timestamp(u64::MAX), "pre-Zenith");
+
+        cfg.set_upgrade_activation_timestamp(BaseUpgrade::Zenith, 50);
+        assert!(!cfg.is_secp256k1_tripwire_scheduled_at_timestamp(99));
+        assert!(cfg.is_secp256k1_tripwire_scheduled_at_timestamp(100));
+
+        cfg.set_upgrade_activation_timestamp(BaseUpgrade::Zenith, 200);
+        assert!(!cfg.is_secp256k1_tripwire_scheduled_at_timestamp(199), "Zenith not yet active");
+        assert!(cfg.is_secp256k1_tripwire_scheduled_at_timestamp(200));
+
+        cfg.pq_secp256k1_tripwire_time = None;
+        assert!(!cfg.is_secp256k1_tripwire_scheduled_at_timestamp(u64::MAX), "unscheduled");
+    }
 
     #[test]
     fn feature_gates_use_resolved_conditions_not_rollup_active_state_cascade() {

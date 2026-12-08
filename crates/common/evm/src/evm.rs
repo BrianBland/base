@@ -39,6 +39,9 @@ type InnerEvm<DB, I, P> = RevmEvm<
     EthFrame<EthInterpreter>,
 >;
 
+/// The error of a [`BaseEvm`] transaction over database `DB`.
+type BaseEvmError<DB> = EVMError<<DB as RevmDatabase>::Error, BaseTransactionError>;
+
 /// The Base EVM, wrapping [`RevmEvm`] with a [`BaseContext`] and an optional [`Inspector`].
 ///
 /// Parameterized over a database [`DB`], inspector [`I`], and precompile set [`P`]
@@ -55,6 +58,14 @@ pub struct BaseEvm<DB: RevmDatabase, I, P = PrecompilesMap> {
     pub(crate) inner: InnerEvm<DB, I, P>,
     /// Whether to invoke the [`Inspector`] on each [`Evm::transact`] call.
     pub(crate) inspect: bool,
+    /// Whether the chain-wide `secp256k1` tripwire is tripped for this EVM's block
+    /// (`docs/pq/SPEC.md` section 8.3). Fixed when the EVM is created, from the parent
+    /// state, so a latch set by one of the block's transactions affects only later blocks.
+    pub(crate) secp256k1_disabled: bool,
+    /// The error the tripwire latch read failed with, returned by the next transaction.
+    /// [`Self::secp256k1_disabled`] is then `true`, so nothing runs with the tripwire
+    /// wrongly untripped.
+    pub(crate) secp256k1_latch_error: Option<DB::Error>,
 }
 
 impl<DB: RevmDatabase, I, P> BaseEvm<DB, I, P> {
@@ -63,7 +74,40 @@ impl<DB: RevmDatabase, I, P> BaseEvm<DB, I, P> {
     /// Prefer [`crate::Builder::build_base`] or [`crate::Builder::build_with_inspector`]
     /// to construct from a [`BaseContext`] directly.
     pub const fn new(inner: InnerEvm<DB, I, P>, inspect: bool) -> Self {
-        Self { inner, inspect }
+        Self { inner, inspect, secp256k1_disabled: false, secp256k1_latch_error: None }
+    }
+
+    /// Returns this EVM with the chain-wide `secp256k1` tripwire state of its block: whether
+    /// it is tripped, or the error reading the latch failed with, which the next transaction
+    /// returns. Its precompiles must have been installed for the same state.
+    pub fn with_secp256k1_tripwire(mut self, secp256k1_disabled: Result<bool, DB::Error>) -> Self {
+        match secp256k1_disabled {
+            Ok(disabled) => self.secp256k1_disabled = disabled,
+            Err(error) => {
+                self.secp256k1_disabled = true;
+                self.secp256k1_latch_error = Some(error);
+            }
+        }
+        self
+    }
+
+    /// Whether the chain-wide `secp256k1` tripwire is tripped for this EVM's block.
+    pub const fn secp256k1_disabled(&self) -> bool {
+        self.secp256k1_disabled
+    }
+
+    /// Returns the error reading the tripwire latch failed with, once.
+    fn take_secp256k1_latch_error(&mut self) -> Result<(), BaseEvmError<DB>> {
+        self.secp256k1_latch_error.take().map_or(Ok(()), |error| Err(EVMError::Database(error)))
+    }
+
+    /// The handler for a transaction of this EVM's block.
+    fn transaction_handler(
+        &mut self,
+    ) -> Result<BaseHandler<Self, BaseEvmError<DB>, EthFrame<EthInterpreter>>, BaseEvmError<DB>>
+    {
+        self.take_secp256k1_latch_error()?;
+        Ok(BaseHandler::new().with_secp256k1_disabled(self.secp256k1_disabled))
     }
 
     /// Returns a reference to the underlying [`BaseContext`].
@@ -84,7 +128,12 @@ impl<DB: RevmDatabase, I, P> BaseEvm<DB, I, P> {
     /// Consumes `self` and returns a new [`BaseEvm`] with the given inspector, preserving
     /// the inspect flag. Used to swap inspectors without rebuilding from context.
     pub fn with_inspector<J>(self, inspector: J) -> BaseEvm<DB, J, P> {
-        BaseEvm { inner: self.inner.with_inspector(inspector), inspect: self.inspect }
+        BaseEvm {
+            inner: self.inner.with_inspector(inspector),
+            inspect: self.inspect,
+            secp256k1_disabled: self.secp256k1_disabled,
+            secp256k1_latch_error: self.secp256k1_latch_error,
+        }
     }
 }
 
@@ -219,8 +268,8 @@ where
                 "Base transactions must be executed via Evm::transact_raw",
             )));
         }
+        let mut h = self.transaction_handler()?;
         self.inner.ctx.set_tx(tx);
-        let mut h = BaseHandler::<_, _, EthFrame<EthInterpreter>>::new();
         h.run(self)
     }
 
@@ -231,7 +280,7 @@ where
     fn replay(
         &mut self,
     ) -> Result<ExecResultAndState<Self::ExecutionResult, Self::State>, Self::Error> {
-        let mut h = BaseHandler::<_, _, EthFrame<EthInterpreter>>::new();
+        let mut h = self.transaction_handler()?;
         h.run(self).map(|result| {
             let state = self.finalize();
             ExecResultAndState::new(result, state)
@@ -275,8 +324,8 @@ where
                 "Base transactions must be executed via Evm::transact_raw",
             )));
         }
+        let mut h = self.transaction_handler()?;
         self.inner.ctx.set_tx(tx);
-        let mut h = BaseHandler::<_, _, EthFrame<EthInterpreter>>::new();
         h.inspect_run(self)
     }
 }
@@ -410,6 +459,7 @@ where
         // deferred until the path is reachable via RPC; until then Base transactions
         // produce no inspector output.
         if tx.is_base_tx() {
+            self.take_secp256k1_latch_error()?;
             #[cfg(feature = "std")]
             {
                 // Read-only RPC simulation (`eth_estimateGas` / `eth_call`):

@@ -18,11 +18,13 @@ pub struct B20StablecoinPrecompile;
 
 impl B20StablecoinPrecompile {
     /// Returns a [`DynPrecompile`] that observes and dispatches to [`B20StablecoinToken`] logic at
-    /// `token_address`, gated to the version active at `upgrade`.
+    /// `token_address`, gated to the version active at `upgrade`, with `permit` signer recovery
+    /// disabled when `secp256k1_disabled`.
     pub fn create_precompile_with_observer<O>(
         token_address: Address,
         upgrade: BaseUpgrade,
         observer: O,
+        secp256k1_disabled: bool,
     ) -> DynPrecompile
     where
         O: PrecompileCallObserver,
@@ -41,6 +43,7 @@ impl B20StablecoinPrecompile {
                 PolicyRegistryStorage::new(ctx),
                 version,
             )
+            .with_secp256k1_disabled(secp256k1_disabled)
             .dispatch_with_observer(ctx, calldata, upgrade, observer)
             }
         )

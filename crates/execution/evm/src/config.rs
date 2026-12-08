@@ -114,13 +114,14 @@ impl<ChainSpec: Upgrades> BaseEvmConfig<ChainSpec> {
 impl<ChainSpec: Upgrades, N: NodePrimitives, R> BaseEvmConfig<ChainSpec, N, R> {
     /// Creates a new [`BaseEvmConfig`] with the given chain spec.
     pub fn new(chain_spec: Arc<ChainSpec>, receipt_builder: R) -> Self {
-        let activation_admin_address = chain_spec.as_ref().activation_admin_address();
+        let evm_factory = BaseEvmFactory::new(chain_spec.as_ref().activation_admin_address())
+            .with_secp256k1_tripwire_time(chain_spec.as_ref().secp256k1_tripwire_time());
         Self {
             block_assembler: BaseBlockAssembler::new(Arc::clone(&chain_spec)),
             executor_factory: BaseBlockExecutorFactory::new(
                 receipt_builder,
                 chain_spec,
-                BaseEvmFactory::new(activation_admin_address),
+                evm_factory,
             ),
             _pd: PhantomData,
         }
@@ -416,6 +417,28 @@ mod tests {
         // Assert that the chain ID in the `cfg_env` is correctly set to the chain ID of the
         // ChainSpec
         assert_eq!(cfg_env.chain_id, chain_spec.chain().id());
+    }
+
+    /// The chain spec's scheduled `secp256k1` tripwire reaches the EVMs of Zenith blocks at or
+    /// after the scheduled time.
+    #[test]
+    fn evms_follow_the_scheduled_secp256k1_tripwire() {
+        let mut genesis = Genesis::default();
+        genesis.config.extra_fields.insert(
+            BaseChainSpec::SECP256K1_TRIPWIRE_TIME_FIELD.to_string(),
+            serde_json::json!(100),
+        );
+        let evm_config = BaseEvmConfig::base(Arc::new(BaseChainSpec::from_genesis(genesis)));
+        let disabled_at = |timestamp: u64| {
+            let mut evm_env = EvmEnv::<BaseSpecId, BlockEnv>::default();
+            evm_env.cfg_env.spec = BaseSpecId::new(base_common_chains::BaseUpgrade::Zenith);
+            evm_env.block_env.timestamp = U256::from(timestamp);
+            evm_config
+                .evm_with_env(CacheDB::<EmptyDBTyped<ProviderError>>::default(), evm_env)
+                .secp256k1_disabled()
+        };
+        assert!(!disabled_at(99));
+        assert!(disabled_at(100));
     }
 
     #[test]

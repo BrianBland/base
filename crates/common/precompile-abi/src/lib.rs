@@ -22,6 +22,9 @@ pub enum ActivationFeature {
     B20Stablecoin,
     /// `keccak256("base.b20_asset")`
     B20Asset,
+    /// `keccak256("base.pq.secp256k1_tripwire")`: the one-way latch of the chain-wide
+    /// `secp256k1` and `ecrecover` tripwire. Once set it cannot be deactivated.
+    Secp256k1Tripwire,
 }
 
 impl ActivationFeature {
@@ -36,6 +39,9 @@ impl ActivationFeature {
             }
             Self::B20Asset => {
                 b256!("0xcdcc772fe4cbdb1029f822861176d09e646db96723d4c1e82ddfdeb8163ef54c")
+            }
+            Self::Secp256k1Tripwire => {
+                b256!("0x3b8d8c8257060048fc43cac50fe13e27a9e6e5ee58f915fba4282ad653969437")
             }
         }
     }
@@ -86,6 +92,9 @@ sol! {
 
         /// ETH was attached to a call targeting a nonpayable activation-registry selector.
         error NonPayable();
+
+        /// `feature` is a one-way latch and cannot be deactivated.
+        error IrreversibleFeature(bytes32 feature);
 
         /// Returns true when `feature` is activated.
         function isActivated(bytes32 feature) external view returns (bool);

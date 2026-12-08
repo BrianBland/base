@@ -194,6 +194,10 @@ impl ActionEngineClient {
         set_ts!("holoceneTime", hf.holocene_time);
         set_ts!("isthmusTime", hf.isthmus_time);
         set_ts!("jovianTime", hf.jovian_time);
+        set_ts!(
+            BaseChainSpec::SECP256K1_TRIPWIRE_TIME_FIELD,
+            rollup_config.pq_secp256k1_tripwire_time
+        );
 
         if let Some(beryl) = hf.base.beryl {
             let azul = hf.base.azul.expect("beryl requires azul to be configured");

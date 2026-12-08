@@ -205,16 +205,7 @@ mod tests {
             assert_eq!(native.tx().nonce_sequence, 17);
             assert!(native.sender_auth().starts_with(authenticator.as_slice()));
             let sender = ResolvedSender::resolve(&native).unwrap();
-            assert_eq!(
-                TransactionAuthorizer::authorize(
-                    &native,
-                    sender,
-                    TxAuthFeatures { pq_auth: true, account_recovery: false }
-                )
-                .unwrap()
-                .sender,
-                from
-            );
+            assert_eq!(TransactionAuthorizer::authorize(&native, sender, PQ).unwrap().sender, from);
             let intrinsic = IntrinsicGas::compute(&native, from);
             assert!(
                 native.tx().gas_limit >= intrinsic.sender_intrinsic().max(intrinsic.sender_floor())
@@ -222,7 +213,8 @@ mod tests {
         }
     }
 
-    const PQ: TxAuthFeatures = TxAuthFeatures { pq_auth: true, account_recovery: false };
+    const PQ: TxAuthFeatures =
+        TxAuthFeatures { pq_auth: true, account_recovery: false, secp256k1_disabled: false };
 
     /// The first sender of a `kind` workload and the transfer it signs, decoded.
     fn named_transfer(kind: NamedAuthKind) -> (Arc<NamedSenderSigner>, TxBaseSigned) {

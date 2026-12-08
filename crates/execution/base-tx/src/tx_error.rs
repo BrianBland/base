@@ -120,6 +120,12 @@ pub enum TxAuthError {
     #[error("the account's secp256k1 key is retired")]
     RetiredSecp256k1Key,
 
+    /// A `secp256k1` signature (a bare or named `secp256k1` sender or payer, an
+    /// open payer, or a configurable-account owner's) once the chain-wide
+    /// `secp256k1` tripwire is tripped.
+    #[error("secp256k1 authentication is disabled")]
+    Secp256k1Disabled,
+
     /// More than [`base_common_consensus::TxBaseConstants::MAX_ACCOUNT_CHANGES_PER_TX`]
     /// account changes in a single transaction.
     #[error("at most one delegation entry is allowed")]

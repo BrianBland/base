@@ -96,6 +96,8 @@ base-common-pq.workspace = true
 base-common-evm.workspace = true
 base-common-precompiles.workspace = true
 base-precompile-storage.workspace = true
+base-common-pq-recovery = { workspace = true, features = ["test-utils"] }
+base-execution-base-tx = { workspace = true, features = ["pq-recovery"] }
 
 # tokio
 tokio = { workspace = true, features = ["rt", "macros"] }

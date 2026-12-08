@@ -4,4 +4,5 @@ mod da;
 mod env;
 mod multisig;
 mod transaction;
+mod tripwire;
 mod unsafe_blocks;

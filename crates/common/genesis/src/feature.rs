@@ -236,6 +236,9 @@ features! {
         /// Accept the seed-ownership recovery authenticator, which hands a secp256k1 account to a
         /// configurable-account configuration and retires its secp256k1 key.
         PqAccountRecovery,
+        /// Allow the irreversible chain-wide switch that disables `secp256k1` transaction
+        /// authentication and the `ecrecover` precompile.
+        PqSecp256k1Tripwire,
     },
 }
 

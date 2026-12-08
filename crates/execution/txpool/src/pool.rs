@@ -4,7 +4,10 @@
 use std::{
     collections::{HashMap, VecDeque},
     fmt,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 
@@ -14,8 +17,13 @@ use alloy_eips::{
     eip7594::{BlobCellMask, BlobTransactionSidecarVariant},
 };
 use alloy_primitives::{Address, B256, TxHash, U256, map::AddressSet};
-use base_common_precompiles::{ConfigurableAccountsStorage, NonceManagerStorage};
-use base_execution_base_tx::{FeeCheck, IntrinsicGas};
+use base_common_chains::{BaseFeature, Upgrades};
+use base_common_precompiles::{
+    ActivationRegistryStorage, ConfigurableAccountsStorage, NonceManagerStorage, Secp256k1Tripwire,
+};
+use base_execution_base_tx::{
+    FeeCheck, IntrinsicGas, TransactionAuthorizer, TxAuthError, TxAuthFeatures,
+};
 use futures::StreamExt;
 use parking_lot::{Mutex, RwLock};
 use reth_eth_wire_types::HandleMempoolData;
@@ -195,6 +203,9 @@ pub struct BaseTransactionPool<
     protocol_admission_lock: Arc<Mutex<()>>,
     /// Whether builds may own the validity pool's dormancy index.
     dormancy: ValidityDormancyMode,
+    /// Whether the chain-wide `secp256k1` tripwire has tripped and the transactions it
+    /// invalidates were evicted. The tripwire is irreversible, so they are evicted once.
+    secp256k1_tripped: Arc<AtomicBool>,
 }
 
 impl<Client, S, Evm, T, O> fmt::Debug for BaseTransactionPool<Client, S, Evm, T, O>
@@ -230,6 +241,7 @@ where
             block_expiry: Arc::clone(&self.block_expiry),
             protocol_admission_lock: Arc::clone(&self.protocol_admission_lock),
             dormancy: self.dormancy,
+            secp256k1_tripped: Arc::clone(&self.secp256k1_tripped),
         }
     }
 }
@@ -278,6 +290,7 @@ where
             block_expiry: Arc::new(RwLock::new(crate::BlockExpiryIndex::new())),
             protocol_admission_lock: Arc::new(Mutex::new(())),
             dormancy: ValidityDormancyMode::default(),
+            secp256k1_tripped: Arc::default(),
         };
         pool.sync_base_fee();
         pool
@@ -424,6 +437,7 @@ where
             diffs.iter().filter_map(|diff| Some((diff.address, diff.balance?))),
         );
         let (behind, lane_moves) = self.resolve_nonce_advances(&advances);
+        let secp256k1_invalidated = self.secp256k1_tripwire_invalidated(diffs);
         // Move lane cursors before releasing what fell behind them, so a
         // successor that stays pending is not re-announced as promoted.
         let mut removed = Vec::new();
@@ -476,6 +490,7 @@ where
             }
             dropped.extend(delegated);
             dropped.extend(unaffordable);
+            dropped.extend(secp256k1_invalidated);
             dropped
         };
         removed.extend(self.remove_from_stores(dropped, RemoveMode::Exact));
@@ -484,6 +499,48 @@ where
             debug!(count = removed.len(), "Base transactions invalidated by state diff");
         }
         removed
+    }
+
+    /// The pooled transactions the chain-wide `secp256k1` tripwire invalidates
+    /// when it first trips: at a head whose timestamp reaches the scheduled
+    /// tripwire time, or whose block set the activation registry latch (which
+    /// trips the next block, the one the pool admits for). These are every
+    /// classical transaction and every Base transaction with a `secp256k1`
+    /// signature (`docs/pq/SPEC.md` section 8.3). Empty once it has tripped.
+    fn secp256k1_tripwire_invalidated(&self, diffs: &[AccountStateDiff]) -> Vec<TxHash>
+    where
+        Client: reth_chainspec::ChainSpecProvider<ChainSpec: base_common_chains::Upgrades>,
+    {
+        let validator = self.validator().validator();
+        let timestamp = validator.block_timestamp();
+        let chain_spec = validator.chain_spec();
+        let latch = B256::from(Secp256k1Tripwire::latch_slot());
+        let latch_set = diffs.iter().any(|diff| {
+            diff.address == ActivationRegistryStorage::ADDRESS
+                && diff.changed_slots.iter().any(|(slot, value)| *slot == latch && !value.is_zero())
+        });
+        let tripped = chain_spec.is_secp256k1_tripwire_scheduled_at_timestamp(timestamp)
+            || (latch_set
+                && chain_spec
+                    .is_feature_active_at_timestamp(BaseFeature::PqSecp256k1Tripwire, timestamp));
+        if !tripped || self.secp256k1_tripped.swap(true, Ordering::AcqRel) {
+            return Vec::new();
+        }
+        let features =
+            TxAuthFeatures { secp256k1_disabled: true, ..validator.auth_features(timestamp) };
+        let pooled = self.all_transactions();
+        pooled
+            .pending
+            .iter()
+            .chain(&pooled.queued)
+            .filter(|transaction| {
+                transaction.transaction.as_base_tx().is_none_or(|signed| {
+                    TransactionAuthorizer::check(signed, features)
+                        == Err(TxAuthError::Secp256k1Disabled)
+                })
+            })
+            .map(|transaction| *transaction.hash())
+            .collect()
     }
 
     /// Clears every guarded transaction, attributing the flush to `cause` for
@@ -4931,6 +4988,68 @@ mod tests {
             ConsensusPooledTransaction::Base(signed),
             account,
         ))
+    }
+
+    /// A self-paid transaction at protocol nonce zero from the named account of
+    /// the post-quantum `signer`.
+    fn pq_base_tx(signer: &base_common_pq::PqSigner) -> BasePooledTransaction {
+        let tx = TxBase {
+            chain_id: test_chain_id(),
+            sender: Some(signer.address()),
+            max_priority_fee_per_gas: 1_000,
+            max_fee_per_gas: 1_000,
+            gas_limit: 1_000_000,
+            ..Default::default()
+        };
+        let hash = tx.sender_signature_hash();
+        let auth =
+            [signer.scheme().authenticator().as_slice(), signer.public_key(), &signer.sign(&hash)]
+                .concat();
+        let signed = TxBaseSigned::new(tx, Bytes::from(auth), Bytes::new());
+        BasePooledTransaction::from_pooled(Recovered::new_unchecked(
+            ConsensusPooledTransaction::Base(signed),
+            signer.address(),
+        ))
+    }
+
+    /// A canonical block that sets the `secp256k1` tripwire latch evicts every
+    /// pooled `secp256k1` transaction (classical, protocol-nonce and lane Base
+    /// transactions) once, and keeps post-quantum ones.
+    #[tokio::test]
+    async fn the_secp256k1_tripwire_latch_evicts_secp256k1_transactions_once() {
+        let (pool, client) = build_integration_pool_full(
+            PoolConfig::default(),
+            false,
+            PoolPolicies { zenith: true, ..Default::default() },
+        );
+        let k1 = signer();
+        fund(&client, k1.address());
+        let pq =
+            base_common_pq::PqSigner::from_seed(base_common_pq::PqScheme::Falcon512, [0x6a; 32]);
+        fund(&client, pq.address());
+        let eip1559 = signed_1559(&k1, 0);
+        let lane = self_paid_eoa_base_tx(&k1, U256::from(2), 0, 0, 1_000);
+        let post_quantum = pq_base_tx(&pq);
+        for transaction in [&eip1559, &lane, &post_quantum] {
+            pool.add_transaction(TransactionOrigin::Local, transaction.clone()).await.unwrap();
+        }
+        let latch = AccountStateDiff {
+            address: ActivationRegistryStorage::ADDRESS,
+            changed_slots: vec![(B256::from(Secp256k1Tripwire::latch_slot()), U256::ONE)],
+            ..Default::default()
+        };
+
+        let mut removed: Vec<_> = pool
+            .apply_state_diff(std::slice::from_ref(&latch))
+            .iter()
+            .map(|tx| *tx.hash())
+            .collect();
+        removed.sort();
+        let mut expected = vec![*eip1559.hash(), *lane.hash()];
+        expected.sort();
+        assert_eq!(removed, expected);
+        assert!(pool.get(post_quantum.hash()).is_some());
+        assert!(pool.apply_state_diff(&[latch]).is_empty(), "evicted once");
     }
 
     /// A write to a watched configuration hash is checked against each

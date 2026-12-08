@@ -43,6 +43,9 @@ pub struct BaseHandler<EVM, ERROR, FRAME> {
     /// Mainnet handler allows us to use functions from the mainnet handler inside the Base handler.
     /// So we dont duplicate the logic
     pub mainnet: MainnetHandler<EVM, ERROR, FRAME>,
+    /// Whether the chain-wide `secp256k1` tripwire is tripped for the block, so
+    /// `secp256k1`-signed transactions are invalid (`docs/pq/SPEC.md` section 8.3).
+    pub secp256k1_disabled: bool,
 }
 
 impl<EVM, ERROR, FRAME> BaseHandler<EVM, ERROR, FRAME> {
@@ -51,9 +54,25 @@ impl<EVM, ERROR, FRAME> BaseHandler<EVM, ERROR, FRAME> {
     /// configuration hash.
     pub const RETIRED_SECP256K1_KEY: &'static str = "the account's secp256k1 key is retired";
 
+    /// Rejection of a transaction signed by a `secp256k1` key, or carrying an
+    /// EIP-7702 authorization, once the chain-wide `secp256k1` tripwire is tripped.
+    pub const SECP256K1_DISABLED: &'static str = "secp256k1 authentication is disabled";
+
+    /// Highest classical transaction type: legacy (`0x00`) through EIP-7702 (`0x04`) are
+    /// authenticated by a `secp256k1` signature.
+    const LAST_CLASSICAL_TX_TYPE: u8 = 0x04;
+
     /// Create a new Base handler.
     pub fn new() -> Self {
-        Self { mainnet: MainnetHandler::default() }
+        Self { mainnet: MainnetHandler::default(), secp256k1_disabled: false }
+    }
+
+    /// Returns this handler for a block whose `secp256k1` tripwire is tripped when
+    /// `secp256k1_disabled` is set.
+    #[must_use]
+    pub const fn with_secp256k1_disabled(mut self, secp256k1_disabled: bool) -> Self {
+        self.secp256k1_disabled = secp256k1_disabled;
+        self
     }
 
     /// Whether `account` has a stored configurable-account configuration hash,
@@ -120,6 +139,14 @@ where
         // Check that non-deposit transactions have enveloped_tx set
         if tx.enveloped_tx().is_none() {
             return Err(BaseTransactionError::MissingEnvelopedTx.into());
+        }
+
+        // Unsigned simulations (nonce check disabled) carry no signature to reject.
+        if self.secp256k1_disabled
+            && !ctx.cfg().is_nonce_check_disabled()
+            && (tx_type <= Self::LAST_CLASSICAL_TX_TYPE || tx.authorization_list_len() > 0)
+        {
+            return Err(BaseTransactionError::base_tx(Self::SECP256K1_DISABLED).into());
         }
 
         self.mainnet.validate_env(evm)

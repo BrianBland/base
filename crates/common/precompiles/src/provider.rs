@@ -12,8 +12,8 @@ use revm::{
 use crate::{
     ActivationAdminConfig, ActivationRegistry, B20Factory, BasePrecompileSpec, BerylLookup,
     ConfigurableAccounts, NonceManager, NoopPrecompileCallObserver, PolicyRegistryPrecompile,
-    PqKeyRegistryPrecompile, PqVerifyPrecompiles, PrecompileCallObserver, TxContext,
-    UpgradeGatedStorageFeatures, bls12_381, bn254_pair,
+    PqKeyRegistryPrecompile, PqVerifyPrecompiles, PrecompileCallObserver, Secp256k1Tripwire,
+    TxContext, UpgradeGatedStorageFeatures, bls12_381, bn254_pair,
 };
 
 /// Static Base precompile table for a [`BasePrecompileSpec`].
@@ -29,6 +29,8 @@ pub struct BasePrecompiles<S = BaseUpgrade> {
     spec: S,
     /// Activation registry admin address.
     activation_admin_address: Option<Address>,
+    /// Whether the chain-wide `secp256k1` tripwire disables `ecrecover` and B-20 `permit`.
+    secp256k1_disabled: bool,
 }
 
 impl<S: BasePrecompileSpec> BasePrecompiles<S> {
@@ -78,6 +80,7 @@ impl<S: BasePrecompileSpec> BasePrecompiles<S> {
             inner: EthPrecompiles { precompiles, spec: SpecId::default() },
             spec,
             activation_admin_address: None,
+            secp256k1_disabled: false,
         }
     }
 
@@ -94,6 +97,15 @@ impl<S: BasePrecompileSpec> BasePrecompiles<S> {
     /// Returns the activation registry admin address.
     pub const fn activation_admin_address(&self) -> Option<Address> {
         self.activation_admin_address
+    }
+
+    /// Sets whether the chain-wide `secp256k1` tripwire is tripped for the block these
+    /// precompiles execute: [`Self::install`] then replaces `ecrecover` with
+    /// [`Secp256k1Tripwire::disabled_ecrecover_precompile`] and disables B-20 `permit` recovery.
+    #[must_use = "with_secp256k1_disabled returns a new BasePrecompiles value"]
+    pub const fn with_secp256k1_disabled(mut self, secp256k1_disabled: bool) -> Self {
+        self.secp256k1_disabled = secp256k1_disabled;
+        self
     }
 
     /// Returns the persistent-storage features selected by this Base upgrade.
@@ -223,6 +235,12 @@ impl<S: BasePrecompileSpec> BasePrecompiles<S> {
         O: PrecompileCallObserver,
     {
         let mut precompiles = PrecompilesMap::from_static(self.precompiles());
+        if self.secp256k1_disabled {
+            precompiles.extend_precompiles([(
+                Secp256k1Tripwire::ECRECOVER_ADDRESS,
+                Secp256k1Tripwire::disabled_ecrecover_precompile(),
+            )]);
+        }
         if self.spec.upgrade().is_feature_enabled(BaseFeature::TokenFactoryPrecompile) {
             B20Factory::install_with_observer(
                 &mut precompiles,
@@ -235,6 +253,7 @@ impl<S: BasePrecompileSpec> BasePrecompiles<S> {
                 &mut precompiles,
                 self.spec.upgrade(),
                 observer.clone(),
+                self.secp256k1_disabled,
             );
         }
         if self.spec.upgrade().is_feature_enabled(BaseFeature::PolicyPrecompile) {

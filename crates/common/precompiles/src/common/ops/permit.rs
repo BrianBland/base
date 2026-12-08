@@ -4,7 +4,7 @@ use alloy_primitives::{Address, B256, FixedBytes, U256, keccak256};
 use alloy_sol_types::SolValue;
 use base_precompile_storage::{BasePrecompileError, Result};
 
-use crate::{IB20, TokenAccounting};
+use crate::{IB20, Token, TokenAccounting};
 
 /// ERC-5267 `eip712Domain()` return tuple: (fields, name, version, chainId, verifyingContract, salt, extensions).
 pub type Eip712Domain = (FixedBytes<1>, String, String, U256, Address, B256, Vec<U256>);
@@ -136,16 +136,24 @@ impl PermitArgs {
     }
 
     /// [`Self::recover_signer`], charging the fixed [`Self::RECOVER_GAS`] recovery cost against
-    /// `accounting` before recovery.
+    /// `token`'s accounting before recovery.
     ///
     /// Mirrors the EVM `ECRECOVER` precompile: the flat cost is charged up front, before the `v`
-    /// validity check, so a caller cannot avoid the charge by supplying an out-of-range `v`.
+    /// validity check, so a caller cannot avoid the charge by supplying an out-of-range `v`. Once
+    /// the `secp256k1` tripwire has disabled recovery ([`Token::secp256k1_disabled`]), the charge
+    /// stands and every signature is invalid, as `ECRECOVER` then recovers nothing.
     pub fn metered_recover_signer(
         &self,
-        accounting: &impl TokenAccounting,
+        token: &impl Token,
         signing_hash: B256,
     ) -> Result<Address> {
-        accounting.deduct_gas(Self::RECOVER_GAS)?;
+        token.accounting().deduct_gas(Self::RECOVER_GAS)?;
+        if token.secp256k1_disabled() {
+            return Err(BasePrecompileError::revert(IB20::InvalidSigner {
+                signer: Address::ZERO,
+                owner: self.owner,
+            }));
+        }
         self.recover_signer(signing_hash)
     }
 }

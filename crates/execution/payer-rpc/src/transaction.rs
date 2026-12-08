@@ -194,8 +194,10 @@ mod tests {
     use super::*;
 
     const CHAIN_ID: u64 = 8453;
-    const NONE: TxAuthFeatures = TxAuthFeatures { pq_auth: false, account_recovery: false };
-    const PQ: TxAuthFeatures = TxAuthFeatures { pq_auth: true, account_recovery: false };
+    const NONE: TxAuthFeatures =
+        TxAuthFeatures { pq_auth: false, account_recovery: false, secp256k1_disabled: false };
+    const PQ: TxAuthFeatures =
+        TxAuthFeatures { pq_auth: true, account_recovery: false, secp256k1_disabled: false };
 
     fn call(to: u8) -> Call {
         Call { to: Address::repeat_byte(to), value: U256::ZERO, data: Bytes::new() }

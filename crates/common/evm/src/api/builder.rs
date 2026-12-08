@@ -23,10 +23,17 @@ pub trait Builder: Sized {
     /// Returns the active [`BaseSpecId`] for this builder.
     fn spec(&self) -> BaseSpecId;
 
-    /// Installs Base precompiles for node execution with the production Beryl metrics observer.
-    fn precompiles_for_node(&self, activation_admin_address: Option<Address>) -> PrecompilesMap {
+    /// Installs Base precompiles for node execution with the production Beryl metrics observer,
+    /// with `ecrecover` and B-20 `permit` disabled when the block's `secp256k1` tripwire is
+    /// tripped.
+    fn precompiles_for_node(
+        &self,
+        activation_admin_address: Option<Address>,
+        secp256k1_disabled: bool,
+    ) -> PrecompilesMap {
         BasePrecompiles::new_with_spec(self.spec())
             .with_activation_admin_address(activation_admin_address)
+            .with_secp256k1_disabled(secp256k1_disabled)
             .install_with_observer(BerylPrecompileMetricsObserver)
     }
 
@@ -45,7 +52,7 @@ pub trait Builder: Sized {
         self,
         activation_admin_address: Option<Address>,
     ) -> BaseEvm<Self::Db, (), PrecompilesMap> {
-        let precompiles = self.precompiles_for_node(activation_admin_address);
+        let precompiles = self.precompiles_for_node(activation_admin_address, false);
         self.build_base_with_precompiles(precompiles)
     }
 
@@ -74,7 +81,7 @@ pub trait Builder: Sized {
         inspector: INSP,
         activation_admin_address: Option<Address>,
     ) -> BaseEvm<Self::Db, INSP, PrecompilesMap> {
-        let precompiles = self.precompiles_for_node(activation_admin_address);
+        let precompiles = self.precompiles_for_node(activation_admin_address, false);
         self.build_with_inspector_and_precompiles(inspector, precompiles)
     }
 

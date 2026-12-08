@@ -20,6 +20,10 @@ pub struct TxAuthFeatures {
     /// `BaseFeature::PqAccountRecovery`: the recovery authenticator, and the
     /// retirement of a configured account's secp256k1 key.
     pub account_recovery: bool,
+    /// The chain-wide `secp256k1` tripwire is tripped: no `secp256k1`
+    /// signature authenticates a sender, a payer or a configurable-account
+    /// owner (`docs/pq/SPEC.md` section 8.3).
+    pub secp256k1_disabled: bool,
 }
 
 impl TxAuthFeatures {
@@ -400,6 +404,8 @@ impl TransactionAuthorizer {
     /// [`TxAuthError::PayerRecovery`] for an open payer signature of the wrong
     /// length, or an error of [`Self::check_sender`] or of a named payer's blob
     /// (a recovery blob is [`TxAuthError::UnsupportedAuthenticator`] there).
+    /// Once `secp256k1_disabled`, an open payer is
+    /// [`TxAuthError::Secp256k1Disabled`].
     pub fn check(signed: &TxBaseSigned, features: TxAuthFeatures) -> Result<(), TxAuthError> {
         Self::check_sender(signed, features)?;
         let tx = signed.tx();
@@ -407,6 +413,9 @@ impl TransactionAuthorizer {
         match tx.payer {
             None if !auth.is_empty() => Err(TxAuthError::UnexpectedPayerAuth),
             None => Ok(()),
+            Some(_) if tx.is_open_payer() && features.secp256k1_disabled => {
+                Err(TxAuthError::Secp256k1Disabled)
+            }
             Some(_) if tx.is_open_payer() => {
                 if auth.len() == Self::K1_SIGNATURE_LEN {
                     Ok(())
@@ -424,8 +433,9 @@ impl TransactionAuthorizer {
     /// one.
     ///
     /// # Errors
-    /// Returns [`TxAuthError::SenderRecovery`] for a bare signature of the
-    /// wrong length, [`TxAuthError::MalformedRecoveryAuth`], or an error of the
+    /// Returns [`TxAuthError::Secp256k1Disabled`] for a bare sender once
+    /// `secp256k1_disabled`, [`TxAuthError::SenderRecovery`] for a bare
+    /// signature of the wrong length, [`TxAuthError::MalformedRecoveryAuth`], or an error of the
     /// named blob (see [`Self::check`]).
     pub fn check_sender(
         signed: &TxBaseSigned,
@@ -433,6 +443,9 @@ impl TransactionAuthorizer {
     ) -> Result<(), TxAuthError> {
         let auth = signed.sender_auth();
         if signed.tx().sender.is_none() {
+            if features.secp256k1_disabled {
+                return Err(TxAuthError::Secp256k1Disabled);
+            }
             return if auth.len() == Self::K1_SIGNATURE_LEN {
                 Ok(())
             } else {
@@ -454,9 +467,14 @@ impl TransactionAuthorizer {
     /// Checks a named sender's or payer's `auth`: an exact-length
     /// `K1_AUTHENTICATOR || r || s || v`, or, when `pq_auth`, an exact-length
     /// [`TxBasePqAuth`] or [`TxBaseRegisteredKeyAuth`] or a well-formed
-    /// [`TxBaseConfigAuth`].
+    /// [`TxBaseConfigAuth`]. Once `secp256k1_disabled`, neither the
+    /// `secp256k1` blob nor a configuration blob carrying a `secp256k1` owner
+    /// signature is accepted.
     fn check_named(auth: &[u8], features: TxAuthFeatures) -> Result<(), TxAuthError> {
         if let Some(signature) = auth.strip_prefix(TxBaseConstants::K1_AUTHENTICATOR.as_slice()) {
+            if features.secp256k1_disabled {
+                return Err(TxAuthError::Secp256k1Disabled);
+            }
             return if signature.len() == Self::K1_SIGNATURE_LEN {
                 Ok(())
             } else {
@@ -474,8 +492,17 @@ impl TransactionAuthorizer {
         {
             return Err(TxAuthError::MalformedPqAuth);
         }
-        if config && TxBaseConfigAuth::parse(auth).is_none() {
-            return Err(TxAuthError::MalformedConfigAuth);
+        if config {
+            let config_auth =
+                TxBaseConfigAuth::parse(auth).ok_or(TxAuthError::MalformedConfigAuth)?;
+            if features.secp256k1_disabled
+                && config_auth
+                    .signatures
+                    .iter()
+                    .any(|signature| matches!(signature, TxBaseOwnerSignature::K1(_)))
+            {
+                return Err(TxAuthError::Secp256k1Disabled);
+            }
         }
         Ok(())
     }
@@ -695,9 +722,11 @@ mod tests {
     }
 
     /// `PqTransactionAuth` active, `PqAccountRecovery` not.
-    const PQ: TxAuthFeatures = TxAuthFeatures { pq_auth: true, account_recovery: false };
+    const PQ: TxAuthFeatures =
+        TxAuthFeatures { pq_auth: true, account_recovery: false, secp256k1_disabled: false };
     /// Neither feature active.
-    const NONE: TxAuthFeatures = TxAuthFeatures { pq_auth: false, account_recovery: false };
+    const NONE: TxAuthFeatures =
+        TxAuthFeatures { pq_auth: false, account_recovery: false, secp256k1_disabled: false };
 
     /// Resolves the sender of `signed` and authorizes it under `features`.
     fn authorize_at(
@@ -1558,7 +1587,100 @@ mod tests {
     }
 
     /// `PqTransactionAuth` and `PqAccountRecovery` active.
-    const RECOVERY: TxAuthFeatures = TxAuthFeatures { pq_auth: true, account_recovery: true };
+    const RECOVERY: TxAuthFeatures =
+        TxAuthFeatures { pq_auth: true, account_recovery: true, secp256k1_disabled: false };
+
+    /// Every authenticator active and the `secp256k1` tripwire tripped.
+    const SECP256K1_DISABLED: TxAuthFeatures =
+        TxAuthFeatures { secp256k1_disabled: true, ..RECOVERY };
+
+    /// Once the tripwire is tripped, a bare `secp256k1` sender, a named
+    /// `secp256k1` sender, an open payer and a named `secp256k1` payer are
+    /// rejected by the shape check, so no signature is recovered: the
+    /// signatures here are not even recoverable.
+    #[test]
+    fn the_tripwire_rejects_secp256k1_signers_before_recovery() {
+        let unrecoverable = Bytes::from(vec![0u8; 65]);
+        let pq = pq_signer(PqScheme::Falcon512);
+        let pq_sender = |payer| {
+            let tx = tx_with(Some(pq.address()), Some(payer), Vec::new());
+            let sender_auth = pq_auth(&pq, tx.sender_signature_hash());
+            (tx, sender_auth)
+        };
+        let bare =
+            TxBaseSigned::new(tx_with(None, None, Vec::new()), unrecoverable.clone(), Bytes::new());
+        let named = TxBaseSigned::new(
+            tx_with(Some(Address::repeat_byte(0x11)), None, Vec::new()),
+            auth_blob(K1, &unrecoverable),
+            Bytes::new(),
+        );
+        let (tx, sender_auth) = pq_sender(TxBaseConstants::OPEN_PAYER);
+        let open_payer = TxBaseSigned::new(tx, sender_auth, unrecoverable.clone());
+        let (tx, sender_auth) = pq_sender(Address::repeat_byte(0x22));
+        let named_payer = TxBaseSigned::new(tx, sender_auth, auth_blob(K1, &unrecoverable));
+
+        for signed in [&bare, &named, &open_payer, &named_payer] {
+            assert_eq!(
+                TransactionAuthorizer::check(signed, SECP256K1_DISABLED),
+                Err(TxAuthError::Secp256k1Disabled)
+            );
+        }
+        assert_eq!(
+            TransactionAuthorizer::check_sender(&bare, SECP256K1_DISABLED),
+            Err(TxAuthError::Secp256k1Disabled)
+        );
+        assert_eq!(
+            TransactionAuthorizer::authorize_sender(
+                &named,
+                ResolvedSender::resolve(&named).unwrap(),
+                SECP256K1_DISABLED,
+            ),
+            Err(TxAuthError::Secp256k1Disabled)
+        );
+    }
+
+    /// Once the tripwire is tripped a post-quantum sender still authorizes,
+    /// and so does a configurable account whose supplied signatures are all
+    /// post-quantum, even with a dormant `secp256k1` owner; any supplied
+    /// `secp256k1` owner signature is rejected, as sender and as payer.
+    #[test]
+    fn the_tripwire_leaves_post_quantum_owners_usable() {
+        let pq = pq_signer(PqScheme::Falcon512);
+        let signed = named_sender_tx(pq.address(), |hash| pq_auth(&pq, hash));
+        assert_eq!(authorize_at(&signed, SECP256K1_DISABLED).unwrap().sender, pq.address());
+
+        let dormant = Owner::K1(key(0x73));
+        let first = Owner::Pq(PqSigner::from_seed(PqScheme::Falcon512, [0x74; 32]));
+        let second = Owner::Pq(PqSigner::from_seed(PqScheme::Falcon512, [0x75; 32]));
+        let two_of_three = config(&[&dormant, &first, &second], 2, 0);
+        let account = two_of_three.account();
+        let digest = |hash| spec_owner_digest(hash, account, 0);
+        let pq_only = config_sender_tx(account, &two_of_three, |hash| {
+            sign_ascending(&[&first, &second], digest(hash))
+        });
+        assert_eq!(authorize_at(&pq_only, SECP256K1_DISABLED).unwrap().sender, account);
+        let with_k1 = config_sender_tx(account, &two_of_three, |hash| {
+            sign_ascending(&[&dormant, &first], digest(hash))
+        });
+        assert_eq!(authorize_at(&with_k1, SECP256K1_DISABLED), Err(TxAuthError::Secp256k1Disabled));
+
+        let (k1, pq_owner) = two_owners(PqScheme::Falcon512);
+        let two_of_two = config(&[&k1, &pq_owner], 2, 0);
+        let account = two_of_two.account();
+        let sponsor = pq_signer(PqScheme::Falcon512);
+        let tx = tx_with(Some(sponsor.address()), Some(account), Vec::new());
+        let payer_auth = config_blob(
+            &two_of_two,
+            &sign_ascending(
+                &[&k1, &pq_owner],
+                spec_owner_digest(tx.payer_signature_hash(sponsor.address()), account, 0),
+            ),
+        );
+        let sender_auth = pq_auth(&sponsor, tx.sender_signature_hash());
+        let paid = TxBaseSigned::new(tx, sender_auth, payer_auth);
+        assert_eq!(authorize_at(&paid, SECP256K1_DISABLED), Err(TxAuthError::Secp256k1Disabled));
+        assert_eq!(authorize_at(&paid, RECOVERY).unwrap().payer, account);
+    }
 
     /// An open payer resolved ahead of authorization is the authorized payer,
     /// and a payer resolved from another transaction is refused.
@@ -1715,6 +1837,12 @@ mod tests {
         /// A valid proof for `(sender, new_owner, chain_id, hash_id)`
         /// authorizes the sender, with a recovery claim declared before
         /// verification.
+        #[test]
+        fn a_valid_recovery_is_accepted_even_once_the_tripwire_is_tripped() {
+            let authorized = authorize_at(&fixture_tx(), SECP256K1_DISABLED).unwrap();
+            assert_eq!(authorized.sender_config, Some(recovery_claim()));
+        }
+
         #[test]
         fn a_valid_recovery_is_accepted() {
             assert_eq!(fixture_config().hash(), RecoveryFixture::CONFIG_HASH);

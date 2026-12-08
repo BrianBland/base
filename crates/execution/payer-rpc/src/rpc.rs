@@ -5,7 +5,9 @@ use std::fmt;
 use alloy_consensus::BlockHeader;
 use alloy_primitives::{Address, B256};
 use base_common_chains::{BaseFeature, Upgrades};
-use base_common_precompiles::{ConfigurableAccountsStorage, NonceManagerStorage};
+use base_common_precompiles::{
+    ConfigurableAccountsStorage, NonceManagerStorage, Secp256k1Tripwire,
+};
 use base_execution_base_tx::TxAuthFeatures;
 use base_execution_rpc::SequencerClient;
 use jsonrpsee::{
@@ -116,6 +118,7 @@ where
                 .is_feature_active_at_timestamp(BaseFeature::PqTransactionAuth, timestamp),
             account_recovery: chain_spec
                 .is_feature_active_at_timestamp(BaseFeature::PqAccountRecovery, timestamp),
+            secp256k1_disabled: self.secp256k1_disabled(timestamp)?,
         };
         let transaction =
             PayerTransaction::decode(raw, self.chain_id(), features).map_err(|error| {
@@ -162,6 +165,26 @@ where
         transaction.authorize_sender().map_err(|error| {
             debug!(error = %error, "rejected payer_sendTransaction sender before forward");
             PayerRejection::invalid_transaction(error)
+        })
+    }
+
+    /// Whether the chain-wide `secp256k1` tripwire is tripped for the block after the latest
+    /// one, at the latest block's `timestamp`, as the pool decides admission.
+    fn secp256k1_disabled(&self, timestamp: u64) -> RpcResult<bool> {
+        let chain_spec = self.provider.chain_spec();
+        Secp256k1Tripwire::is_disabled(
+            chain_spec.is_feature_active_at_timestamp(BaseFeature::PqSecp256k1Tripwire, timestamp),
+            chain_spec.is_secp256k1_tripwire_scheduled_at_timestamp(timestamp),
+            |address, slot| {
+                self.provider
+                    .latest()
+                    .and_then(|state| state.storage(address, B256::from(slot)))
+                    .map(Option::unwrap_or_default)
+            },
+        )
+        .map_err(|error| {
+            warn!(error = %error, "failed to read the secp256k1 tripwire for payer_sendTransaction");
+            PayerRejection::temporarily_unavailable("failed to read the secp256k1 tripwire")
         })
     }
 
@@ -263,6 +286,7 @@ mod tests {
         TxBaseConfigAuth, TxBaseConstants, TxBaseRecoveryAuth, TxBaseSigned, TxBaseTimestampError,
     };
     use base_common_pq_recovery::test_utils::RecoveryFixture;
+    use base_common_precompiles::ActivationRegistryStorage;
     use base_execution_chainspec::{BaseChainSpec, BaseChainSpecBuilder};
     use base_test_utils::build_test_genesis_everest;
     use httpmock::prelude::*;
@@ -574,6 +598,34 @@ mod tests {
         MockEthProvider::<BasePrimitives>::new()
             .with_chain_spec(Arc::new(BaseChainSpec::from_genesis(genesis)))
             .with_genesis_block()
+    }
+
+    /// Once the latest state holds the `secp256k1` tripwire latch, a
+    /// `secp256k1`-signed sender is rejected without forwarding.
+    #[tokio::test]
+    async fn rejects_a_secp256k1_sender_once_the_tripwire_is_tripped() {
+        let sequencer = MockServer::start();
+        let mock = sequencer.mock(|when, then| {
+            when.method(POST);
+            then.status(500);
+        });
+        let provider = zenith_provider();
+        provider.add_account(
+            ActivationRegistryStorage::ADDRESS,
+            ExtendedAccount::new(0, U256::ZERO)
+                .extend_storage([(B256::from(Secp256k1Tripwire::latch_slot()), U256::ONE)]),
+        );
+        let api = PayerApiImpl::new(provider, client(&sequencer), passing_state());
+
+        let error = api.send_transaction(send_request()).await.expect_err("tripped");
+
+        let data = rejection_data(&error);
+        assert_eq!(data["code"], "INVALID_TRANSACTION");
+        assert!(
+            data["reason"].as_str().unwrap().contains("secp256k1 authentication is disabled"),
+            "got {data}"
+        );
+        mock.assert_calls(0);
     }
 
     /// A sponsored recovery of `tx.sender` with body `tx` and the committed fixture's proof,

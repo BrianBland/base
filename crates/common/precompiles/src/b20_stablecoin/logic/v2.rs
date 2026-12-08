@@ -673,7 +673,7 @@ impl<S: StablecoinAccounting, A: PolicyAccounting> Stablecoin<S, A> for Stableco
         let domain_sep = self.domain_separator(token, chain_id)?;
         let nonce = token.accounting().nonce(args.owner)?;
         let signing_hash = args.metered_signing_hash(token.accounting(), domain_sep, nonce)?;
-        let recovered = args.metered_recover_signer(token.accounting(), signing_hash)?;
+        let recovered = args.metered_recover_signer(token, signing_hash)?;
         PermitArgs::validate_recovered_address(recovered, args.owner)?;
         token.accounting_mut().increment_nonce(args.owner)?;
         self.approve(token, args.owner, args.spender, args.value)

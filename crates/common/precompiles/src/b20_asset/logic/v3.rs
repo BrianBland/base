@@ -722,7 +722,7 @@ impl<S: AssetAccounting, A: PolicyAccounting> Asset<S, A> for AssetV3 {
         let domain_sep = self.domain_separator(token, chain_id)?;
         let nonce = token.accounting().nonce(args.owner)?;
         let signing_hash = args.metered_signing_hash(token.accounting(), domain_sep, nonce)?;
-        let recovered = args.metered_recover_signer(token.accounting(), signing_hash)?;
+        let recovered = args.metered_recover_signer(token, signing_hash)?;
         PermitArgs::validate_recovered_address(recovered, args.owner)?;
         token.accounting_mut().increment_nonce(args.owner)?;
         self.approve(token, args.owner, args.spender, args.value)
@@ -1826,6 +1826,24 @@ mod tests {
             err,
             BasePrecompileError::revert(IB20::ExpiredSignature { deadline: U256::from(10u64) })
         );
+    }
+
+    #[test]
+    fn permit_is_an_invalid_signature_once_secp256k1_is_disabled() {
+        let mut tok = token().with_secp256k1_disabled(true);
+        let owner = anvil_owner();
+        let args = signed_permit(&tok, owner, BOB, U256::from(500u64), U256::MAX);
+        let gas_before = tok.accounting().gas_deducted.get();
+
+        let err = LOGIC.permit(&mut tok, CHAIN_ID, U256::ZERO, args).unwrap_err();
+
+        assert_eq!(
+            err,
+            BasePrecompileError::revert(IB20::InvalidSigner { signer: Address::ZERO, owner })
+        );
+        assert_eq!(tok.accounting().gas_deducted.get() - gas_before, PermitArgs::RECOVER_GAS);
+        assert_eq!(tok.accounting().allowance(owner, BOB).unwrap(), U256::ZERO);
+        assert_eq!(tok.accounting().nonce(owner).unwrap(), U256::ZERO);
     }
 
     #[test]

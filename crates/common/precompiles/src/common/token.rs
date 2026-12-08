@@ -38,4 +38,9 @@ pub trait Token {
     fn policy_storage_mut(&mut self) -> &mut Self::PolicyAccounting;
     /// Returns the on-chain address of this token contract.
     fn token_address(&self) -> Address;
+    /// Whether the chain-wide `secp256k1` tripwire has disabled signer recovery, so `permit`
+    /// signatures authorize nothing (`docs/pq/SPEC.md` section 8.3).
+    fn secp256k1_disabled(&self) -> bool {
+        false
+    }
 }

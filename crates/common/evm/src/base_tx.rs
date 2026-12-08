@@ -242,6 +242,7 @@ impl TxBaseExecutor {
             .signed
             .clone();
 
+        let secp256k1_disabled = evm.secp256k1_disabled();
         let ctx = evm.ctx_mut();
         let chain_id = ctx.cfg().chain_id();
 
@@ -304,14 +305,20 @@ impl TxBaseExecutor {
             *ctx.chain_mut() = fetched;
         }
 
-        let (outcome, prepay) =
-            match Self::authorize_and_apply(ctx, &signed, &encoded, now_ms, base_fee) {
-                Ok(outcome) => outcome,
-                Err(err) => {
-                    Self::discard_transaction_state(evm);
-                    return Err(err);
-                }
-            };
+        let (outcome, prepay) = match Self::authorize_and_apply(
+            ctx,
+            &signed,
+            &encoded,
+            now_ms,
+            base_fee,
+            Self::auth_features(spec, secp256k1_disabled),
+        ) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                Self::discard_transaction_state(evm);
+                return Err(err);
+            }
+        };
 
         // Consume the sender's nonce and publish the sender as `tx.origin`, then
         // pre-charge the payer the worst-case fee (so `calls` cannot spend the gas
@@ -497,6 +504,7 @@ impl TxBaseExecutor {
                 BaseTransactionError::base_tx("transaction is not a Base transaction")
             })?;
 
+        let secp256k1_disabled = evm.secp256k1_disabled();
         let ctx = evm.ctx_mut();
         if !ctx.cfg().spec().is_feature_enabled(BaseFeature::TxBase) {
             return Err(Self::not_active_error().into());
@@ -508,7 +516,8 @@ impl TxBaseExecutor {
                 BaseTransactionError::base_tx("missing enveloped transaction bytes")
             })?;
 
-        let outcome = match Self::simulate_resolve(ctx, &signed, from, base_fee) {
+        let features = Self::auth_features(ctx.cfg().spec(), secp256k1_disabled);
+        let outcome = match Self::simulate_resolve(ctx, &signed, from, base_fee, features) {
             Ok(outcome) => outcome,
             Err(err) => {
                 Self::discard_transaction_state(evm);
@@ -857,6 +866,7 @@ impl TxBaseExecutor {
         signed: &base_common_consensus::TxBaseSigned,
         sender: Address,
         base_fee: u128,
+        features: TxAuthFeatures,
     ) -> Result<TxBaseOutcome, EVMError<DB::Error, BaseTransactionError>>
     where
         DB: AlloyDatabase,
@@ -885,7 +895,6 @@ impl TxBaseExecutor {
         // to; before a payer has signed (a stub that does not recover) the payer
         // is unknown and published as `UNSIGNED_OPEN_PAYER`, never the sender.
         let payer = signed.resolved_payer(sender).unwrap_or(Self::UNSIGNED_OPEN_PAYER);
-        let features = Self::auth_features(ctx.cfg().spec());
         TransactionAuthorizer::check(signed, features).map_err(BaseTransactionError::base_tx)?;
 
         let internals = EvmInternals::from_context(ctx);
@@ -970,6 +979,7 @@ impl TxBaseExecutor {
         encoded: &[u8],
         now_ms: u64,
         base_fee: u128,
+        features: TxAuthFeatures,
     ) -> Result<(TxBaseOutcome, U256), EVMError<DB::Error, BaseTransactionError>>
     where
         DB: AlloyDatabase,
@@ -991,9 +1001,6 @@ impl TxBaseExecutor {
         // `eth_estimateGas`, unvalidated `eth_simulateV1`), so the payer's ability
         // to afford the worst-case fee is not checked either.
         let fee_charge_disabled = ctx.cfg().is_fee_charge_disabled();
-        // Consensus-critical: post-quantum authenticators are accepted only from
-        // `PqTransactionAuth`, on every path that executes the transaction.
-        let features = Self::auth_features(ctx.cfg().spec());
         // Validity bounds are normalized to Unix milliseconds (seconds bounds are
         // scaled by 1000 per EIP-8430 Timestamp Normalization); `0` stays `0`
         // (disabled). The nonce-free replay ring records this normalized upper
@@ -1914,11 +1921,13 @@ impl TxBaseExecutor {
         Ok((intrinsic, execution_gas_available))
     }
 
-    /// The authenticators active under `spec`.
-    pub const fn auth_features(spec: BaseSpecId) -> TxAuthFeatures {
+    /// The authenticators active under `spec`, in a block whose `secp256k1`
+    /// tripwire is tripped when `secp256k1_disabled`.
+    pub const fn auth_features(spec: BaseSpecId, secp256k1_disabled: bool) -> TxAuthFeatures {
         TxAuthFeatures {
             pq_auth: spec.is_feature_enabled(BaseFeature::PqTransactionAuth),
             account_recovery: spec.is_feature_enabled(BaseFeature::PqAccountRecovery),
+            secp256k1_disabled,
         }
     }
 
@@ -2266,6 +2275,30 @@ mod tests {
         // Fees were routed: base fee to the vault, priority tip to the beneficiary.
         assert!(outcome.state.contains_key(&Predeploys::BASE_FEE_VAULT));
         assert!(outcome.state.contains_key(&BENEFICIARY));
+    }
+
+    /// In a block whose `secp256k1` tripwire is tripped, a bare `secp256k1`
+    /// sender is rejected in execution and in estimation, and nothing is charged.
+    #[test]
+    fn a_tripped_block_rejects_a_secp256k1_sender() {
+        let key = signing_key(0x23);
+        let sender = eoa_address(&key);
+        let signed = eoa_signed(base_tx(), &key);
+        let disabled = EVMError::Transaction(BaseTransactionError::base_tx(
+            base_execution_base_tx::TxAuthError::Secp256k1Disabled,
+        ));
+
+        let mut evm = evm_with(U256::from(10u64).pow(U256::from(18u64)), sender)
+            .with_secp256k1_tripwire(Ok(true));
+        assert_eq!(evm.transact_raw(into_base_tx(&signed)).unwrap_err(), disabled);
+        assert_eq!(evm.ctx_mut().journal_mut().load_account(sender).unwrap().info.nonce, 0);
+
+        let mut simulation = into_base_tx(&signed);
+        simulation.base.caller = sender;
+        if let Some(parts) = simulation.base_tx.as_mut() {
+            parts.mode = TxBaseExecutionMode::Simulate;
+        }
+        assert_eq!(evm.transact_raw(simulation).unwrap_err(), disabled);
     }
 
     /// A dispatched call carrying `value` moves that wei from the sender to the

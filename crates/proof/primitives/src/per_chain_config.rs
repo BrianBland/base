@@ -221,6 +221,7 @@ impl PerChainConfig {
             batch_inbox_address: Address::ZERO,
             protocol_versions_address: Address::ZERO,
             blobs_enabled_l1_timestamp: Some(0),
+            pq_secp256k1_tripwire_time: None,
             upgrades: UpgradeConfig {
                 regolith_time: Some(genesis_timestamp),
                 canyon_time: Some(genesis_timestamp),

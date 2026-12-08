@@ -303,6 +303,9 @@ impl PrecompileErrorKind {
             || PrecompileErrorClassifier::is_error_selector::<IActivationRegistry::ZeroAdminAddress>(
                 selector,
             )
+            || PrecompileErrorClassifier::is_error_selector::<
+                IActivationRegistry::IrreversibleFeature,
+            >(selector)
             || PrecompileErrorClassifier::is_error_selector::<IB20Factory::UnsupportedVersion>(
                 selector,
             )

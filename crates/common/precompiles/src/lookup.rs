@@ -14,31 +14,47 @@ use crate::{
 pub struct BerylLookup;
 
 impl BerylLookup {
-    /// Installs the Beryl dynamic precompile lookup into `precompiles` for `upgrade`.
-    pub fn install(precompiles: &mut PrecompilesMap, upgrade: BaseUpgrade) {
-        Self::install_with_observer(precompiles, upgrade, NoopPrecompileCallObserver);
+    /// Installs the Beryl dynamic precompile lookup into `precompiles` for `upgrade`, with B-20
+    /// `permit` signer recovery disabled when `secp256k1_disabled`.
+    pub fn install(
+        precompiles: &mut PrecompilesMap,
+        upgrade: BaseUpgrade,
+        secp256k1_disabled: bool,
+    ) {
+        Self::install_with_observer(
+            precompiles,
+            upgrade,
+            NoopPrecompileCallObserver,
+            secp256k1_disabled,
+        );
     }
 
     /// Installs the Beryl dynamic precompile lookup with an observer into `precompiles` for
-    /// `upgrade`.
+    /// `upgrade`, with B-20 `permit` signer recovery disabled when `secp256k1_disabled`.
     pub fn install_with_observer<O>(
         precompiles: &mut PrecompilesMap,
         upgrade: BaseUpgrade,
         observer: O,
+        secp256k1_disabled: bool,
     ) where
         O: PrecompileCallObserver,
     {
-        precompiles.set_precompile_lookup(BerylLookupWithObserver::new(observer, upgrade));
+        precompiles.set_precompile_lookup(BerylLookupWithObserver::new(
+            observer,
+            upgrade,
+            secp256k1_disabled,
+        ));
     }
 
     /// Returns an observed B-20 variant precompile for `address` at `upgrade`, if it encodes one.
     ///
     /// The active version is resolved inside the token's dispatcher from `upgrade`; the lookup
-    /// only forwards the fork.
+    /// only forwards the fork and whether `permit` signer recovery is disabled.
     pub fn lookup_with_observer<O>(
         address: &Address,
         upgrade: BaseUpgrade,
         observer: O,
+        secp256k1_disabled: bool,
     ) -> Option<DynPrecompile>
     where
         O: PrecompileCallObserver,
@@ -46,11 +62,17 @@ impl BerylLookup {
         match B20Variant::from_address(*address)? {
             B20Variant::Stablecoin => {
                 Some(B20StablecoinPrecompile::create_precompile_with_observer(
-                    *address, upgrade, observer,
+                    *address,
+                    upgrade,
+                    observer,
+                    secp256k1_disabled,
                 ))
             }
             B20Variant::Asset => Some(B20AssetPrecompile::create_precompile_with_observer(
-                *address, upgrade, observer,
+                *address,
+                upgrade,
+                observer,
+                secp256k1_disabled,
             )),
         }
     }
@@ -61,12 +83,14 @@ impl BerylLookup {
 pub struct BerylLookupWithObserver<O> {
     observer: O,
     upgrade: BaseUpgrade,
+    secp256k1_disabled: bool,
 }
 
 impl<O> BerylLookupWithObserver<O> {
-    /// Creates a Beryl dynamic precompile lookup with `observer` for `upgrade`.
-    pub const fn new(observer: O, upgrade: BaseUpgrade) -> Self {
-        Self { observer, upgrade }
+    /// Creates a Beryl dynamic precompile lookup with `observer` for `upgrade`, with B-20
+    /// `permit` signer recovery disabled when `secp256k1_disabled`.
+    pub const fn new(observer: O, upgrade: BaseUpgrade, secp256k1_disabled: bool) -> Self {
+        Self { observer, upgrade, secp256k1_disabled }
     }
 }
 
@@ -75,6 +99,11 @@ where
     O: PrecompileCallObserver,
 {
     fn lookup(&self, address: &Address) -> Option<DynPrecompile> {
-        BerylLookup::lookup_with_observer(address, self.upgrade, self.observer.clone())
+        BerylLookup::lookup_with_observer(
+            address,
+            self.upgrade,
+            self.observer.clone(),
+            self.secp256k1_disabled,
+        )
     }
 }

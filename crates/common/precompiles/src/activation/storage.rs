@@ -1,11 +1,11 @@
 //! Storage layout and constants for the activation registry.
 
-use alloy_primitives::{Address, B256};
+use alloy_primitives::{Address, B256, U256};
 use base_precompile_abi::ACTIVATION_REGISTRY_ADDRESS;
 use base_precompile_macros::contract;
-use base_precompile_storage::{BasePrecompileError, Handler, Mapping, Result};
+use base_precompile_storage::{BasePrecompileError, Handler, Mapping, Result, StorageKey};
 
-use crate::IActivationRegistry;
+use crate::{ActivationFeature, IActivationRegistry};
 
 /// Runtime activation registry for Base-native features.
 #[contract(addr = Self::ADDRESS)]
@@ -76,6 +76,12 @@ impl ActivationRegistryStorage<'_> {
         Ok(admin_config.fallback.unwrap_or(Address::ZERO))
     }
 
+    /// The storage slot of `features[feature]`, for readers that do not instantiate the
+    /// precompile.
+    pub fn feature_slot(feature: B256) -> U256 {
+        feature.mapping_slot(slots::FEATURES)
+    }
+
     /// Returns true when the feature is activated.
     pub fn is_activated(&self, feature: B256) -> Result<bool> {
         self.features.at(&feature).read()
@@ -95,8 +101,14 @@ impl ActivationRegistryStorage<'_> {
         self.set_activated(feature, true, admin_config)
     }
 
-    /// Deactivates the feature.
+    /// Deactivates the feature. A one-way latch
+    /// ([`ActivationFeature::Secp256k1Tripwire`]) cannot be deactivated by anyone.
     pub fn deactivate(&mut self, feature: B256, admin_config: ActivationAdminConfig) -> Result<()> {
+        if feature == ActivationFeature::Secp256k1Tripwire.id() {
+            return Err(BasePrecompileError::revert(IActivationRegistry::IrreversibleFeature {
+                feature,
+            }));
+        }
         self.set_activated(feature, false, admin_config)
     }
 
@@ -314,6 +326,42 @@ mod tests {
         assert_eq!(ActivationFeature::PolicyRegistry.id(), keccak256("base.policy_registry"));
         assert_eq!(ActivationFeature::B20Stablecoin.id(), keccak256("base.b20_stablecoin"));
         assert_eq!(ActivationFeature::B20Asset.id(), keccak256("base.b20_asset"));
+        assert_eq!(
+            ActivationFeature::Secp256k1Tripwire.id(),
+            keccak256("base.pq.secp256k1_tripwire")
+        );
+    }
+
+    #[test]
+    fn secp256k1_tripwire_is_a_one_way_latch() {
+        let tripwire = ActivationFeature::Secp256k1Tripwire.id();
+        let mut storage = HashMapStorageProvider::new(1);
+        storage.set_caller(ADMIN);
+        let irreversible = BasePrecompileError::revert(IActivationRegistry::IrreversibleFeature {
+            feature: tripwire,
+        });
+        StorageCtx::enter(&mut storage, |ctx| {
+            let mut registry = ActivationRegistryStorage::new(ctx);
+            assert_eq!(
+                registry.deactivate(tripwire, STATE_ADMIN_CONFIG),
+                Err(irreversible.clone())
+            );
+            registry.activate(tripwire, STATE_ADMIN_CONFIG).unwrap();
+            assert_eq!(registry.deactivate(tripwire, STATE_ADMIN_CONFIG), Err(irreversible));
+            assert!(registry.is_activated(tripwire).unwrap());
+        });
+    }
+
+    #[test]
+    fn feature_slot_matches_the_registry_layout() {
+        let mut storage = HashMapStorageProvider::new(1);
+        StorageCtx::enter(&mut storage, |ctx| {
+            let registry = ActivationRegistryStorage::new(ctx);
+            assert_eq!(
+                ActivationRegistryStorage::feature_slot(FEATURE),
+                registry.features.at(&FEATURE).slot()
+            );
+        });
     }
 
     #[test]

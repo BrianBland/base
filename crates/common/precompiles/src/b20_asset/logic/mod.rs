@@ -33,6 +33,7 @@ pub struct B20AssetToken<S: AssetAccounting, A: PolicyAccounting> {
     accounting: S,
     policy: A,
     policy_version: PolicyVersion,
+    secp256k1_disabled: bool,
 }
 
 impl<S: AssetAccounting, A: PolicyAccounting> B20AssetToken<S, A> {
@@ -42,7 +43,15 @@ impl<S: AssetAccounting, A: PolicyAccounting> B20AssetToken<S, A> {
         policy: A,
         policy_version: PolicyVersion,
     ) -> Self {
-        Self { accounting, policy, policy_version }
+        Self { accounting, policy, policy_version, secp256k1_disabled: false }
+    }
+
+    /// Returns this token with `permit` signer recovery disabled by the chain-wide `secp256k1`
+    /// tripwire when `secp256k1_disabled` is set.
+    #[must_use]
+    pub const fn with_secp256k1_disabled(mut self, secp256k1_disabled: bool) -> Self {
+        self.secp256k1_disabled = secp256k1_disabled;
+        self
     }
 }
 
@@ -72,5 +81,9 @@ impl<S: AssetAccounting, A: PolicyAccounting> Token for B20AssetToken<S, A> {
 
     fn token_address(&self) -> Address {
         self.accounting.token_address()
+    }
+
+    fn secp256k1_disabled(&self) -> bool {
+        self.secp256k1_disabled
     }
 }

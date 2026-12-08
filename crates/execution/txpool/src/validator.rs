@@ -17,7 +17,9 @@ use base_common_consensus::{
 };
 use base_common_evm::{BaseSpecId, L1BlockInfo};
 use base_common_genesis::DaFootprintGasScalarUpdate;
-use base_common_precompiles::{ConfigurableAccountsStorage, NonceManagerStorage};
+use base_common_precompiles::{
+    ConfigurableAccountsStorage, NonceManagerStorage, Secp256k1Tripwire,
+};
 use base_execution_base_tx::{
     AccountConfigClaim, DelegationError, FeeCheck, IntrinsicGas, NonceError, NonceMode,
     NonceValidator, RegisteredKeys, ResolvedPayer, ResolvedSender, TransactionAuthorizer,
@@ -367,7 +369,9 @@ pub struct BaseTransactionValidator<Client, Tx, Evm> {
 }
 
 impl<Client, Tx, Evm> BaseTransactionValidator<Client, Tx, Evm> {
-    /// The authenticators active at `timestamp`.
+    /// The authenticators active at `timestamp`, as far as the schedule decides them: the
+    /// `secp256k1` tripwire also depends on state, so `secp256k1_disabled` is left unset.
+    /// Admission sets it from [`Self::secp256k1_disabled`].
     pub fn auth_features(&self, timestamp: u64) -> TxAuthFeatures
     where
         Client: ChainSpecProvider<ChainSpec: Upgrades>,
@@ -376,6 +380,7 @@ impl<Client, Tx, Evm> BaseTransactionValidator<Client, Tx, Evm> {
         TxAuthFeatures {
             pq_auth: active(BaseFeature::PqTransactionAuth),
             account_recovery: active(BaseFeature::PqAccountRecovery),
+            secp256k1_disabled: false,
         }
     }
 
@@ -421,7 +426,7 @@ impl<Client, Tx, Evm> BaseTransactionValidator<Client, Tx, Evm> {
     }
 
     /// Returns the current block timestamp.
-    fn block_timestamp(&self) -> u64 {
+    pub fn block_timestamp(&self) -> u64 {
         self.block_info.timestamp.load(Ordering::Relaxed)
     }
 
@@ -618,6 +623,40 @@ where
     Tx: EthPoolTransaction + BasePooledTx,
     Evm: ConfigureEvm,
 {
+    /// Whether the chain-wide `secp256k1` tripwire is tripped for the block after the head, at
+    /// the head's `timestamp`: the head's state is that block's parent state
+    /// (`docs/pq/SPEC.md` section 8.3).
+    ///
+    /// # Errors
+    /// Returns an invalid-transaction error when the latch cannot be read; a failed read never
+    /// counts as "not tripped".
+    pub fn secp256k1_disabled(&self, timestamp: u64) -> Result<bool, InvalidPoolTransactionError> {
+        let chain_spec = self.chain_spec();
+        Secp256k1Tripwire::is_disabled(
+            chain_spec.is_feature_active_at_timestamp(BaseFeature::PqSecp256k1Tripwire, timestamp),
+            chain_spec.is_secp256k1_tripwire_scheduled_at_timestamp(timestamp),
+            |address, slot| {
+                let state = self.client().latest().map_err(Self::provider_unavailable)?;
+                let latch = state.storage(address, B256::from(slot)).map_err(|error| {
+                    Self::state_read_error(error, "secp256k1 tripwire read failed")
+                })?;
+                Ok(latch.unwrap_or_default())
+            },
+        )
+    }
+
+    /// [`Self::auth_features`] at the head, including whether the `secp256k1` tripwire is
+    /// tripped for the next block.
+    fn head_auth_features(
+        &self,
+        timestamp: u64,
+    ) -> Result<TxAuthFeatures, InvalidPoolTransactionError> {
+        Ok(TxAuthFeatures {
+            secp256k1_disabled: self.secp256k1_disabled(timestamp)?,
+            ..self.auth_features(timestamp)
+        })
+    }
+
     /// Create a new [`BaseTransactionValidator`].
     pub fn new(inner: EthTransactionValidator<Client, Tx, Evm>) -> Self {
         let this = Self::with_block_info(inner, BaseL1BlockInfo::default());
@@ -786,11 +825,24 @@ where
             };
             return self.apply_base_checks(Self::reject_delegated_validity(outcome), false);
         }
-        if let Err(err) = self.reject_retired_secp256k1_keys(&transaction) {
+        if let Err(err) = self
+            .reject_disabled_secp256k1()
+            .and_then(|()| self.reject_retired_secp256k1_keys(&transaction))
+        {
             return TransactionValidationOutcome::Invalid(transaction, err);
         }
         let outcome = self.inner.validate_one_with_state(origin, transaction, state);
         self.apply_base_checks(Self::reject_delegated_validity(outcome), true)
+    }
+
+    /// Rejects every classical (`secp256k1`-signed) transaction once the
+    /// chain-wide `secp256k1` tripwire is tripped for the next block. Block
+    /// execution enforces the same rule.
+    fn reject_disabled_secp256k1(&self) -> Result<(), InvalidPoolTransactionError> {
+        if self.secp256k1_disabled(self.block_timestamp())? {
+            return Err(Self::map_tx_auth_error(TxAuthError::Secp256k1Disabled));
+        }
+        Ok(())
     }
 
     /// Once `PqAccountRecovery` is active, rejects a secp256k1-signed
@@ -868,7 +920,7 @@ where
         signed: &TxBaseSigned,
     ) -> Result<TxBaseValidationState, InvalidPoolTransactionError> {
         let now = self.block_timestamp();
-        let features = self.auth_features(now);
+        let features = self.head_auth_features(now)?;
         // The auth shape, the sender and the payer (an open payer by one
         // secp256k1 recovery) need no state, so the claimed slots are
         // registered before the state snapshot is taken: a write that lands
@@ -905,7 +957,7 @@ where
         now: u64,
         classification_generation: u64,
     ) -> Result<TxBaseValidationState, InvalidPoolTransactionError> {
-        let features = self.auth_features(now);
+        let features = self.head_auth_features(now)?;
         let payer = resolved_payer.account();
         let local_chain_id = self.inner.chain_spec().chain().id();
         let now_ms = self.block_timestamp_ms();
@@ -1244,6 +1296,7 @@ where
             TxAuthError::AccountAlreadyConfigured => "account already has a configuration",
             TxAuthError::RecoveryAccountHasCode => "a recovered account must have no code",
             TxAuthError::RetiredSecp256k1Key => "the account's secp256k1 key is retired",
+            TxAuthError::Secp256k1Disabled => "secp256k1 authentication is disabled",
             TxAuthError::ThresholdNotMet => "signer weights do not reach the threshold",
             TxAuthError::StaleAccountConfig => {
                 "configuration does not match the stored configuration hash"
@@ -1655,6 +1708,7 @@ mod tests {
         TxBaseSigned, TxDeposit,
     };
     use base_common_pq::{PqKeyRegistry, PqScheme, PqSigner};
+    use base_common_precompiles::ActivationRegistryStorage;
     use base_execution_chainspec::{BaseChainSpec, BaseChainSpecBuilder};
     use base_execution_evm::BaseEvmConfig;
     use base_test_utils::{Account, build_test_genesis_everest};
@@ -2669,6 +2723,90 @@ mod tests {
             everest.validate_base_tx_full(&signed).expect("k1 admitted").sender,
             k1.address()
         );
+    }
+
+    /// Sets the `secp256k1` tripwire latch in the head state of `validator`.
+    fn set_secp256k1_tripwire_latch(validator: &TestValidator) {
+        validator.client().add_account(
+            ActivationRegistryStorage::ADDRESS,
+            ExtendedAccount::new(0, U256::ZERO)
+                .extend_storage([(B256::from(Secp256k1Tripwire::latch_slot()), U256::ONE)]),
+        );
+    }
+
+    /// Once the head state holds the `secp256k1` tripwire latch, the pool
+    /// rejects `secp256k1` Base transactions and classical transactions and
+    /// still admits post-quantum ones; before, it admits both.
+    #[tokio::test]
+    async fn the_secp256k1_tripwire_latch_rejects_secp256k1_admission() {
+        let k1 = PrivateKeySigner::random();
+        let tx = TxBase { sender: Some(k1.address()), nonce_sequence: 0, ..minimal_valid_eoa_tx() };
+        let auth = k1_auth_blob(&k1, tx.sender_signature_hash());
+        let base_k1 = TxBaseSigned::new(tx, auth, Bytes::new());
+        let eip1559 = TxEip1559 {
+            chain_id: test_chain_id(),
+            nonce: 0,
+            gas_limit: 21_000,
+            max_fee_per_gas: 1_000_000_000,
+            to: TxKind::Call(Address::repeat_byte(0xee)),
+            ..Default::default()
+        };
+        let signature = k1.sign_hash_sync(&eip1559.signature_hash()).unwrap();
+        let pooled = || {
+            <BasePooledTransaction as reth_transaction_pool::PoolTransaction>::from_pooled(
+                reth_primitives_traits::Recovered::new_unchecked(
+                    base_common_consensus::BasePooledTransaction::Eip1559(
+                        eip1559.clone().into_signed(signature),
+                    ),
+                    k1.address(),
+                ),
+            )
+        };
+        let pq = PqSigner::from_seed(PqScheme::Falcon512, [0x3f; 32]);
+        let base_pq = pq_named_sender_tx(&pq, 1_000_000);
+        let validator = build_test_validator_with_spec_and_account(
+            zenith_chain_spec(),
+            k1.address(),
+            funded_account(),
+        );
+        validator.client().add_account(pq.address(), funded_account());
+
+        validator.validate_base_tx_full(&base_k1).expect("admitted before the latch");
+        assert!(validator.validate_one(TransactionOrigin::External, pooled()).await.is_valid());
+
+        set_secp256k1_tripwire_latch(&validator);
+        let err = validator.validate_base_tx_full(&base_k1).expect_err("tripped");
+        assert!(err.to_string().contains("secp256k1 authentication is disabled"), "got {err:?}");
+        match validator.validate_one(TransactionOrigin::External, pooled()).await {
+            TransactionValidationOutcome::Invalid(_, err) => assert!(
+                err.to_string().contains("secp256k1 authentication is disabled"),
+                "got {err:?}"
+            ),
+            other => panic!("EIP-1559 must be invalid once tripped, got {other:?}"),
+        }
+        validator.validate_base_tx_full(&base_pq).expect("post-quantum still admitted");
+    }
+
+    /// Before Zenith the latch is ignored, and from Zenith a scheduled
+    /// tripwire time trips it without a latch.
+    #[test]
+    fn the_secp256k1_tripwire_needs_zenith_and_is_tripped_by_its_schedule() {
+        let everest = build_test_validator();
+        set_secp256k1_tripwire_latch(&everest);
+        assert!(!everest.secp256k1_disabled(0).unwrap());
+
+        let mut genesis = build_test_genesis_everest();
+        genesis.config.chain_id = test_chain_id();
+        genesis.config.extra_fields.get_mut("base").expect("Everest genesis has base upgrades")["zenith"] =
+            0.into();
+        genesis.config.extra_fields.insert(
+            BaseChainSpec::SECP256K1_TRIPWIRE_TIME_FIELD.to_string(),
+            serde_json::json!(10),
+        );
+        let scheduled =
+            build_test_validator_with_spec(Arc::new(BaseChainSpec::from_genesis(genesis)));
+        assert!(!scheduled.secp256k1_disabled(9).unwrap());
+        assert!(scheduled.secp256k1_disabled(10).unwrap());
     }
 
     /// The post-quantum authentication cost is part of the sender floor, so a

@@ -32,6 +32,12 @@ This crate owns the reusable Base transaction validation pipeline:
   `TransactionAuthorizer::authorize_with_payer`; without an entry the blob is
   `KeyNotRegistered`. `TransactionAuthorizer::authorize` and
   `authorize_sender` see no registered keys.
+  Once the chain-wide `secp256k1` tripwire is tripped
+  (`TxAuthFeatures::secp256k1_disabled`, section 8.3), the shape check rejects
+  every `secp256k1` signature before any recovery: a bare or named
+  `secp256k1` sender or payer, an open payer, and any supplied `secp256k1`
+  owner signature of a configurable account (`Secp256k1Disabled`). Recovery
+  proofs and post-quantum signatures are unaffected.
   Authorization reads no other state. What it depends on in state is returned as
   `AccountConfigClaim`s (a configurable account's configuration, a recovery,
   or, once recovery is active, a secp256k1 signer's unretired key), which

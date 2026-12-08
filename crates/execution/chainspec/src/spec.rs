@@ -109,6 +109,10 @@ pub struct BaseChainSpec {
     /// Legacy L2 block interval in seconds.
     #[deref(ignore)]
     pub block_time: Option<u64>,
+    /// Timestamp from which the chain-wide `secp256k1` tripwire is scheduled (genesis field
+    /// `pqSecp256k1TripwireTime`), if any.
+    #[deref(ignore)]
+    pub secp256k1_tripwire_time: Option<u64>,
 }
 
 impl BaseChainSpec {
@@ -145,6 +149,7 @@ impl BaseChainSpec {
         let activation_admin_address = genesis_info.activation_admin_address;
         // Parse this fallibly: dropping malformed timing config must not disable the schedule.
         let block_time = genesis.config.extra_fields.get_deserialized("blockTime").transpose()?;
+        let secp256k1_tripwire_time = Self::secp256k1_tripwire_time_of(&genesis)?;
 
         // Block-based upgrades in canonical fork ID order.
         let block_upgrade_opts = [
@@ -235,8 +240,24 @@ impl BaseChainSpec {
             },
             activation_admin_address,
             block_time,
+            secp256k1_tripwire_time,
         })
     }
+
+    /// The genesis `pqSecp256k1TripwireTime` field, parsed fallibly: a malformed schedule must not
+    /// silently leave the tripwire unscheduled.
+    pub fn secp256k1_tripwire_time_of(
+        genesis: &Genesis,
+    ) -> Result<Option<u64>, BaseChainSpecError> {
+        Ok(genesis
+            .config
+            .extra_fields
+            .get_deserialized(Self::SECP256K1_TRIPWIRE_TIME_FIELD)
+            .transpose()?)
+    }
+
+    /// Genesis field scheduling the chain-wide `secp256k1` tripwire.
+    pub const SECP256K1_TRIPWIRE_TIME_FIELD: &'static str = "pqSecp256k1TripwireTime";
 
     /// Tries to convert the given [`ChainSpec`] into a [`BaseChainSpec`].
     pub fn try_from_chainspec(
@@ -250,7 +271,8 @@ impl BaseChainSpec {
         )?;
         let block_time =
             value.genesis.config.extra_fields.get_deserialized("blockTime").transpose()?;
-        Ok(Self { inner: value, activation_admin_address, block_time })
+        let secp256k1_tripwire_time = Self::secp256k1_tripwire_time_of(&value.genesis)?;
+        Ok(Self { inner: value, activation_admin_address, block_time, secp256k1_tripwire_time })
     }
 
     /// Returns the runtime-aware Denim timestamp schedule, or `Ok(None)` when unscheduled.
@@ -626,6 +648,7 @@ impl TryFrom<&ChainConfig> for BaseChainSpec {
             },
             activation_admin_address,
             block_time: Some(cfg.block_time),
+            secp256k1_tripwire_time: None,
         })
     }
 }
@@ -735,6 +758,10 @@ impl Upgrades for BaseChainSpec {
 
     fn activation_admin_address(&self) -> Option<Address> {
         self.activation_admin_address
+    }
+
+    fn secp256k1_tripwire_time(&self) -> Option<u64> {
+        self.secp256k1_tripwire_time
     }
 }
 
@@ -1207,6 +1234,30 @@ mod tests {
             .insert("activationAdminAddress".to_string(), serde_json::json!(admin));
 
         assert_eq!(BaseChainSpec::from_genesis(genesis).activation_admin_address(), Some(admin));
+    }
+
+    #[test]
+    fn secp256k1_tripwire_time_is_read_from_genesis_and_malformed_is_rejected() {
+        assert_eq!(BaseChainSpec::from_genesis(Genesis::default()).secp256k1_tripwire_time(), None);
+
+        let mut genesis = Genesis::default();
+        genesis.config.extra_fields.insert(
+            BaseChainSpec::SECP256K1_TRIPWIRE_TIME_FIELD.to_string(),
+            serde_json::json!(1_234),
+        );
+        assert_eq!(
+            BaseChainSpec::from_genesis(genesis.clone()).secp256k1_tripwire_time(),
+            Some(1_234)
+        );
+
+        genesis.config.extra_fields.insert(
+            BaseChainSpec::SECP256K1_TRIPWIRE_TIME_FIELD.to_string(),
+            serde_json::json!("soon"),
+        );
+        assert!(matches!(
+            BaseChainSpec::try_from_genesis(genesis),
+            Err(BaseChainSpecError::GenesisJson(_))
+        ));
     }
 
     #[test]
