@@ -20,6 +20,7 @@ base-pq account --owner "falcon512:$SEED_A" --owner "slh-dsa-sha2-128s:$SEED_B" 
 base-pq account-send --rpc-url http://localhost:8545 --owner "falcon512:$SEED_A" --owner "slh-dsa-sha2-128s:$SEED_B" \
   --owner "p521:$SEED_C" --threshold 2 --signers 0,2 --to "$RECIPIENT" --value 1
 base-pq e2e --rpc-url http://localhost:8545 --follower-rpc-url http://localhost:8546 --out report.md
+base-pq tripwire --rpc-url http://localhost:8545 --admin-seed "$PQ_ACTIVATION_ADMIN_SEED"
 ```
 
 Use `BASE_PQ_SEED`, `BASE_PQ_PAYER_KEY`, and `BASE_PQ_FUNDER_KEY` (or their matching flags
@@ -71,3 +72,15 @@ all included transactions at the same block hashes. This checks propagation, not
 sequencer signing scheme itself. Chain timings and sizes are RPC observations, not local benchmarks.
 The runner continues after step failures and exits nonzero if any required check fails. The funding
 account needs at least 1.1 ETH plus fees for the eleven funding transactions.
+
+`tripwire` trips the optional, irreversible `secp256k1` and `ecrecover` tripwire (spec section 8.3) and checks
+its effects live, emitting one JSON line per step. It needs `PqSecp256k1Tripwire` active, the activation admin
+key (`--admin-seed`, `BASE_PQ_ADMIN_SEED`; `--admin-scheme` defaults to `leansphincs`, the devnet's
+`PQ_ACTIVATION_ADMIN_SEED` after `L2_PQ_SYSTEM_ADDRESSES=1`) and a funded secp256k1 key (`--funder-key`,
+`BASE_PQ_FUNDER_KEY`). If `ActivationFeature::Secp256k1Tripwire` is not yet set in the activation registry
+(`0x8453000000000000000000000000000000000001`), it checks that `ecrecover` (`0x01`) still recovers, tops the
+admin up to 0.1 ETH, sends `activate(Secp256k1Tripwire)` as a Base transaction from the admin and waits for the
+next block, the first the latch applies to. Then it checks that `ecrecover` returns empty output, that
+`deactivate(Secp256k1Tripwire)` from the admin reverts, that the pool refuses a secp256k1 EIP-1559 transfer
+with `secp256k1 authentication is disabled`, and that a fresh Falcon-512 key's Base transaction, paid by the
+admin, is included. Activation cannot be undone on that chain; a second run skips straight to the checks.

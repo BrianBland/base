@@ -7,7 +7,7 @@ use std::hint::black_box;
 
 use alloy_consensus::crypto::secp256k1::{recover_signer, sign_message};
 use alloy_primitives::B256;
-use base_common_pq::{EpochCertificate, EpochXmss, PqScheme, PqSigner};
+use base_common_pq::{EpochCertificate, EpochXmss, MlKem768, PqScheme, PqSigner};
 use criterion::{Criterion, criterion_group, criterion_main};
 
 const SEED: [u8; 32] = [42; 32];
@@ -115,5 +115,21 @@ fn epoch(c: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, secp256k1, pq, epoch);
+/// ML-KEM-768 (section 7.2): the post-quantum key exchange run once per `/base/pq-transport/1`
+/// connection.
+fn ml_kem_768(c: &mut Criterion) {
+    let (decapsulation_key, encapsulation_key) = MlKem768::generate();
+    let (ciphertext, _) = MlKem768::encapsulate(&encapsulation_key).unwrap();
+    let mut group = c.benchmark_group("ml_kem_768");
+    group.bench_function("keygen", |b| b.iter(MlKem768::generate));
+    group.bench_function("encapsulate", |b| {
+        b.iter(|| MlKem768::encapsulate(black_box(&encapsulation_key)).unwrap())
+    });
+    group.bench_function("decapsulate", |b| {
+        b.iter(|| decapsulation_key.decapsulate(black_box(&ciphertext)).unwrap())
+    });
+    group.finish();
+}
+
+criterion_group!(benches, secp256k1, pq, epoch, ml_kem_768);
 criterion_main!(benches);

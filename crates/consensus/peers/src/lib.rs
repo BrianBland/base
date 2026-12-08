@@ -24,6 +24,9 @@ pub use score::PeerScoreLevel;
 mod enr;
 pub use enr::{BaseEnr, BaseEnrError, EnrValidation};
 
+mod pq_locator;
+pub use pq_locator::{PqEnrLocator, PqEnrLocatorError};
+
 mod boot;
 pub use boot::{BootNode, BootNodeParseError};
 

@@ -83,6 +83,23 @@ impl Step {
         Ok(json!({"rpc_error": error}))
     }
 
+    /// Records and submits an EIP-1559 transaction that must be rejected for the given reason.
+    pub async fn reject_eip1559(
+        &mut self,
+        rpc: &Rpc,
+        signed: SignedEip1559Tx,
+        reason: &str,
+    ) -> Result<Value> {
+        self.raw = Some(signed.raw);
+        self.transaction = Some(TransactionRecord {
+            hash: signed.hash,
+            raw_bytes: signed.raw_len,
+            ..Default::default()
+        });
+        let error = rpc.expect_error("eth_sendRawTransaction", json!([self.raw]), reason).await?;
+        Ok(json!({"rpc_error": error}))
+    }
+
     fn record_base(&mut self, signed: SignedBaseTx) {
         self.raw = Some(signed.raw);
         self.transaction = Some(TransactionRecord {
@@ -190,7 +207,7 @@ impl Report {
         if let Some(out) = out {
             std::fs::write(out, self.markdown()).wrap_err("cannot write Markdown report")?;
         }
-        ensure!(!self.failed(), "one or more e2e checks failed; see the report");
+        ensure!(!self.failed(), "one or more checks failed; see the report");
         Ok(())
     }
 }

@@ -37,6 +37,14 @@ In short, the types are as follows:
   additional metadata. Useful when interacting with discovery v5, or when custom metadata is
   required.
 
+## Post-quantum ENR locator
+
+[`PqEnrLocator`] is the optional `"pq"` ENR entry, `scheme_id(1) || PqNodeId(32)`, with which a node
+advertises its post-quantum consensus p2p identity (`docs/pq/SPEC.md`, section 7.2). It is a hint signed
+only by the ENR's secp256k1 key; `/base/pq-transport/1` verifies it. [`PqEnrLocator::from_enr`] returns
+`Ok(None)` without the entry and rejects other lengths and schemes that cannot identify peers (P-521).
+[`PqEnrLocator::admits`] is the dial filter of a node that requires post-quantum peers.
+
 ## Usage
 
 Add the dependency to your `Cargo.toml`:

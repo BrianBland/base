@@ -9,7 +9,7 @@ use serde_json::json;
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
-    let e2e = matches!(cli.command, Command::E2e { .. });
+    let json_lines = matches!(cli.command, Command::E2e { .. } | Command::Tripwire { .. });
     match cli.run().await {
         Ok(Some(value)) => {
             println!("{value}");
@@ -17,7 +17,7 @@ async fn main() -> ExitCode {
         }
         Ok(None) => ExitCode::SUCCESS,
         Err(error) => {
-            if e2e {
+            if json_lines {
                 eprintln!("{error:#}");
             } else {
                 println!("{}", json!({"error": format!("{error:#}")}));

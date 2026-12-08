@@ -48,7 +48,7 @@ mod sequencer;
 pub use sequencer::SequencerArgs;
 
 pub mod signer;
-pub use signer::{PqSeed, SecretB256Parser, SignerArgs, SignerArgsParseError};
+pub use signer::{PqSchemeParser, PqSeed, SecretB256Parser, SignerArgs, SignerArgsParseError};
 
 pub mod p2p;
 pub use p2p::{EmbeddedP2PArgs, P2PArgs, P2PConfigError};

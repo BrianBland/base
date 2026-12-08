@@ -11,3 +11,6 @@ pub use rpc::{Block, Receipt, Rpc};
 
 mod runner;
 pub use runner::Runner;
+
+mod tripwire;
+pub use tripwire::Tripwire;

@@ -57,6 +57,17 @@ mod driver;
 pub use driver::GossipPair;
 pub use driver::{GossipDriver, GossipDriverConfig};
 
+mod pq_peers;
+pub use pq_peers::{PqExpectation, PqPeer, PqPeerBook};
+
+mod pq_stream;
+pub use pq_stream::PqStream;
+
+mod pq_upgrade;
+pub use pq_upgrade::{
+    PqRole, PqSecureStream, PqSecurityUpgrade, PqTranscript, PqTransportConfig, PqTransportError,
+};
+
 mod block_validity;
 pub use block_validity::BlockInvalidError;
 #[cfg(test)]

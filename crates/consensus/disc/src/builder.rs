@@ -3,7 +3,7 @@
 use std::net::IpAddr;
 
 use alloy_rlp::Encodable;
-use base_consensus_peers::{BaseEnr, BootNodes, BootStoreFile};
+use base_consensus_peers::{BaseEnr, BootNodes, BootStoreFile, PqEnrLocator};
 use discv5::{Config, Discv5, Enr, enr::k256};
 use tokio::time::Duration;
 
@@ -21,6 +21,8 @@ pub struct LocalNode {
     pub tcp_port: u16,
     /// Fallback UDP port.
     pub udp_port: u16,
+    /// The post-quantum identity advertised in the `"pq"` ENR entry, if any.
+    pub pq_locator: Option<PqEnrLocator>,
 }
 
 impl From<&LocalNode> for discv5::ListenConfig {
@@ -40,7 +42,13 @@ impl LocalNode {
         tcp_port: u16,
         udp_port: u16,
     ) -> Self {
-        Self { signing_key, ip, tcp_port, udp_port }
+        Self { signing_key, ip, tcp_port, udp_port, pq_locator: None }
+    }
+
+    /// Advertises `locator` in the `"pq"` ENR entry.
+    pub const fn with_pq_locator(mut self, locator: Option<PqEnrLocator>) -> Self {
+        self.pq_locator = locator;
+        self
     }
 }
 
@@ -58,6 +66,9 @@ impl LocalNode {
 
         let mut enr_builder = Enr::builder();
         enr_builder.add_value_rlp(BaseEnr::OPSTACK_ENR_KEY, base_enr_data.into());
+        if let Some(locator) = self.pq_locator {
+            enr_builder.add_value(PqEnrLocator::PQ_ENR_KEY, &locator.encode().as_slice());
+        }
         match self.ip {
             IpAddr::V4(addr) => {
                 enr_builder.ip4(addr).tcp4(self.tcp_port).udp4(self.udp_port);
@@ -174,7 +185,7 @@ impl Discv5Builder {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{IpAddr, Ipv4Addr};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     use base_consensus_peers::EnrValidation;
     use discv5::{ConfigBuilder, ListenConfig, enr::CombinedKey};
@@ -201,5 +212,34 @@ mod tests {
         let driver = builder.build().unwrap();
         let enr = driver.disc.local_enr();
         assert!(EnrValidation::validate(&enr, 10).is_valid());
+    }
+
+    /// ENR v4 caps an encoded record at 300 bytes; a full Base ENR with the `"pq"` entry must fit.
+    #[test]
+    fn enr_with_pq_locator_round_trips_within_the_size_cap() {
+        const ENR_MAX_BYTES: usize = 300;
+        let locator = PqEnrLocator::decode(&[[0x03].as_slice(), &[0xcd; 32]].concat()).unwrap();
+        for ip in [IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7)), IpAddr::V6(Ipv6Addr::LOCALHOST)] {
+            let CombinedKey::Secp256k1(key) = CombinedKey::generate_secp256k1() else {
+                unreachable!()
+            };
+            let enr = LocalNode::new(key, ip, 9222, 9223)
+                .with_pq_locator(Some(locator))
+                .build_enr(8453)
+                .unwrap();
+            assert!(EnrValidation::validate(&enr, 8453).is_valid());
+            assert_eq!(PqEnrLocator::from_enr(&enr), Ok(Some(locator)));
+            let encoded_len = alloy_rlp::encode(&enr).len();
+            assert!(encoded_len <= ENR_MAX_BYTES, "{ip}: {encoded_len} bytes");
+        }
+    }
+
+    #[test]
+    fn enr_without_pq_locator_has_no_pq_entry() {
+        let CombinedKey::Secp256k1(key) = CombinedKey::generate_secp256k1() else { unreachable!() };
+        let enr = LocalNode::new(key, IpAddr::V4(Ipv4Addr::LOCALHOST), 9222, 9223)
+            .build_enr(8453)
+            .unwrap();
+        assert_eq!(PqEnrLocator::from_enr(&enr), Ok(None));
     }
 }

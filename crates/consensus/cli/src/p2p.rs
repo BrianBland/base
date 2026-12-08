@@ -7,23 +7,28 @@ use std::{
     ops::Deref,
     path::PathBuf,
     str::FromStr,
+    sync::Arc,
 };
 
 use alloy_primitives::{B256, b256};
 use alloy_provider::Provider;
 use backon::Retryable;
 use base_common_genesis::RollupConfig;
+use base_common_pq::{PqPeerIdentity, PqScheme};
 use base_consensus_derive::ChainProvider;
 use base_consensus_disc::LocalNode;
 use base_consensus_gossip::{
     ConnectionLimitsConfig, DEFAULT_MAX_IDENTIFY_PEERSTORE_PEERS,
     DEFAULT_MAX_PENDING_OUTGOING_CONNECTIONS, DEFAULT_PENDING_DIAL_TIMEOUT, GaterConfig,
+    PqTransportConfig,
 };
 use base_consensus_node::NetworkConfig;
-use base_consensus_peers::{BootNode, BootStoreFile, PeerMonitoring, PeerScoreLevel, PeerUtils};
+use base_consensus_peers::{
+    BootNode, BootStoreFile, PeerMonitoring, PeerScoreLevel, PeerUtils, PqEnrLocator,
+};
 use base_consensus_providers::{AlloyChainProvider, L1RpcProvider};
 use base_retry::RetryConfig;
-use clap::Parser;
+use clap::{Parser, builder::TypedValueParser};
 use discv5::{Enr, enr::k256};
 use eyre::{Result, WrapErr};
 use libp2p::{Multiaddr, identity::Keypair, multiaddr::Protocol};
@@ -32,7 +37,7 @@ use tracing::{error, info, warn};
 use url::Url;
 
 use crate::{
-    resolve_host,
+    PqSchemeParser, PqSeed, SecretB256Parser, resolve_host,
     signer::{SignerArgs, SignerArgsParseError},
 };
 
@@ -55,6 +60,35 @@ pub struct P2PNetworkArgs {
     /// The hex-encoded 32-byte private key for the peer ID.
     #[arg(long = "p2p.priv.raw", env = "BASE_NODE_P2P_PRIV_RAW")]
     pub private_key: Option<B256>,
+    /// The post-quantum scheme of this node's consensus p2p identity. Secures connections with
+    /// `/base/pq-transport/1` (hybrid Noise and ML-KEM-768) and advertises the identity in the
+    /// `"pq"` ENR entry (`docs/pq/SPEC.md` section 7.2). Without `p2p.pq-identity-seed`, the
+    /// identity is generated at startup and lasts until restart.
+    #[arg(
+        long = "p2p.pq-identity-scheme",
+        env = "BASE_NODE_P2P_PQ_IDENTITY_SCHEME",
+        value_parser = PqSchemeParser
+    )]
+    pub pq_identity_scheme: Option<PqScheme>,
+    /// The 32-byte seed the post-quantum p2p identity is derived from. Requires
+    /// `p2p.pq-identity-scheme`.
+    #[arg(
+        long = "p2p.pq-identity-seed",
+        env = "BASE_NODE_P2P_PQ_IDENTITY_SEED",
+        value_parser = SecretB256Parser.map(PqSeed),
+        requires = "pq_identity_scheme",
+        hide_env_values = true
+    )]
+    pub pq_identity_seed: Option<PqSeed>,
+    /// Refuse peers that do not complete `/base/pq-transport/1`, and do not dial ENRs without a
+    /// `"pq"` entry. Requires `p2p.pq-identity-scheme`.
+    #[arg(
+        long = "p2p.pq-required",
+        env = "BASE_NODE_P2P_PQ_REQUIRED",
+        default_value_t = false,
+        requires = "pq_identity_scheme"
+    )]
+    pub pq_required: bool,
 
     /// IP address or DNS hostname to advertise to external peers from Discv5.
     /// Optional argument. Use the `p2p.listen.ip` if not set.
@@ -636,8 +670,14 @@ impl P2PArgs {
         let local_node_key = k256::ecdsa::SigningKey::from_bytes(&secp256k1_key.into())
             .map_err(|e| eyre::eyre!("Impossible to convert keypair to k256 signing key. This is a bug since we only support secp256k1 keys: {e}"))?;
 
+        let pq_transport = self.pq_transport(l2_chain_id);
+        let pq_locator = pq_transport.as_ref().map(|pq_transport| PqEnrLocator {
+            scheme: pq_transport.identity.scheme(),
+            node_id: pq_transport.identity.node_id(),
+        });
         let discovery_address =
-            LocalNode::new(local_node_key, advertise_ip, advertise_tcp_port, advertise_udp_port);
+            LocalNode::new(local_node_key, advertise_ip, advertise_tcp_port, advertise_udp_port)
+                .with_pq_locator(pq_locator);
         let gossip_config = base_consensus_gossip::default_config_builder()
             .mesh_n(self.gossip_mesh_d)
             .mesh_n_low(self.gossip_mesh_dlo)
@@ -712,7 +752,22 @@ impl P2PArgs {
             rollup_config: config.clone(),
             trusted_peers: self.trusted_peers()?,
             gossip_signer: self.signer.config(l2_chain_id)?,
+            pq_transport,
         })
+    }
+
+    /// The `/base/pq-transport/1` settings, if `p2p.pq-identity-scheme` is set. Hash-based
+    /// identities build and certify their first epoch tree for `l2_chain_id` here.
+    pub fn pq_transport(&self, l2_chain_id: u64) -> Option<PqTransportConfig> {
+        let scheme = self.pq_identity_scheme?;
+        let identity = self
+            .pq_identity_seed
+            .map_or_else(
+                || PqPeerIdentity::ephemeral(scheme, l2_chain_id),
+                |seed| PqPeerIdentity::from_seed(scheme, seed.0.0, l2_chain_id),
+            )
+            .expect("p2p.pq-identity-scheme accepts only post-quantum schemes");
+        Some(PqTransportConfig { identity: Arc::new(identity), required: self.pq_required })
     }
 
     /// Returns the [`Keypair`] from the cli inputs.
@@ -1432,5 +1487,99 @@ mod tests {
         // Test that invalid hostnames return an error
         let result = resolve_host("this-hostname-definitely-does-not-exist.invalid");
         assert!(result.is_err());
+    }
+
+    const PQ_SEED: &str = "0x0101010101010101010101010101010101010101010101010101010101010101";
+
+    #[rstest]
+    #[case::falcon512("falcon512", PqScheme::Falcon512)]
+    #[case::leansphincs("leansphincs", PqScheme::LeanSphincs)]
+    #[case::slh_dsa("slh-dsa-sha2-128s", PqScheme::SlhDsaSha2128s)]
+    fn pq_identity_scheme_flag_parses_every_post_quantum_scheme(
+        #[case] name: &str,
+        #[case] scheme: PqScheme,
+    ) {
+        let args = MockCommand::parse_from(["test", "--p2p.pq-identity-scheme", name]);
+        assert_eq!(args.p2p.pq_identity_scheme, Some(scheme));
+        assert!(!args.p2p.pq_required);
+        assert!(MockCommand::try_parse_from(["test", "--p2p.pq-identity-scheme", "p521"]).is_err());
+    }
+
+    #[test]
+    fn pq_seed_and_required_flags_require_a_pq_identity_scheme() {
+        assert!(MockCommand::try_parse_from(["test", "--p2p.pq-required"]).is_err());
+        assert!(MockCommand::try_parse_from(["test", "--p2p.pq-identity-seed", PQ_SEED]).is_err());
+        let args = MockCommand::parse_from([
+            "test",
+            "--p2p.pq-identity-scheme",
+            "falcon512",
+            "--p2p.pq-identity-seed",
+            PQ_SEED,
+            "--p2p.pq-required",
+        ]);
+        assert_eq!(args.p2p.pq_identity_seed, Some(PqSeed(B256::repeat_byte(1))));
+        assert!(args.p2p.pq_required);
+    }
+
+    #[test]
+    fn debug_output_and_parse_errors_never_show_the_pq_identity_seed() {
+        let args = MockCommand::parse_from([
+            "test",
+            "--p2p.pq-identity-scheme",
+            "falcon512",
+            "--p2p.pq-identity-seed",
+            PQ_SEED,
+        ]);
+        for debug in [format!("{:?}", args.p2p), format!("{:#?}", args.p2p)] {
+            assert!(!debug.contains(&PQ_SEED[2..]), "{debug}");
+        }
+        let malformed = format!("{PQ_SEED}\n");
+        let error = MockCommand::try_parse_from([
+            "test",
+            "--p2p.pq-identity-scheme",
+            "falcon512",
+            "--p2p.pq-identity-seed",
+            &malformed,
+        ])
+        .unwrap_err()
+        .to_string();
+        assert!(!error.contains(&PQ_SEED[2..]), "{error}");
+    }
+
+    #[tokio::test]
+    async fn pq_identity_flags_configure_the_transport_and_the_enr_locator() {
+        let args = MockCommand::parse_from([
+            "test",
+            "--p2p.pq-identity-scheme",
+            "falcon512",
+            "--p2p.pq-identity-seed",
+            PQ_SEED,
+            "--p2p.pq-required",
+        ]);
+        let config = args
+            .p2p
+            .config(&RollupConfig::default(), 8453, None, L1_RPC_TIMEOUT, Some(Address::ZERO))
+            .await
+            .unwrap();
+        let pq_transport = config.pq_transport.expect("PQ transport configured");
+        let expected = PqPeerIdentity::from_seed(PqScheme::Falcon512, [1; 32], 8453).unwrap();
+        assert_eq!(pq_transport.identity.node_id(), expected.node_id());
+        assert!(pq_transport.required);
+        let enr = config.discovery_address.build_enr(8453).unwrap();
+        assert_eq!(
+            PqEnrLocator::from_enr(&enr),
+            Ok(Some(PqEnrLocator { scheme: PqScheme::Falcon512, node_id: expected.node_id() }))
+        );
+
+        let classical = MockCommand::parse_from(["test"])
+            .p2p
+            .config(&RollupConfig::default(), 8453, None, L1_RPC_TIMEOUT, Some(Address::ZERO))
+            .await
+            .unwrap();
+        assert!(classical.pq_transport.is_none());
+        assert_eq!(
+            PqEnrLocator::from_enr(&classical.discovery_address.build_enr(8453).unwrap()),
+            Ok(None)
+        );
     }
 }

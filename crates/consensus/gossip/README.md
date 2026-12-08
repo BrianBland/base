@@ -37,6 +37,40 @@ delivery into an action-test verifier (`unsafe_gossip`), and a Docker-backed sys
 (`gossip_topic_retirement`) that checks peer-topic RPCs and unsafe sync with batching stopped.
 
 
+## Post-quantum transport (`/base/pq-transport/1`)
+
+With [`GossipDriverBuilder::with_pq_transport`], connections are secured by [`PqSecurityUpgrade`]
+instead of plain Noise (`docs/pq/SPEC.md`, section 7.2). It first runs libp2p Noise, which authenticates
+the libp2p peer ids, then a three-message handshake inside Noise:
+
+1. `Init`: `nonce_i(32) || mlkem768_ek(1184) || pq_node_id_i(32)`.
+2. `Resp`: `nonce_r(32) || mlkem768_ct(1088) || bundle_r`, where `bundle_r` signs `SHA256(th || "responder")`.
+3. `Confirm`: `bundle_i`, signing `SHA256(th || "initiator")`.
+
+Each message is `len(2 BE) || body`, at most 11,590 bytes (a `Resp` with an SLH-DSA-rooted epoch bundle),
+and a longer length fails before its body is read; the whole upgrade, Noise included, times out after
+10 seconds. `th` is [`PqTranscript::hash`]: `SHA256("base:pq-transport:v1" || chain_id(8 BE) ||
+len(initiator)(2 BE) || initiator || len(responder)(2 BE) || responder || nonce_i || nonce_r || ek || ct ||
+pq_node_id_i || pq_node_id_r)`, with the libp2p peer ids in their multihash encoding. Bundles are
+[`base_common_pq::PqPeerBundle`]s. After `Confirm` the connection continues as a [`PqStream`] inside Noise:
+records `plaintext_len(2 BE, 1..=16384) || ciphertext || tag(16)` with the length as associated data, under
+the directional keys of [`base_common_pq::PqFrameCipher`]. Any tampered, dropped, replayed or reordered
+record fails the stream with `InvalidData`.
+
+Modes:
+
+- Without a PQ transport the swarm uses `NoiseConfig` exactly as before.
+- With `required = false` the upgrade offers `/base/pq-transport/1` then `/noise`, so classical peers fall
+  back to plain Noise.
+- With `required = true` it offers only `/base/pq-transport/1`, so classical peers fail the upgrade before
+  Yamux, and [`GossipDriver::dial`] skips ENRs without a well-formed `"pq"` entry.
+
+[`GossipDriver::dial`] registers the `PqNodeId` of each dialed ENR's `"pq"` entry in the shared
+[`PqPeerBook`] (a newer ENR sequence number replaces it; at most 4,096 entries). A peer with an
+expectation must authenticate exactly that identity, and may not fall back to `/noise`, which closes a
+protocol-stripping downgrade. Authenticated identities are readable through
+[`PqPeerBook::authenticated_peers`] on [`GossipDriver::pq_peers`] until the peer's last connection closes.
+
 ## Key Components
 
 - [`GossipDriver`]: Main driver managing the libp2p swarm and event handling

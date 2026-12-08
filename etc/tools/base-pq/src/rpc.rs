@@ -180,7 +180,8 @@ impl Rpc {
         })
     }
 
-    async fn quote(&self, address: Address) -> Result<(u64, u64, u64)> {
+    /// Pending nonce, max fee per gas and priority fee for a transaction from `address`.
+    pub async fn quote(&self, address: Address) -> Result<(u64, u64, u64)> {
         let (nonce, gas_price, tip) = tokio::try_join!(
             self.request::<U64>("eth_getTransactionCount", json!([address, "pending"])),
             self.request::<U64>("eth_gasPrice", json!([])),

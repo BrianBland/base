@@ -62,6 +62,7 @@ base_metrics::define_metrics! {
         name = "type",
         default = [
             "invalid_enr",
+            "missing_pq_locator",
             "already_connected",
             "connection_error",
             "invalid_multiaddr",

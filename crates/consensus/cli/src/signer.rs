@@ -13,7 +13,7 @@ use base_consensus_peers::SecretKeyLoader;
 use base_consensus_sources::{BlockSigner, ClientCert, RemoteSigner};
 use clap::{
     Arg, Command, Parser,
-    builder::{PossibleValuesParser, TypedValueParser},
+    builder::{PossibleValue, PossibleValuesParser, TypedValueParser},
     error::ErrorKind,
 };
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -44,12 +44,7 @@ pub struct SignerArgs {
     #[arg(
         long = "p2p.sequencer.pq-scheme",
         env = "BASE_NODE_P2P_SEQUENCER_PQ_SCHEME",
-        value_parser = PossibleValuesParser::new(["falcon512", "leansphincs", "slh-dsa-sha2-128s"])
-            .map(|scheme| match scheme.as_str() {
-                "falcon512" => PqScheme::Falcon512,
-                "leansphincs" => PqScheme::LeanSphincs,
-                _ => PqScheme::SlhDsaSha2128s,
-            }),
+        value_parser = PqSchemeParser,
         requires = "sequencer_pq_seed",
         conflicts_with_all = ["sequencer_key", "sequencer_key_path", "endpoint"]
     )]
@@ -118,13 +113,44 @@ pub struct SignerArgs {
     pub key: Option<PathBuf>,
 }
 
-/// The 32-byte seed of a post-quantum block signing key. `Debug` never prints it.
+/// The 32-byte seed of a post-quantum key. `Debug` never prints it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct PqSeed(pub B256);
 
 impl fmt::Debug for PqSeed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("PqSeed(<redacted>)")
+    }
+}
+
+/// Parses a post-quantum scheme name: `falcon512`, `leansphincs` or `slh-dsa-sha2-128s`.
+#[derive(Debug, Clone, Copy)]
+pub struct PqSchemeParser;
+
+impl PqSchemeParser {
+    /// The accepted names, in the order of their schemes' wire ids.
+    pub const NAMES: [&'static str; 3] = ["falcon512", "leansphincs", "slh-dsa-sha2-128s"];
+}
+
+impl TypedValueParser for PqSchemeParser {
+    type Value = PqScheme;
+
+    fn parse_ref(
+        &self,
+        cmd: &Command,
+        arg: Option<&Arg>,
+        value: &OsStr,
+    ) -> Result<PqScheme, clap::Error> {
+        let name = PossibleValuesParser::new(Self::NAMES).parse_ref(cmd, arg, value)?;
+        Ok(match name.as_str() {
+            "falcon512" => PqScheme::Falcon512,
+            "leansphincs" => PqScheme::LeanSphincs,
+            _ => PqScheme::SlhDsaSha2128s,
+        })
+    }
+
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
+        Some(Box::new(Self::NAMES.into_iter().map(PossibleValue::new)))
     }
 }
 

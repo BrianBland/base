@@ -11,7 +11,7 @@ use eyre::{Result, ensure, eyre};
 use serde_json::{Value, json};
 use url::Url;
 
-use crate::{Rpc, Runner, Step};
+use crate::{Rpc, Runner, Step, Tripwire};
 
 /// CLI entry point.
 #[derive(Debug, Parser)]
@@ -324,6 +324,33 @@ pub enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Trip the secp256k1 and ecrecover tripwire as the activation admin and check its effects,
+    /// emitting JSON Lines.
+    Tripwire {
+        /// Builder connection.
+        #[command(flatten)]
+        rpc: RpcArgs,
+        /// Scheme of the activation admin key.
+        #[arg(long, default_value = "leansphincs")]
+        admin_scheme: Scheme,
+        /// 32-byte hex seed of the activation admin key.
+        #[arg(
+            long,
+            env = "BASE_PQ_ADMIN_SEED",
+            hide_env_values = true,
+            allow_hyphen_values = true
+        )]
+        admin_seed: SecretSeed,
+        /// 32-byte hex secp256k1 key that funds the admin and signs the transfer that must be
+        /// refused.
+        #[arg(
+            long,
+            env = "BASE_PQ_FUNDER_KEY",
+            hide_env_values = true,
+            allow_hyphen_values = true
+        )]
+        funder_key: SecretSeed,
+    },
 }
 
 impl Cli {
@@ -454,6 +481,13 @@ impl Cli {
                 Runner::new(builder, funder)?
                     .run(follower_rpc_url.as_ref(), rpc.allow_chain_id, out.as_deref())
                     .await?;
+                return Ok(None);
+            }
+            Command::Tripwire { rpc, admin_scheme, admin_seed, funder_key } => {
+                let admin = Self::key(admin_scheme, &admin_seed)?;
+                let funder = Self::key(Scheme(PlaygroundScheme::Secp256k1), &funder_key)?;
+                let rpc = Rpc::connect(&rpc.rpc_url, rpc.allow_chain_id).await?;
+                Tripwire::new(rpc, admin, funder)?.run().await?;
                 return Ok(None);
             }
         };
@@ -665,5 +699,30 @@ mod tests {
         .unwrap();
         let error = args.run().await.unwrap_err().to_string();
         assert_eq!(error, "expected a 32-byte hex seed");
+    }
+
+    #[test]
+    fn tripwire_takes_an_admin_seed_and_never_echoes_it() {
+        let secret = "53".repeat(32);
+        let cli = Cli::try_parse_from([
+            "base-pq",
+            "tripwire",
+            "--rpc-url",
+            "http://localhost:8545",
+            "--admin-seed",
+            &secret,
+            "--funder-key",
+            &"42".repeat(32),
+        ])
+        .unwrap();
+        let Command::Tripwire { admin_scheme, .. } = &cli.command else {
+            panic!("not a tripwire command")
+        };
+        assert_eq!(*admin_scheme, Scheme(PlaygroundScheme::Pq(PqScheme::LeanSphincs)));
+        assert!(!format!("{cli:?}").contains(&secret));
+        assert!(
+            Cli::try_parse_from(["base-pq", "tripwire", "--rpc-url", "http://localhost:8545"])
+                .is_err()
+        );
     }
 }

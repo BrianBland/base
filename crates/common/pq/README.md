@@ -89,18 +89,42 @@ by a one-time leaf of an in-memory SHA-256 tree, costing hashes only.
   within 60 seconds of `valid_until`, and swaps it in; its certificates are valid from 60 seconds before they
   are built for 7,200 seconds.
 
+## Consensus p2p identity and transport primitives
+
+[`PqPeerIdentity`], [`PqPeerBundle`], [`MlKem768`] and [`PqFrameCipher`] (native `std` only) are the
+cryptography of the `/base/pq-transport/1` connection upgrade (`docs/pq/SPEC.md`, section 7.2), which
+`base-consensus-gossip` runs over libp2p:
+
+- [`PqPeerIdentity::from_seed`] derives a node's identity for `falcon512`, `leansphincs` or
+  `slh-dsa-sha2-128s` (`None` for P-521, which is not post-quantum). Its `PqNodeId` is
+  `keccak256("base:p2p-node-id:v1" || scheme_id || root_pk)` ([`PqPeerIdentity::node_id_of`]).
+- [`PqPeerIdentity::sign_bundle`] returns `0x01 || root_pk(897) || sig(666)` for Falcon-512, which signs
+  directly, and `0x10 || EpochSignature::encode(..)` for the hash-based schemes, whose root certifies
+  [`RotatingEpochSigner`] epochs under [`EpochCertificate::P2P_DOMAIN`], so a handshake costs one leaf
+  signature instead of a 100–560 ms hash-based signature.
+- [`PqPeerBundle::decode`] splits a bundle at its exact lengths; [`PqPeerBundle::node_id`] is the claimed
+  identity, authentic only once [`PqPeerBundle::verify`] holds (an epoch bundle also needs its certificate
+  for the chain id and covering the current time).
+- [`MlKem768`] wraps `aws-lc-rs` ML-KEM-768 (encapsulation key 1,184 bytes, ciphertext 1,088 bytes, shared
+  secret 32 bytes); decapsulation keys never leave memory.
+- [`PqFrameCipher::derive_pair`] derives the `i2r` and `r2i` `ChaCha20-Poly1305` keys and 4-byte IV prefixes
+  with `HKDF-SHA256(salt = th, ikm = shared_secret)`. Each direction numbers its frames from zero in the
+  nonce `iv_prefix || seq(8 BE)`, so a dropped, replayed, reordered or reflected frame fails to open, and it
+  refuses to seal or open once `seq` would reach `u64::MAX`.
+
 ## Features
 
 Verification, address derivation, and the `const fn` selectors build without default features (`no_std`).
-[`PqSigner`] (key generation and signing) requires the default `std` feature, and [`CertifiedEpoch`] and
-[`RotatingEpochSigner`] also a native (non-WebAssembly) target.
+[`PqSigner`] (key generation and signing) requires the default `std` feature, and [`CertifiedEpoch`],
+[`RotatingEpochSigner`] and the consensus p2p primitives also a native (non-WebAssembly) target.
 
 ## Benchmarks
 
 `cargo bench -p base-common-pq --bench pq_signatures` compares key generation, signing, and verification for
 every scheme against secp256k1 signing and recovery (`alloy_consensus::crypto::secp256k1::recover_signer`, the
 call Base transactions use), plus the keccak address derivation, and epoch tree building, signing, and
-verification with and without a cached certificate.
+verification with and without a cached certificate, and ML-KEM-768 key generation, encapsulation and
+decapsulation (`ml_kem_768/*`).
 
 [`fn-dsa`]: https://crates.io/crates/fn-dsa
 [`fips205`]: https://crates.io/crates/fips205

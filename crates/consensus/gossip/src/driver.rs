@@ -10,7 +10,7 @@ use std::{
 use alloy_primitives::Address;
 use base_common_genesis::RollupConfig;
 use base_common_rpc_types_engine::NetworkPayloadEnvelope;
-use base_consensus_peers::{EnrValidation, PeerMonitoring, PeerUtils};
+use base_consensus_peers::{EnrValidation, PeerMonitoring, PeerUtils, PqEnrLocator};
 use derive_more::Debug;
 use discv5::Enr;
 use futures::stream::StreamExt;
@@ -33,7 +33,7 @@ use tokio::{
 
 use crate::{
     Behaviour, BlockHandler, ConnectionGate, ConnectionGater, ConnectionLimitsConfig, Event,
-    GossipDriverBuilder, Handler, HandlerEncodeError, Metrics, PublishError,
+    GossipDriverBuilder, Handler, HandlerEncodeError, Metrics, PqPeerBook, PublishError,
 };
 
 /// Configuration applied when constructing a [`GossipDriver`].
@@ -49,6 +49,11 @@ pub struct GossipDriverConfig {
     pub reuse_listener_port: bool,
     /// Trusted peer addresses. Each must contain a `/p2p/<peer-id>` component.
     pub trusted_peers: Vec<Multiaddr>,
+    /// The post-quantum identities of peers, when connections use `/base/pq-transport/1`.
+    pub pq_peers: Option<PqPeerBook>,
+    /// Whether peers must complete `/base/pq-transport/1`, so ENRs without a `"pq"` entry are not
+    /// dialed.
+    pub pq_required: bool,
 }
 
 /// A driver for a [`Swarm`] instance.
@@ -85,6 +90,11 @@ pub struct GossipDriver<G: ConnectionGate> {
     /// Trusted peers: protected, exempt from connection limits, redialed while disconnected,
     /// and pinned as gossipsub explicit peers.
     pub trusted_peers: Vec<(PeerId, Multiaddr)>,
+    /// The post-quantum identities of peers, when connections use `/base/pq-transport/1`.
+    pub pq_peers: Option<PqPeerBook>,
+    /// Whether peers must complete `/base/pq-transport/1`, so ENRs without a `"pq"` entry are not
+    /// dialed.
+    pub pq_required: bool,
 }
 
 impl<G> GossipDriver<G>
@@ -135,6 +145,8 @@ where
             next_topic_retirement: TokioInstant::now(),
             reuse_listener_port: config.reuse_listener_port,
             trusted_peers,
+            pq_peers: config.pq_peers,
+            pq_required: config.pq_required,
         };
         #[cfg(feature = "metrics")]
         driver.record_block_topic_metrics();
@@ -357,10 +369,19 @@ where
     }
 
     /// Dials the given [`Enr`].
+    ///
+    /// With `/base/pq-transport/1`, the `PqNodeId` of the ENR's `"pq"` entry becomes the identity
+    /// the peer must authenticate, and with `pq_required` an ENR without a well-formed entry is not
+    /// dialed.
     pub fn dial(&mut self, enr: Enr) {
         let validation = EnrValidation::validate(&enr, self.handler.rollup_config.l2_chain_id.id());
         if validation.is_invalid() {
             trace!(target: "gossip", chain_id = %self.handler.rollup_config.l2_chain_id.id(), validation = %validation, "Invalid Base ENR");
+            return;
+        }
+        if !PqEnrLocator::admits(&enr, self.pq_required) {
+            debug!(target: "gossip", enr = ?enr, "Not dialing ENR without a PQ locator");
+            Metrics::dial_peer_error("missing_pq_locator").increment(1.0);
             return;
         }
         let Some(multiaddr) = PeerUtils::enr_to_multiaddr(&enr) else {
@@ -368,6 +389,13 @@ where
             Metrics::dial_peer_error("invalid_enr").increment(1.0);
             return;
         };
+        if let (Some(pq_peers), Ok(Some(locator)), Some(peer_id)) = (
+            &self.pq_peers,
+            PqEnrLocator::from_enr(&enr),
+            ConnectionGater::peer_id_from_addr(&multiaddr),
+        ) {
+            pq_peers.expect(peer_id, locator.node_id, enr.seq());
+        }
         self.dial_multiaddr(multiaddr);
     }
 
@@ -601,7 +629,12 @@ where
                 debug!(target: "gossip", error = ?error, "Incoming connection error");
                 Metrics::gossipsub_connection("incoming_error").increment(1.0);
             }
-            SwarmEvent::ConnectionClosed { peer_id, cause, .. } => {
+            SwarmEvent::ConnectionClosed { peer_id, cause, num_established, .. } => {
+                if num_established == 0
+                    && let Some(pq_peers) = &self.pq_peers
+                {
+                    pq_peers.disconnected(&peer_id);
+                }
                 let peer_count = self.swarm.connected_peers().count();
                 debug!(target: "gossip", ?peer_id, ?cause, peer_count, "Connection closed");
                 Metrics::gossipsub_connection("closed").increment(1.0);
@@ -1368,5 +1401,297 @@ mod tests {
         let candidate = peerstore_eviction_candidate(&peerstore, &connected_peers);
 
         assert_eq!(candidate, Some(least_recent_peer));
+    }
+
+    mod pq {
+        use std::time::UNIX_EPOCH;
+
+        use base_common_pq::{
+            CertifiedEpoch, EpochCertificate, PqPeerIdentity, PqScheme, PqSigner,
+        };
+        use base_common_rpc_types_engine::{BaseExecutionPayloadEnvelope, BlockSignature};
+        use base_consensus_disc::LocalNode;
+        use discv5::enr::k256;
+
+        use super::*;
+        use crate::{PqPeer, PqTransportConfig};
+
+        fn chain_id() -> u64 {
+            Chain::base_mainnet().id()
+        }
+
+        /// Base mainnet with PQ block signing (`v5`) active from genesis.
+        fn zenith_config() -> RollupConfig {
+            RollupConfig {
+                l2_chain_id: Chain::base_mainnet(),
+                block_time: 2,
+                upgrades: UpgradeConfig {
+                    isthmus_time: Some(0),
+                    base: BaseUpgradeConfig { zenith: Some(0), ..Default::default() },
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        }
+
+        fn identity(scheme: PqScheme, seed: u8) -> Arc<PqPeerIdentity> {
+            Arc::new(PqPeerIdentity::from_seed(scheme, [seed; 32], chain_id()).unwrap())
+        }
+
+        fn driver(
+            keypair: Keypair,
+            pq_transport: Option<PqTransportConfig>,
+            signer: Address,
+        ) -> GossipDriver<ConnectionGater> {
+            GossipDriver::<ConnectionGater>::builder(
+                zenith_config(),
+                signer,
+                "/ip4/127.0.0.1/tcp/0".parse().unwrap(),
+                keypair,
+            )
+            .with_pq_transport(pq_transport)
+            .build()
+            .unwrap()
+            .0
+        }
+
+        fn pq_driver(
+            identity: Arc<PqPeerIdentity>,
+            required: bool,
+        ) -> GossipDriver<ConnectionGater> {
+            let config = PqTransportConfig { identity, required };
+            driver(Keypair::generate_secp256k1(), Some(config), Address::ZERO)
+        }
+
+        fn classical_driver() -> GossipDriver<ConnectionGater> {
+            driver(Keypair::generate_secp256k1(), None, Address::ZERO)
+        }
+
+        /// The Base ENR `listener` would advertise at `address`, with `locator`'s `"pq"` entry.
+        fn enr(
+            listener: &GossipDriver<ConnectionGater>,
+            keypair: &Keypair,
+            address: &Multiaddr,
+            locator: Option<PqEnrLocator>,
+        ) -> Enr {
+            let Some(Protocol::Tcp(port)) = address.iter().find(|p| matches!(p, Protocol::Tcp(_)))
+            else {
+                unreachable!("a TCP listen address")
+            };
+            let secret = keypair.clone().try_into_secp256k1().unwrap().secret().to_bytes();
+            let key = k256::ecdsa::SigningKey::from_bytes(&secret.into()).unwrap();
+            assert_eq!(*listener.local_peer_id(), keypair.public().to_peer_id());
+            LocalNode::new(key, "127.0.0.1".parse().unwrap(), port, port)
+                .with_pq_locator(locator)
+                .build_enr(chain_id())
+                .unwrap()
+        }
+
+        fn locator(identity: &PqPeerIdentity) -> PqEnrLocator {
+            PqEnrLocator { scheme: identity.scheme(), node_id: identity.node_id() }
+        }
+
+        /// Drives both swarms until both report the connection established (`true`), or either
+        /// reports it failed (`false`).
+        async fn connection_outcome(
+            a: &mut GossipDriver<ConnectionGater>,
+            b: &mut GossipDriver<ConnectionGater>,
+        ) -> bool {
+            let mut established = [false; 2];
+            loop {
+                let (side, event) = tokio::select! {
+                    event = a.next() => (0, event.expect("swarm remains open")),
+                    event = b.next() => (1, event.expect("swarm remains open")),
+                };
+                match &event {
+                    SwarmEvent::ConnectionEstablished { .. } => established[side] = true,
+                    SwarmEvent::OutgoingConnectionError { .. }
+                    | SwarmEvent::IncomingConnectionError { .. } => return false,
+                    _ => {}
+                }
+                if side == 0 {
+                    a.handle_event(event)
+                } else {
+                    b.handle_event(event)
+                };
+                if established == [true; 2] {
+                    return true;
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn pq_peers_authenticate_each_other_and_gossip_an_epoch_signed_block() {
+            let block_signer = PqSigner::from_seed(PqScheme::Falcon512, [7; 32]);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+            let epoch = CertifiedEpoch::generate(
+                &block_signer,
+                EpochCertificate::BLOCK_DOMAIN,
+                chain_id(),
+                now - 60,
+                now + 3_600,
+            );
+            let (falcon, lean_sphincs) =
+                (identity(PqScheme::Falcon512, 1), identity(PqScheme::LeanSphincs, 2));
+            let falcon_config = PqTransportConfig { identity: Arc::clone(&falcon), required: true };
+            let lean_config =
+                PqTransportConfig { identity: Arc::clone(&lean_sphincs), required: true };
+            let lean_keypair = Keypair::generate_secp256k1();
+
+            tokio::time::timeout(Duration::from_secs(60), async {
+                let mut a = driver(
+                    Keypair::generate_secp256k1(),
+                    Some(falcon_config),
+                    block_signer.address(),
+                );
+                let mut b = driver(lean_keypair.clone(), Some(lean_config), block_signer.address());
+                let b_addr = b.start().await.unwrap();
+                a.start().await.unwrap();
+                let (a_id, b_id) = (*a.local_peer_id(), *b.local_peer_id());
+
+                a.dial(enr(&b, &lean_keypair, &b_addr, Some(locator(&lean_sphincs))));
+                assert!(connection_outcome(&mut a, &mut b).await);
+                assert_eq!(
+                    a.pq_peers.as_ref().unwrap().authenticated(&b_id),
+                    Some(PqPeer { scheme: PqScheme::LeanSphincs, node_id: lean_sphincs.node_id() })
+                );
+                assert_eq!(
+                    b.pq_peers.as_ref().unwrap().authenticated(&a_id),
+                    Some(PqPeer { scheme: PqScheme::Falcon512, node_id: falcon.node_id() })
+                );
+
+                let v5 = a.handler.blocks_v5_topic.hash();
+                drive_until(&mut a, &mut b, |a, b| {
+                    [a, b]
+                        .iter()
+                        .all(|d| d.swarm.behaviour().gossipsub.mesh_peers(&v5).count() == 1)
+                })
+                .await;
+
+                let mut envelope = crate::envelope(4, true);
+                envelope.payload_hash =
+                    BaseExecutionPayloadEnvelope::from(envelope.clone()).payload_hash();
+                let message = envelope.payload_hash.signature_message(chain_id());
+                envelope.signature = BlockSignature::Epoch(Box::new(epoch.sign(&message).unwrap()));
+                let expected_hash = envelope.payload.block_hash();
+                a.publish(|handler| handler.blocks_v5_topic.clone(), Some(envelope)).unwrap();
+                loop {
+                    tokio::select! {
+                        event = a.next() => { a.handle_event(event.unwrap()); }
+                        event = b.next() => {
+                            if let Some(received) = b.handle_event(event.unwrap()) {
+                                assert!(matches!(received.signature, BlockSignature::Epoch(_)));
+                                assert_eq!(received.payload.block_hash(), expected_hash);
+                                break;
+                            }
+                        }
+                    }
+                }
+            })
+            .await
+            .expect("PQ peers must connect and deliver the block");
+        }
+
+        #[tokio::test]
+        async fn a_pq_required_node_refuses_classical_peers_both_ways() {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                let mut pq = pq_driver(identity(PqScheme::Falcon512, 1), true);
+                let mut classical = classical_driver();
+                let pq_addr = pq.start().await.unwrap();
+                let classical_addr = classical.start().await.unwrap();
+
+                classical.swarm.dial(pq_addr).unwrap();
+                assert!(!connection_outcome(&mut pq, &mut classical).await);
+                pq.swarm.dial(classical_addr).unwrap();
+                assert!(!connection_outcome(&mut pq, &mut classical).await);
+                assert_eq!(pq.connected_peers(), 0);
+            })
+            .await
+            .expect("the connection attempts must fail");
+        }
+
+        #[tokio::test]
+        async fn a_pq_optional_node_accepts_pq_and_classical_peers() {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                let mut optional = pq_driver(identity(PqScheme::Falcon512, 1), false);
+                let pq_identity = identity(PqScheme::Falcon512, 2);
+                let mut pq = pq_driver(Arc::clone(&pq_identity), false);
+                let mut classical = classical_driver();
+                let address = optional.start().await.unwrap();
+                pq.start().await.unwrap();
+                classical.start().await.unwrap();
+
+                pq.swarm.dial(address.clone()).unwrap();
+                assert!(connection_outcome(&mut optional, &mut pq).await);
+                classical.swarm.dial(address).unwrap();
+                assert!(connection_outcome(&mut optional, &mut classical).await);
+
+                let book = optional.pq_peers.as_ref().unwrap();
+                assert_eq!(
+                    book.authenticated(pq.local_peer_id()).map(|peer| peer.node_id),
+                    Some(pq_identity.node_id())
+                );
+                assert_eq!(book.authenticated(classical.local_peer_id()), None);
+                assert_eq!(optional.connected_peers(), 2);
+            })
+            .await
+            .expect("both peers must connect");
+        }
+
+        #[tokio::test]
+        async fn a_peer_with_a_different_node_id_than_its_enr_fails_before_yamux() {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                let mut dialer = pq_driver(identity(PqScheme::Falcon512, 1), true);
+                let listener_keypair = Keypair::generate_secp256k1();
+                let listener_identity = identity(PqScheme::Falcon512, 2);
+                let config = PqTransportConfig { identity: listener_identity, required: true };
+                let mut listener = driver(listener_keypair.clone(), Some(config), Address::ZERO);
+                let address = listener.start().await.unwrap();
+                dialer.start().await.unwrap();
+
+                let impostor = locator(&identity(PqScheme::Falcon512, 3));
+                dialer.dial(enr(&listener, &listener_keypair, &address, Some(impostor)));
+                assert!(!connection_outcome(&mut dialer, &mut listener).await);
+                assert!(dialer.pq_peers.as_ref().unwrap().authenticated_peers().is_empty());
+            })
+            .await
+            .expect("the connection attempt must fail");
+        }
+
+        #[tokio::test]
+        async fn a_peer_whose_enr_advertises_pq_cannot_downgrade_to_noise() {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                let mut dialer = pq_driver(identity(PqScheme::Falcon512, 1), false);
+                let classical_keypair = Keypair::generate_secp256k1();
+                let mut classical = driver(classical_keypair.clone(), None, Address::ZERO);
+                let address = classical.start().await.unwrap();
+                dialer.start().await.unwrap();
+
+                let advertised = locator(&identity(PqScheme::Falcon512, 2));
+                dialer.dial(enr(&classical, &classical_keypair, &address, Some(advertised)));
+                assert!(!connection_outcome(&mut dialer, &mut classical).await);
+            })
+            .await
+            .expect("the connection attempt must fail");
+        }
+
+        #[tokio::test]
+        async fn a_pq_required_node_does_not_dial_enrs_without_a_pq_entry() {
+            let listener_keypair = Keypair::generate_secp256k1();
+            let mut listener = driver(listener_keypair.clone(), None, Address::ZERO);
+            let address = listener.start().await.unwrap();
+            let classical_enr = enr(&listener, &listener_keypair, &address, None);
+            let pending = |driver: &GossipDriver<ConnectionGater>| {
+                driver.swarm.network_info().connection_counters().num_pending_outgoing()
+            };
+
+            let mut required = pq_driver(identity(PqScheme::Falcon512, 1), true);
+            required.dial(classical_enr.clone());
+            assert_eq!(pending(&required), 0);
+
+            let mut optional = pq_driver(identity(PqScheme::Falcon512, 1), false);
+            optional.dial(classical_enr);
+            assert_eq!(pending(&optional), 1);
+        }
     }
 }

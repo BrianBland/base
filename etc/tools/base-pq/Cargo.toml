@@ -19,6 +19,7 @@ alloy-primitives = { workspace = true, features = ["serde"] }
 
 # base
 base-common-pq.workspace = true
+base-precompile-abi.workspace = true
 base-pq-playground-wasm = { path = "../pq-playground-wasm" }
 
 # misc

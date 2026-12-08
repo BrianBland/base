@@ -83,10 +83,13 @@ check_unsafe_block_signer() {
   case "${L2_PQ_SEQUENCER_SCHEME:-}" in
     falcon512) expected="$SEQUENCER_PQ_FALCON512_ADDR" ;;
     leansphincs) expected="$SEQUENCER_PQ_LEANSPHINCS_ADDR" ;;
+    slh-dsa-sha2-128s) expected="$SEQUENCER_PQ_SLH_DSA_ADDR" ;;
     *)
-      # The scheme the devnet started with is unknown here, so either PQ sequencer key matches.
+      # The scheme the devnet started with is unknown here, so any PQ sequencer key matches.
       expected="$SEQUENCER_PQ_FALCON512_ADDR"
-      [[ "$(lower "$actual")" != "$(lower "$SEQUENCER_PQ_LEANSPHINCS_ADDR")" ]] || expected="$SEQUENCER_PQ_LEANSPHINCS_ADDR"
+      for candidate in "$SEQUENCER_PQ_LEANSPHINCS_ADDR" "$SEQUENCER_PQ_SLH_DSA_ADDR"; do
+        [[ "$(lower "$actual")" != "$(lower "$candidate")" ]] || expected="$candidate"
+      done
       ;;
   esac
   row "Unsafe block signer (L1 SystemConfig)" "$actual" "$expected"

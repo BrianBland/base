@@ -56,7 +56,10 @@ impl From<NetworkConfig> for NetworkBuilder {
         .with_connection_limits_config(config.connection_limits_config)
         .with_max_identify_peerstore_peers(config.max_identify_peerstore_peers)
         .with_trusted_peers(config.trusted_peers);
-        builder.gossip = builder.gossip.with_reuse_listener_port(config.reuse_listener_port);
+        builder.gossip = builder
+            .gossip
+            .with_reuse_listener_port(config.reuse_listener_port)
+            .with_pq_transport(config.pq_transport);
         builder
     }
 }
@@ -186,9 +189,15 @@ impl NetworkBuilder {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::{
+        net::{IpAddr, Ipv4Addr, SocketAddr},
+        sync::Arc,
+    };
 
     use alloy_chains::Chain;
+    use base_common_pq::{PqPeerIdentity, PqScheme};
+    use base_consensus_gossip::PqTransportConfig;
+    use base_consensus_peers::PqEnrLocator;
     use discv5::{ConfigBuilder, ListenConfig, enr::CombinedKey};
     use libp2p::gossipsub::IdentTopic;
 
@@ -300,5 +309,29 @@ mod tests {
             .unwrap();
 
         assert_eq!(driver.discovery.disc.local_enr().tcp4().unwrap(), 9097);
+    }
+
+    #[test]
+    fn network_config_with_pq_transport_secures_gossip_and_advertises_the_locator() {
+        let identity =
+            Arc::new(PqPeerIdentity::from_seed(PqScheme::Falcon512, [1; 32], 8453).unwrap());
+        let locator = PqEnrLocator { scheme: identity.scheme(), node_id: identity.node_id() };
+        let CombinedKey::Secp256k1(secret_key) = CombinedKey::generate_secp256k1() else {
+            unreachable!()
+        };
+        let discovery = LocalNode::new(secret_key, IpAddr::V4(Ipv4Addr::LOCALHOST), 9096, 9096)
+            .with_pq_locator(Some(locator));
+        let mut config = NetworkConfig::new(
+            RollupConfig { l2_chain_id: Chain::base_mainnet(), ..Default::default() },
+            discovery,
+            "/ip4/127.0.0.1/tcp/0".parse().unwrap(),
+            Address::random(),
+        );
+        config.pq_transport = Some(PqTransportConfig { identity, required: true });
+
+        let driver = NetworkBuilder::from(config).build().unwrap();
+        assert!(driver.gossip.pq_peers.is_some());
+        assert!(driver.gossip.pq_required);
+        assert_eq!(PqEnrLocator::from_enr(&driver.discovery.disc.local_enr()), Ok(Some(locator)));
     }
 }

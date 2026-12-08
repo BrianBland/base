@@ -14,7 +14,7 @@ use tokio::sync::watch::{self};
 use crate::{
     Behaviour, BlockHandler, ConnectionLimitsConfig, DEFAULT_MAX_ESTABLISHED_CONNECTIONS,
     DEFAULT_MAX_IDENTIFY_PEERSTORE_PEERS, GaterConfig, GossipDriver, GossipDriverBuilderError,
-    GossipDriverConfig, Handler,
+    GossipDriverConfig, Handler, PqPeerBook, PqSecurityUpgrade, PqTransportConfig,
 };
 
 /// A builder for the [`GossipDriver`].
@@ -49,6 +49,8 @@ pub struct GossipDriverBuilder {
     reuse_listener_port: bool,
     /// Trusted peer addresses, each with a `/p2p/<peer-id>` component.
     trusted_peers: Vec<Multiaddr>,
+    /// `/base/pq-transport/1` settings; plain Noise when unset.
+    pq_transport: Option<PqTransportConfig>,
 }
 
 impl GossipDriverBuilder {
@@ -76,7 +78,15 @@ impl GossipDriverBuilder {
             topic_scoring: false,
             reuse_listener_port: true,
             trusted_peers: Vec::new(),
+            pq_transport: None,
         }
+    }
+
+    /// Secures connections with `/base/pq-transport/1` (`docs/pq/SPEC.md`, section 7.2) when set,
+    /// and with plain Noise otherwise.
+    pub fn with_pq_transport(mut self, pq_transport: Option<PqTransportConfig>) -> Self {
+        self.pq_transport = pq_transport;
+        self
     }
 
     /// Sets the configuration for the connection gater.
@@ -182,6 +192,7 @@ impl GossipDriverBuilder {
         let signer_recv = self.signer;
         let rollup_config = self.rollup_config;
         let block_time = rollup_config.block_time;
+        let chain_id = rollup_config.l2_chain_id.id();
 
         let (signer_tx, signer_rx) = watch::channel(signer_recv);
 
@@ -249,24 +260,48 @@ impl GossipDriverBuilder {
 
         // Build the swarm with DNS+TCP transport.
         // Note: with_dns() must be called after with_tcp() to wrap TCP with DNS resolution.
+        // Each security upgrade gives the transport a different type, so the rest of the chain is
+        // spelled out once per upgrade.
+        macro_rules! build_swarm {
+            ($security_upgrade:expr) => {
+                SwarmBuilder::with_existing_identity(keypair)
+                    .with_tokio()
+                    .with_tcp(
+                        TcpConfig::default().nodelay(true),
+                        $security_upgrade,
+                        YamuxConfig::default,
+                    )
+                    .map_err(|_| GossipDriverBuilderError::TcpError)?
+                    .with_dns()
+                    .map_err(|_| GossipDriverBuilderError::TcpError)?
+                    .with_behaviour(|_| behaviour)
+                    .map_err(|_| GossipDriverBuilderError::WithBehaviourError)?
+                    .with_swarm_config(|c| c.with_idle_connection_timeout(timeout))
+                    .build()
+            };
+        }
         debug!(target: "gossip", peer_id = %keypair.public().to_peer_id(), "Building Swarm");
-        let swarm = SwarmBuilder::with_existing_identity(keypair)
-            .with_tokio()
-            .with_tcp(
-                TcpConfig::default().nodelay(true),
-                |i: &Keypair| {
-                    debug!(target: "gossip", peer_id = %i.public().to_peer_id(), "Noise Config");
-                    NoiseConfig::new(i)
-                },
-                YamuxConfig::default,
-            )
-            .map_err(|_| GossipDriverBuilderError::TcpError)?
-            .with_dns()
-            .map_err(|_| GossipDriverBuilderError::TcpError)?
-            .with_behaviour(|_| behaviour)
-            .map_err(|_| GossipDriverBuilderError::WithBehaviourError)?
-            .with_swarm_config(|c| c.with_idle_connection_timeout(timeout))
-            .build();
+        let pq_required =
+            self.pq_transport.as_ref().is_some_and(|pq_transport| pq_transport.required);
+        let pq_peers = self.pq_transport.as_ref().map(|_| PqPeerBook::default());
+        let swarm = match self.pq_transport.zip(pq_peers.clone()) {
+            Some((pq_transport, pq_peers)) => {
+                info!(
+                    target: "gossip",
+                    scheme = ?pq_transport.identity.scheme(),
+                    node_id = %pq_transport.identity.node_id(),
+                    required = pq_transport.required,
+                    "Securing connections with /base/pq-transport/1"
+                );
+                build_swarm!(|i: &Keypair| PqSecurityUpgrade::new(
+                    i,
+                    pq_transport,
+                    chain_id,
+                    pq_peers
+                ))
+            }
+            None => build_swarm!(NoiseConfig::new),
+        };
 
         let gater_config = self.gater_config.take().unwrap_or_default();
         let gate = crate::ConnectionGater::new(gater_config);
@@ -283,6 +318,8 @@ impl GossipDriverBuilder {
                     connection_limits_config,
                     reuse_listener_port: self.reuse_listener_port,
                     trusted_peers: self.trusted_peers,
+                    pq_peers,
+                    pq_required,
                 },
             ),
             signer_tx,

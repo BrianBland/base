@@ -1,0 +1,27 @@
+# Post-quantum consensus p2p for the single-sequencer devnet (docs/pq/SPEC.md section 7.2).
+# Added by `L2_PQ_P2P_SCHEME=<falcon512|leansphincs|slh-dsa-sha2-128s> just devnet up-single`: every
+# consensus node derives its peer identity from its seed in devnet-env, secures consensus connections
+# with `/base/pq-transport/1` and advertises the identity in its `"pq"` ENR entry.
+# `L2_PQ_P2P_REQUIRED=1` refuses peers that do not complete `/base/pq-transport/1`. The
+# discovery-only base-bootnode has no consensus TCP transport, so it has no PQ identity.
+services:
+  base-builder:
+    environment:
+      - BASE_NODE_P2P_PQ_IDENTITY_SCHEME=${L2_PQ_P2P_SCHEME:?L2_PQ_P2P_SCHEME must be set}
+      - BASE_NODE_P2P_PQ_IDENTITY_SEED=${L2_BUILDER_PQ_P2P_SEED}
+      - BASE_NODE_P2P_PQ_REQUIRED=${L2_PQ_P2P_REQUIRED_ENABLED:-false}
+  base-client:
+    environment:
+      - BASE_NODE_P2P_PQ_IDENTITY_SCHEME=${L2_PQ_P2P_SCHEME:?L2_PQ_P2P_SCHEME must be set}
+      - BASE_NODE_P2P_PQ_IDENTITY_SEED=${L2_CLIENT_PQ_P2P_SEED}
+      - BASE_NODE_P2P_PQ_REQUIRED=${L2_PQ_P2P_REQUIRED_ENABLED:-false}
+  base-rpc:
+    environment:
+      - BASE_NODE_P2P_PQ_IDENTITY_SCHEME=${L2_PQ_P2P_SCHEME:?L2_PQ_P2P_SCHEME must be set}
+      - BASE_NODE_P2P_PQ_IDENTITY_SEED=${L2_RPC_PQ_P2P_SEED}
+      - BASE_NODE_P2P_PQ_REQUIRED=${L2_PQ_P2P_REQUIRED_ENABLED:-false}
+  base-shadow-validator:
+    environment:
+      - BASE_NODE_P2P_PQ_IDENTITY_SCHEME=${L2_PQ_P2P_SCHEME:?L2_PQ_P2P_SCHEME must be set}
+      - BASE_NODE_P2P_PQ_IDENTITY_SEED=${L2_SHADOW_VALIDATOR_PQ_P2P_SEED}
+      - BASE_NODE_P2P_PQ_REQUIRED=${L2_PQ_P2P_REQUIRED_ENABLED:-false}

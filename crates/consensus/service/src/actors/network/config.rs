@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use alloy_primitives::Address;
 use base_common_genesis::RollupConfig;
 use base_consensus_disc::LocalNode;
-use base_consensus_gossip::{ConnectionLimitsConfig, GaterConfig};
+use base_consensus_gossip::{ConnectionLimitsConfig, GaterConfig, PqTransportConfig};
 use base_consensus_peers::{BootNodes, BootStoreFile, PeerMonitoring, PeerScoreLevel};
 use base_consensus_sources::BlockSigner;
 use libp2p::{Multiaddr, identity::Keypair};
@@ -57,6 +57,9 @@ pub struct NetworkConfig {
     pub rollup_config: RollupConfig,
     /// A signer for gossip payloads.
     pub gossip_signer: Option<BlockSigner>,
+    /// `/base/pq-transport/1` settings (`docs/pq/SPEC.md`, section 7.2); plain Noise when unset.
+    /// The matching `"pq"` ENR entry is [`LocalNode::pq_locator`] of `discovery_address`.
+    pub pq_transport: Option<PqTransportConfig>,
 }
 
 impl NetworkConfig {
@@ -110,6 +113,7 @@ impl NetworkConfig {
             topic_scoring: Default::default(),
             monitor_peers: Default::default(),
             gossip_signer: Default::default(),
+            pq_transport: None,
         }
     }
 }

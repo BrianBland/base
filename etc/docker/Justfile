@@ -5,6 +5,7 @@ _ha := "-f etc/docker/docker-compose.yml -f etc/docker/docker-compose.ha.yml"
 _base := "-f etc/docker/docker-compose.yml"
 _anvil := "-f etc/docker/docker-compose.yml -f etc/docker/docker-compose.anvil-l1.yml"
 _pq_sequencer := "-f etc/docker/docker-compose.pq-sequencer.yml"
+_pq_p2p := "-f etc/docker/docker-compose.pq-p2p.yml"
 _env := "--env-file etc/docker/devnet-env"
 
 mod snapshot '../just/snapshot.just'
@@ -374,6 +375,39 @@ _up-devnet compose_profile mode:
       export SEQUENCER_SIGNER_VALUE="$SEQUENCER_PQ_SEED"
     fi
 
+    # Optional post-quantum consensus p2p (docs/pq/SPEC.md section 7.2). Only the single-sequencer
+    # profile gives every consensus node a PQ identity; the HA sequencers have none, so a required PQ
+    # transport would cut them off.
+    pq_p2p_scheme="${L2_PQ_P2P_SCHEME:-}"
+    pq_p2p_required="${L2_PQ_P2P_REQUIRED:-0}"
+    case "$pq_p2p_scheme" in
+      "") ;;
+      falcon512|leansphincs|slh-dsa-sha2-128s)
+        if [[ "$compose_profile" != base ]]; then
+          echo "ERROR: L2_PQ_P2P_SCHEME requires 'just devnet up-single'" >&2
+          exit 1
+        fi
+        ;;
+      *)
+        echo "ERROR: L2_PQ_P2P_SCHEME must be 'falcon512', 'leansphincs' or 'slh-dsa-sha2-128s' (got '${pq_p2p_scheme}')" >&2
+        exit 1
+        ;;
+    esac
+    case "$pq_p2p_required" in
+      0) export L2_PQ_P2P_REQUIRED_ENABLED=false ;;
+      1)
+        if [[ -z "$pq_p2p_scheme" ]]; then
+          echo "ERROR: L2_PQ_P2P_REQUIRED=1 requires L2_PQ_P2P_SCHEME" >&2
+          exit 1
+        fi
+        export L2_PQ_P2P_REQUIRED_ENABLED=true
+        ;;
+      *)
+        echo "ERROR: L2_PQ_P2P_REQUIRED must be 0 or 1 (got '${pq_p2p_required}')" >&2
+        exit 1
+        ;;
+    esac
+
     # Optional post-quantum L2 system roles (etc/docker/README.md). Genesis keeps the k1 activation
     # admin that the built-in devnet chain config, and so the proof program, expects; the handoff after
     # start rotates it, the ProxyAdmin owner and the fee-vault recipients to PQ addresses. PQ owners
@@ -405,6 +439,9 @@ _up-devnet compose_profile mode:
         compose_files=({{ _base }})
         if [[ -n "$pq_sequencer_scheme" ]]; then
           compose_files+=({{ _pq_sequencer }})
+        fi
+        if [[ -n "$pq_p2p_scheme" ]]; then
+          compose_files+=({{ _pq_p2p }})
         fi
         ;;
       *)

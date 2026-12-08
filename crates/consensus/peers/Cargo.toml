@@ -17,6 +17,7 @@ development = ["arbtest"]
 
 [dependencies]
 # consensus
+base-common-pq.workspace = true
 base-common-chains.workspace = true
 base-consensus-peer-types.workspace = true
 

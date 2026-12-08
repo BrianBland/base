@@ -300,7 +300,27 @@ To check a running devnet (L1 RPC defaults to `L1_RPC_URL`):
 
 It prints each role's live address next to its expected PQ address and exits non-zero on any
 mismatch. The unsafe block signer row reads the L1 SystemConfig and expects the
-`L2_PQ_SEQUENCER_SCHEME` key (either PQ sequencer key when the variable is unset).
+`L2_PQ_SEQUENCER_SCHEME` key (any PQ sequencer key when the variable is unset).
+
+#### Post-quantum consensus p2p
+
+To secure consensus p2p connections with the post-quantum transport `/base/pq-transport/1` (a hybrid
+Noise and ML-KEM-768 tunnel with post-quantum peer authentication, see
+[`docs/pq/SPEC.md`](../../docs/pq/SPEC.md) section 7.2):
+
+```bash
+L2_PQ_P2P_SCHEME=falcon512 just devnet up-single
+```
+
+`L2_PQ_P2P_SCHEME` is `falcon512`, `leansphincs` or `slh-dsa-sha2-128s` and works in any mode of
+`up-single`; `docker-compose.pq-p2p.yml` then sets `BASE_NODE_P2P_PQ_IDENTITY_SCHEME` and
+`BASE_NODE_P2P_PQ_IDENTITY_SEED` on `base-builder`, `base-client`, `base-rpc` and
+`base-shadow-validator`, each with its own deterministic seed from `devnet-env`
+(`L2_*_PQ_P2P_SEED`). Each node advertises its identity in a `"pq"` ENR entry. Peers that do not
+offer `/base/pq-transport/1` still connect over plain Noise unless `L2_PQ_P2P_REQUIRED=1` is set,
+which sets `BASE_NODE_P2P_PQ_REQUIRED=true` and refuses them. The discovery-only `base-bootnode` has
+no consensus TCP transport and no PQ identity; discovery itself stays secp256k1 (`discv5`).
+Each node logs `Authenticated PQ peer` with the peer's `PqNodeId` (target `gossip`, debug level).
 
 `just devnet up` preinstalls a local L1 `MockProtocolVersions` contract in genesis, writes
 `.devnet/l2/configs/upgrade-signal.env`, and starts the normal L2 nodes in
