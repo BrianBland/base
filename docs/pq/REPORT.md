@@ -8,14 +8,15 @@ This is the summary of a one-day prototype. The design is in [SPEC.md](SPEC.md),
 
 | Area | State | Evidence |
 |---|---|---|
-| Falcon-512 and leanSPHINCS as Base transaction (type `0x79`) signature schemes, for named senders and named payers | Works on a devnet | End-to-end runner, 42 of 42 steps on two devnets; in-memory sequencer, batcher, L1 and verifier tests |
-| Verify precompiles at `0x…0201` and `0x…0202` | Works on a devnet | Same runs; independent review passed with notes |
+| Falcon-512, leanSPHINCS, SLH-DSA-SHA2-128s and P-521 (classical) as Base transaction (type `0x79`) signature schemes, for named senders and named payers | Works on a devnet | [End-to-end runner, 63 of 63 steps](reports/devnet-e2e-all-schemes.md); in-memory sequencer, batcher, L1 and verifier tests for the first two |
+| SHRINCS | **Not implemented** | No Rust implementation matched the specification's test vectors |
+| Verify precompiles at `0x…0201`, `0x…0202`, `0x…0203` and `0x…0205` | Works on a devnet | Same runs; independent reviews, findings fixed |
 | Sequencer signing unsafe blocks with a PQ key (gossip envelope `v5`) | Works on a devnet with either scheme | Followers import every block; load tests under both |
 | Privileged L2 addresses held by PQ keys | Works on a devnet as an opt-in mode | Former secp256k1 owner rejected, leanSPHINCS owner accepted |
-| 2-of-2 accounts, secp256k1 plus PQ: native (configuration hash onchain) and as a Solidity contract | Both work on a devnet | Same runs. **The native one has open review findings (section 6)** |
+| M-of-N accounts over any mix of schemes, with weights and owner rotation (configuration hash onchain); 2-of-2 also as a Solidity contract | Work on a devnet | Same runs, and the playground in a browser. **Pool-level review findings open (section 6)** |
 | Aggregating leanSPHINCS signatures into a STARK | Measured, and run as a service against real devnet blocks. **Not part of consensus** | Scaling report; `base-pq-aggregator` |
-| Recovering a secp256k1 account with a proof of seed ownership | Works on a devnet, driven from the playground. **Lesser review findings open (section 6)** | [Devnet run](reports/devnet-recovery.md): proof in 87 s, old key rejected afterwards |
-| Playground website | Works in headless Chrome against the devnet, including generating and submitting a recovery proof | Driven through every tab |
+| Recovering a secp256k1 account with a proof of seed ownership | Works on a devnet, driven from the playground. **Pool and payer-RPC review findings open (section 6)** | [Devnet run](reports/devnet-recovery.md): proof in 87 s, old key rejected afterwards |
+| Playground website | Works in headless Chrome against the devnet: every scheme, M-of-N with rotation, and generating and submitting a recovery proof | Driven through every tab; the owner also used it by hand and found two defects, both fixed |
 | Load-test workloads, CLI, devnet modes | Work | Used for everything above |
 
 ## 2. Recommendations
@@ -234,16 +235,33 @@ Found while building and running this, beyond the features themselves.
 
 ## 6. Unfinished and unverified
 
-- **Configurable accounts and account recovery went through two review rounds each.** The serious findings
-  are fixed and were confirmed fixed by a second reviewer: a signature could be stripped from a weighted
-  account (a flaw in the specification's rule); a recovery proof did not bind the transaction it
-  authorized; a malformed proof or a malformed precompile call could crash the node; the retired key kept
-  authority through deposits and delegations; and block validity depended on a build flag. Lesser findings
-  remain open: proof bytes are slightly malleable, gas estimation and the payer RPC miss one check, some
-  cheap checks still run after proof verification, one pool race, and predicates signed by a retired key
-  are refused only in one pool mode.
+- **Configurable accounts and account recovery went through four review rounds.** No round after the
+  first found a consensus problem. The serious first-round findings are fixed and were confirmed fixed by
+  later reviewers: a signature could be stripped from a weighted account (a flaw in the specification's
+  rule); a recovery proof did not bind the transaction it authorized; a malformed proof or a malformed
+  precompile call could crash the node; the retired key kept authority through deposits and delegations;
+  and block validity depended on a build flag. Every later round found new denial-of-service and liveness
+  problems in the transaction pool and the payer RPC, mostly in code the previous round had added, so the
+  review loop was stopped. Open after the last round:
+  - **Payer RPC, work before rejection.** The larger request ceiling that lets a recovery through applies
+    to every `payer_sendTransaction`; an oversized non-recovery request is decoded before it is rejected,
+    and a recovery for the wrong chain is decoded twice.
+  - **Payer RPC, checks before proof verification.** A nonce-free recovery carrying a delegation reaches
+    proof verification although inclusion always rejects it; the validity window is checked against the
+    head's whole second, so an honest recovery with a sub-second window can be refused and an expired one
+    verified.
+  - **Pool, lockout of new configurable-account senders.** A transaction rejected late in validation
+    (delegated validity, data-availability footprint) keeps its watcher registration; and when the registry
+    is one slot short of full, a transaction needing two slots is told to retry after a reset that never
+    comes.
+  - **Startup check.** The test covers the chain parser with an injected policy; a build that really lacks
+    the verifier is not tested.
 - **Nothing rate-limits unauthenticated proof verification.** A funded account can be named in recoveries
   with bad proofs, and each costs the pool about 15 ms.
+- **SLH-DSA-SHA2-128s and P-521 had one review.** It found that P-521 accepted a key encoding the
+  specification forbids (fixed). SLH-DSA's price covers a computed worst case, not a measured one. SHRINCS
+  is not implemented: no Rust implementation matched its specification's test vectors.
+- **The M-of-N demo tooling was not reviewed.**
 - **The second round of block-signing fixes has not been re-reviewed.**
 - **The recovery prover's zero-knowledge claim** rests on the builder's reading of RISC Zero's source and
   documentation; it was not checked independently, and RISC Zero itself calls the property unproven. The
@@ -254,5 +272,5 @@ Found while building and running this, beyond the features themselves.
   Latencies are indicative. The devnet's L1 posts one blob per block, far less than mainnet.
 - **No cryptographic review** of `fn-dsa`, `lean_sphincs`, leanVM or RISC Zero was done; Falcon-512 signing
   here derives its randomness deterministically from the key and message.
-- **Not run:** a multi-sequencer devnet, the local Podman devnet, the browser playground by a person, and
-  workspace-wide tests (only the suites that touch this work).
+- **Not run:** a multi-sequencer devnet, the local Podman devnet, and workspace-wide tests (only the
+  suites that touch this work, plus a workspace-wide compile check on Linux).
