@@ -15,7 +15,8 @@ New in this run, against the earlier 42-step runs:
   as superfluous.
 
 Gas figures use the constants in the code at this commit: leanSPHINCS verification is still priced at
-6,000, and the SLH-DSA (103,000) and P-521 (101,000) prices come from a loaded laptop.
+6,000, and SLH-DSA (103,000) and P-521 (101,000) carry their first, laptop-derived prices; they were
+later repriced to 175,000 and 161,000.
 
 The runner passed again, 63 of 63, after the devnet was rebuilt at `58d4766f47` (leanSPHINCS verification
 priced at 17,000 gas); the table below is from the first run.

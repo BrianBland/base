@@ -123,8 +123,8 @@ auth_cost(recovery) = RECOVERY_VERIFY_GAS + 2,100 + CONFIG_STORE_COST + AUTH_BYT
 | `AUTH_EXEC[k1]` | 3,000 | `ECRECOVER` |
 | `AUTH_EXEC[falcon512]` | 3,000 | retained at `ECRECOVER` parity based on [measurements §2](MEASUREMENTS.md#2-verify-precompiles-and-suggested-gas) |
 | `AUTH_EXEC[leansphincs]` | 17,000 | measured relative to `ECRECOVER` (same reference) |
-| `AUTH_EXEC[slhdsa-sha2-128s]` | 103,000 | measured: 642 µs per verification against 18.7 µs for `ECRECOVER` |
-| `AUTH_EXEC[p521]` | 101,000 | measured: 630 µs per verification against 18.7 µs for `ECRECOVER` |
+| `AUTH_EXEC[slhdsa-sha2-128s]` | 175,000 | measured relative to `ECRECOVER` and scaled to the worst-case hash count (same reference) |
+| `AUTH_EXEC[p521]` | 161,000 | measured relative to `ECRECOVER` (same reference) |
 | `AUTH_BYTE_COST` | 16 | EIP-2028 non-zero calldata byte; PQ auth bytes are high-entropy |
 | `CONFIG_SLOAD_COST` | 2,100 | one cold storage read of the configuration hash |
 | `CONFIG_STORE_COST` | 20,000 | creating the stored configuration hash (`SSTORE` of a zero slot) |
@@ -283,8 +283,8 @@ configurable accounts, and accepts only the Falcon-512 and leanSPHINCS precompil
 |---|---|---|---|
 | `0x…0201` | Falcon-512 | `message(32) || public_key(897) || signature(666)` = 1595 bytes | 3,000 |
 | `0x…0202` | leanSPHINCS | `message(32) || public_key(32) || signature(7740)` = 7804 bytes | 17,000 |
-| `0x…0203` | SLH-DSA-SHA2-128s | `message(32) || public_key(32) || signature(7856)` = 7920 bytes | 103,000 |
-| `0x…0205` | P-521 ECDSA | `message(32) || public_key(67) || signature(132)` = 231 bytes | 101,000 |
+| `0x…0203` | SLH-DSA-SHA2-128s | `message(32) || public_key(32) || signature(7856)` = 7920 bytes | 175,000 |
+| `0x…0205` | P-521 ECDSA | `message(32) || public_key(67) || signature(132)` = 231 bytes | 161,000 |
 
 - Output: 32 bytes with value 1 when the signature verifies; **empty** output otherwise, including for
   any input of the wrong length. This matches `P256VERIFY` (RIP-7212).

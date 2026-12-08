@@ -58,9 +58,11 @@ precompiles cost to use from Solidity.
 |---|---|---|
 | Falcon-512 verification (precompile and transaction auth) | 3,000 | 3,000 |
 | leanSPHINCS verification | 17,000 | 17,000 |
+| SLH-DSA-SHA2-128s verification (worst case, computed from a measured average) | 175,000 | 175,000 |
+| P-521 verification (classical; slow library arithmetic) | 161,000 | 161,000 |
 | Each byte of a PQ auth blob | 16 | 16 |
-| First use of a configurable account (new storage slot) | 20,000 | not charged |
-| Recovery proof verification | 1,800,000 | not merged |
+| First use of a configurable account (new storage slot) | 20,000 | 20,000 |
+| Recovery proof verification | 1,800,000 | 1,800,000 (provisional) |
 
 Verification is priced by time against `ECRECOVER`. Data is the larger cost for both schemes: the per-byte
 charge is 83% of Falcon-512's authentication gas and 87% of leanSPHINCS's.

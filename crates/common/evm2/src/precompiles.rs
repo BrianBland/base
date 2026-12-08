@@ -381,8 +381,8 @@ mod tests {
         for (scheme, cost) in [
             (PqScheme::Falcon512, 3_000),
             (PqScheme::LeanSphincs, 17_000),
-            (PqScheme::SlhDsaSha2128s, 103_000),
-            (PqScheme::P521, 101_000),
+            (PqScheme::SlhDsaSha2128s, 175_000),
+            (PqScheme::P521, 161_000),
         ] {
             let address = scheme.authenticator();
             assert!(!BaseEvmTypes::precompiles(before.into()).as_map().contains(&address));

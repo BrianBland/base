@@ -904,8 +904,8 @@ mod tests {
         let transfers = [
             (PqScheme::Falcon512, 3_000),
             (PqScheme::LeanSphincs, 17_000),
-            (PqScheme::SlhDsaSha2128s, 103_000),
-            (PqScheme::P521, 101_000),
+            (PqScheme::SlhDsaSha2128s, 175_000),
+            (PqScheme::P521, 161_000),
         ]
         .map(|(scheme, auth_exec)| {
             let signer = PqSigner::from_seed(scheme, [0x4b; 32]);
@@ -1222,7 +1222,7 @@ mod tests {
         let signed = tx.as_base_tx().unwrap();
         assert_eq!(
             IntrinsicGas::compute(signed, account).sender_auth,
-            2_100 + 2_100 + 16 * signed.sender_auth().len() as u64 + 3_000 + 101_000 + 20_000
+            2_100 + 2_100 + 16 * signed.sender_auth().len() as u64 + 3_000 + 161_000 + 20_000
         );
 
         let mut db = config_db(&[account]);

@@ -66,6 +66,32 @@ Priced by time against `ECRECOVER` (3,000 gas):
 leanSPHINCS would be about 6,800 and Falcon-512 about 400. The `ECRECOVER` anchor is the conservative one
 and is the basis for the adopted 3,000 (Falcon-512) and 17,000 (leanSPHINCS) prices.
 
+**SLH-DSA-SHA2-128s and P-521**, measured later at `58d4766f47` with the same benches (devbox load 4 to 8
+with another benchmark running, two runs; Mac load about 20, one run):
+
+| Operation | devbox | Mac | Gas by time, devbox | Gas by time, Mac | Adopted |
+|---|---|---|---|---|---|
+| `ECRECOVER` | 22.8 to 23.1 µs | 16.4 µs | 3,000 | 3,000 | |
+| leanSPHINCS verify | 130.1 to 130.5 µs | 87.7 µs | 16,900 to 17,200 | 16,100 | 17,000 (unchanged) |
+| SLH-DSA-SHA2-128s verify, one fixed signature | 198 to 200 µs | 524 µs | 26,200 | 96,100 | |
+| SLH-DSA-SHA2-128s verify, worst case (computed) | | | 46,700 | 171,400 | **175,000** |
+| P-521 verify, precompile | 1.217 to 1.220 ms | 0.641 ms | 159,800 | 117,500 | **161,000** |
+| P-521 verify, called directly | 0.839 to 0.840 ms | 0.628 ms | 110,500 | 115,200 | |
+
+- **SLH-DSA worst case.** Verification walks 35 hash chains at each of 7 layers, and how far it walks
+  depends on the data: about 270 chain hashes per layer on average and at most 510. Counting the fixed
+  hashes as well, that is about 2,143 hashes on average and 3,823 at most, a factor of 1.78. The worst case
+  is that factor applied to the measured time. It is computed, not measured: reaching it needs hash outputs
+  nobody can choose, but an invalid signature can be ground part of the way there, and the precompile does
+  the work before it fails. The adopted price adds about 2% for not knowing where the one benchmarked
+  signature sits around the average.
+- **SLH-DSA is 2.6 times slower on the Mac than on the devbox**, the reverse of leanSPHINCS. Not
+  investigated; the price follows the slower machine.
+- **P-521 through the precompile is 45% slower than the direct call on the devbox** and the same on the
+  Mac. Not explained; the price follows the precompile figure. P-521 is slow because the library's field
+  arithmetic is generic.
+- Whether leanSPHINCS verification time also depends on the data was not checked.
+
 Transaction authentication (SPEC section 3) charges the same verification gas plus 2,100 and 16 gas per
 byte of the auth blob. The per-byte charge dominates:
 
@@ -75,6 +101,8 @@ byte of the auth blob. The per-byte charge dominates:
 | leanSPHINCS | 7,792 | 17,000 | 124,672 | 143,772 | 28× |
 | 2-of-2, secp256k1 + Falcon-512 | 1,763 | 6,000 | 28,208 | 38,408 | 7.5× |
 | 2-of-2, secp256k1 + leanSPHINCS | 7,972 | 20,000 | 127,552 | 151,752 | 30× |
+| SLH-DSA-SHA2-128s | 7,908 | 175,000 | 126,528 | 303,628 | 60× |
+| P-521 (classical) | 219 | 161,000 | 3,504 | 166,604 | 33× |
 
 The 2-of-2 totals include 4,200 rather than 2,100: one more cold storage read, of the stored configuration
 hash.
@@ -86,7 +114,7 @@ Other operations, priced the same way:
 | Seed-ownership recovery proof verification | 13.2 ms (Mac, load about 150) | 1,800,000 provisional, plus 16 per byte of a 223 KB proof: about 5.4 million in total |
 | Aggregate proof verification, if it were charged onchain | 7.4 to 9.0 ms for 1 to 4,096 signatures | about 1.0 to 1.2 million per proof; about 1,200 per signature at 1,000 per proof, against 17,000 native |
 | Configurable account: read of the stored configuration hash | one cold storage read | 2,100 |
-| Configurable account: first-use write of the hash | one new storage slot | 20,000 (not charged yet: open review finding) |
+| Configurable account: first-use write of the hash | one new storage slot | 20,000 |
 
 ## 3. Transactions on the devnet
 
