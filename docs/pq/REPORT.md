@@ -9,6 +9,7 @@ This is the summary of a one-day prototype. The design is in [SPEC.md](SPEC.md),
 | Area | State | Evidence |
 |---|---|---|
 | Falcon-512, leanSPHINCS, SLH-DSA-SHA2-128s and P-521 (classical) as Base transaction (type `0x79`) signature schemes, for named senders and named payers | Works on a devnet | [End-to-end runner, 63 of 63 steps](reports/devnet-e2e-all-schemes.md); in-memory sequencer, batcher, L1 and verifier tests for the first two |
+| Falcon-512 public key registry: register a key once, then send the signature alone | Built; passes block-level and batcher-to-L1 tests. **Devnet run pending** | Independent review, findings fixed |
 | SHRINCS | **Not implemented** | No Rust implementation matched the specification's test vectors |
 | Verify precompiles at `0x…0201`, `0x…0202`, `0x…0203` and `0x…0205` | Works on a devnet | Same runs; independent reviews, findings fixed |
 | Sequencer signing unsafe blocks with a PQ key (gossip envelope `v5`) | Works on a devnet with either scheme | Followers import every block; load tests under both |
@@ -78,25 +79,36 @@ charge is 83% of Falcon-512's authentication gas and 87% of leanSPHINCS's.
   signatures in 200 ms. Memory, about 11 MB per signature, limits batch size before time does.
 - It cannot be switched on without a consensus change: the transaction hash covers the signature today.
   That change (signatures as a sidecar, as blobs are) was designed but not attempted.
-- Falcon-512 cannot be aggregated with leanVM. Registering Falcon public keys onchain once would cut its
-  L1 data by about half and needs no prover (next section).
+- Falcon-512 cannot be aggregated with leanVM. Registering its public key onchain once cuts its L1 data
+  by more than half and needs no prover (next section).
 
-### Falcon public keys: store once, on first use (designed, not built)
+### Falcon public keys: register once (built)
 
-A Falcon-512 transaction carries its 897-byte public key every time. Storing the key once would cut L1 data
-per Falcon transfer from 1,600 to 766 bytes (computed, not run), still about 8.6 times an EIP-1559 transfer.
+A Falcon-512 transaction carries its 897-byte public key every time. An account can now register its key
+once and send the signature alone afterwards ([SPEC section 3](SPEC.md#registered-public-keys)).
 
-- **No contract logic is needed.** A PQ address is the hash of the key, so a stored `address -> key` entry
-  checks itself: anyone may write it and nobody can write a wrong one.
+| Falcon-512 transfer | Full form | Key registered |
+|---|---|---|
+| Raw transaction | 1,663 bytes | 766 bytes |
+| L1 data per transaction, 100 per batch (measured in the in-memory batcher and L1 harness) | 1,600 bytes | 704 bytes |
+| Against an EIP-1559 transfer on L1 | 18 times | 7.9 times |
+| Authentication gas | 30,428 | 18,776 |
+
+- **No system contract with access control is needed.** A PQ address is the hash of the key, so a stored
+  `address -> key` entry checks itself: anyone may register any key and nobody can register a wrong one.
 - **It must be protocol state.** The pool and block validation read the key before execution, so it lives
-  at a fixed, protocol-defined location, as the configuration hash of a configurable account already does
-  (`0x8130...aa03`). A deployed Solidity contract would not do.
-- **Register implicitly.** The first transaction carries the key and the node stores it; later ones omit
-  it. No registration transaction.
-- **The cost is permanent state**: 897 bytes per account, in exchange for transaction data that expires.
-  Priced as 29 storage slots that is about 580,000 gas once; priced as one code-style blob, about 180,000.
-  The key's calldata costs 14,352 gas per transaction today.
-- The same applies to the owners of a configurable account, whose keys are also sent each time.
+  at a protocol-defined place: a precompile at `0x8130...aa05`, like the configurable-account one. A
+  deployed Solidity contract would not do.
+- **Registration is explicit**, one call costing 204,800 gas, and not implicit on first use: the first
+  transaction's price would otherwise depend on state. It pays for itself in execution gas after 18
+  transactions; the data saving starts with the first.
+- **The key is stored as code**, not storage slots: one account read and one code read per transaction
+  instead of 29 slot reads. The cost is 899 bytes of permanent state per account, in exchange for
+  transaction data that expires.
+- **The two forms sign different digests.** Otherwise anyone could put a registered (public) key back into
+  someone else's transaction and raise what they pay. An independent review found this; it is fixed.
+- Only Falcon-512 is registered: the other schemes' keys are 32 to 67 bytes. Owners of a configurable
+  account still send their keys each time.
 
 ### Recovery prover: RISC Zero for the prototype, a purpose-built circuit for production
 
@@ -174,7 +186,7 @@ Data, before and after aggregation, per transaction posted:
 | Falcon-512 | 1,600 | 81 |
 | leanSPHINCS | 7,876 | 16.5 |
 | leanSPHINCS, signatures replaced by one proof per 1,000 (computed) | 419 | 310 |
-| Falcon-512, keys registered once (computed) | 766 | 170 |
+| Falcon-512, key registered once (measured in the harness) | 704 | 185 |
 
 Timing:
 
@@ -275,6 +287,13 @@ Found while building and running this, beyond the features themselves.
   later switch of P-521 verification to `aws-lc-rs` was not reviewed independently; it is tested against
   the previous verifier on Wycheproof vectors and mutated signatures. SHRINCS
   is not implemented: no Rust implementation matched its specification's test vectors.
+- **The key registry had one review.** Its findings are fixed except one: when a node's database cannot
+  supply an entry's code, transaction validation reports an invalid transaction where it should stop with
+  a database error.
+- **P-521 verifies with different libraries in node and browser builds.** A review found they agree,
+  except that they decode a compressed key whose `y` coordinate is tiny to opposite points (a parity bug
+  in the RustCrypto crate, derived by the reviewer and not run). An honest key hits this with probability
+  about 2^-460. A proof program built with `std` would select `aws-lc-rs`, which may not build for a zkVM.
 - **The M-of-N demo tooling was not reviewed.**
 - **The second round of block-signing fixes has not been re-reviewed.**
 - **The recovery prover's zero-knowledge claim** rests on the builder's reading of RISC Zero's source and

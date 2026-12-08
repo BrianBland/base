@@ -171,13 +171,15 @@ per batch. Source: [reports/da-measurements.md](reports/da-measurements.md).
 | secp256k1 sender + Falcon-512 payer | 1,729 | 1,665.4 | 19× | 78 |
 | leanSPHINCS sender | 7,872 | 7,875.9 | 89× | 16.5 |
 
-PQ keys and signatures do not compress at all. Computed from those figures, not run:
+PQ keys and signatures do not compress at all. Computed from those figures, not run, except the
+registered-key row, which was measured the same way as the first three (100 transfers in one batch, at
+`1853b2a25c`):
 
 | What | Bytes per transaction | Per blob | Transactions per second at 6 / 14 / 21 blobs per 12 s |
 |---|---|---|---|
 | EIP-1559 | 88.6 | 1,467 | 734 / 1,712 / 2,568 |
 | Falcon-512 | 1,600 | 81 | 41 / 95 / 142 |
-| Falcon-512 with keys registered once onchain | 766 | 170 | 85 / 198 / 297 |
+| Falcon-512, key registered once (measured; 766 raw bytes) | 704 | 185 | 92 / 215 / 323 |
 | leanSPHINCS | 7,876 | 16.5 | 8 / 19 / 29 |
 | leanSPHINCS, one 290 KB proof per 1,000 signatures | 419 | 310 | 155 / 362 / 543 |
 | leanSPHINCS, one 290 KB proof per 10,000 signatures | 158 | 823 | 411 / 960 / 1,440 |
