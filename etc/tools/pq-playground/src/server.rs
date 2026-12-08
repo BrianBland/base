@@ -73,7 +73,8 @@ impl PlaygroundServer {
             .faucet_key
             .map(|key| Faucet::new(key, args.faucet_amount_wei, args.faucet_cooldown(), chain_id))
             .transpose()?;
-        let probe_key = PlaygroundKey::from_seed(PlaygroundScheme::Falcon512, [0; 32])?;
+        let probe_key =
+            PlaygroundKey::from_seed(PlaygroundScheme::Pq(PqScheme::Falcon512), [0; 32])?;
         let message = B256::ZERO;
         let falcon_probe = [message.as_slice(), &probe_key.public_key(), &probe_key.sign(&message)]
             .concat()

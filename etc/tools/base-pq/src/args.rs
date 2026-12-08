@@ -2,9 +2,10 @@ use std::{convert::Infallible, fmt, path::PathBuf, str::FromStr};
 
 use alloy_primitives::{Address, B256, Bytes, U64, U256};
 use base_pq_playground_wasm::{
-    BaseTxRequest, BaseTxSigner, PlaygroundCall, PlaygroundKey, PlaygroundScheme,
+    BaseTxRequest, BaseTxSigner, ConfigurableAccount, PlaygroundCall, PlaygroundKey,
+    PlaygroundScheme,
 };
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum, builder::PossibleValue};
 use eyre::{Result, eyre};
 use serde_json::{Value, json};
 use url::Url;
@@ -20,25 +21,29 @@ pub struct Cli {
     pub command: Command,
 }
 
-/// Scheme flag for a key's 32-byte seed.
-#[derive(Debug, Clone, Copy, ValueEnum)]
-#[value(rename_all = "lower")]
-pub enum Scheme {
-    /// secp256k1.
-    Secp256k1,
-    /// Falcon-512.
-    Falcon512,
-    /// leanSPHINCS.
-    LeanSphincs,
+/// Scheme flag for a key's 32-byte seed: any [`PlaygroundScheme`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scheme(pub PlaygroundScheme);
+
+impl Scheme {
+    const ALL: [Self; PlaygroundScheme::ALL.len()] = {
+        let mut all = [Self(PlaygroundScheme::Secp256k1); PlaygroundScheme::ALL.len()];
+        let mut index = 0;
+        while index < all.len() {
+            all[index] = Self(PlaygroundScheme::ALL[index]);
+            index += 1;
+        }
+        all
+    };
 }
 
-impl From<Scheme> for PlaygroundScheme {
-    fn from(value: Scheme) -> Self {
-        match value {
-            Scheme::Secp256k1 => Self::Secp256k1,
-            Scheme::Falcon512 => Self::Falcon512,
-            Scheme::LeanSphincs => Self::LeanSphincs,
-        }
+impl ValueEnum for Scheme {
+    fn value_variants<'a>() -> &'a [Self] {
+        &Self::ALL
+    }
+
+    fn to_possible_value(&self) -> Option<PossibleValue> {
+        Some(PossibleValue::new(self.0.name()).help(self.0.label()))
     }
 }
 
@@ -69,6 +74,96 @@ pub struct RpcArgs {
     /// Explicit additional chain id to permit (devnet 84538453 is always permitted).
     #[arg(long)]
     pub allow_chain_id: Option<u64>,
+}
+
+/// One owner of a configurable account: `<scheme>:<32-byte hex seed>[:<weight>]`, weight 1 by
+/// default. Like [`SecretSeed`] it is validated after parsing, so no error ever echoes the seed.
+#[derive(Clone)]
+pub struct OwnerSpec(String);
+
+impl OwnerSpec {
+    const FORMAT: &str = "expected an owner as <scheme>:<32-byte hex seed>[:<weight>]";
+
+    /// The owner's signing key and weight.
+    pub fn parse(&self) -> Result<(PlaygroundKey, u8)> {
+        let mut parts = self.0.split(':');
+        let (Some(scheme), Some(seed), weight, None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(eyre!(Self::FORMAT));
+        };
+        let scheme: PlaygroundScheme = scheme.parse().map_err(|_| {
+            eyre!(
+                "unknown owner scheme; expected one of {}",
+                PlaygroundScheme::ALL.map(PlaygroundScheme::name).join(", ")
+            )
+        })?;
+        let seed: B256 = seed.parse().map_err(|_| eyre!("expected a 32-byte hex owner seed"))?;
+        let weight = weight.map_or(Ok(1), str::parse).map_err(|_| eyre!(Self::FORMAT))?;
+        Ok((PlaygroundKey::from_seed(scheme, seed.0)?, weight))
+    }
+}
+
+impl fmt::Debug for OwnerSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+impl FromStr for OwnerSpec {
+    type Err = Infallible;
+
+    fn from_str(spec: &str) -> Result<Self, Self::Err> {
+        Ok(Self(spec.to_owned()))
+    }
+}
+
+/// An M-of-N configurable account (spec section 4) at its genesis configuration (version 0).
+#[derive(Debug, Args)]
+pub struct AccountArgs {
+    /// Owner as `<scheme>:<32-byte hex seed>[:<weight>]`; repeat the flag, or separate owners with
+    /// commas, once per owner.
+    #[arg(
+        long = "owner",
+        env = "BASE_PQ_OWNERS",
+        value_delimiter = ',',
+        hide_env_values = true,
+        allow_hyphen_values = true,
+        required = true
+    )]
+    pub owners: Vec<OwnerSpec>,
+    /// Total owner weight a transaction's signers must reach.
+    #[arg(long)]
+    pub threshold: u8,
+    /// Salt of the genesis configuration (zero if omitted).
+    #[arg(long)]
+    pub salt: Option<B256>,
+}
+
+impl AccountArgs {
+    /// The owner keys, in `--owner` order, and the account they control.
+    pub fn derive(&self) -> Result<(Vec<PlaygroundKey>, ConfigurableAccount)> {
+        let owners = self.owners.iter().map(OwnerSpec::parse).collect::<Result<Vec<_>>>()?;
+        let weights = owners.iter().map(|(key, weight)| (key.address(), *weight)).collect();
+        let account =
+            ConfigurableAccount::derive(self.salt.unwrap_or_default(), self.threshold, weights)?;
+        Ok((owners.into_iter().map(|(key, _)| key).collect(), account))
+    }
+
+    /// The keys of the owners at `indices` (zero-based, in `--owner` order).
+    pub fn signers<'a>(
+        keys: &'a [PlaygroundKey],
+        indices: &[usize],
+    ) -> Result<Vec<&'a PlaygroundKey>> {
+        indices
+            .iter()
+            .map(|&index| {
+                keys.get(index).ok_or_else(|| {
+                    eyre!("--signers {index} is not an owner index (0 to {})", keys.len() - 1)
+                })
+            })
+            .collect()
+    }
 }
 
 /// Supported CLI operations.
@@ -148,6 +243,38 @@ pub enum Command {
         #[arg(long, requires = "payer_key")]
         payer_scheme: Option<Scheme>,
     },
+    /// Derive an M-of-N configurable account and print its address and owners.
+    Account {
+        /// The account.
+        #[command(flatten)]
+        account: AccountArgs,
+    },
+    /// Send a Base transaction from an M-of-N configurable account, signed by the chosen owners.
+    /// The account must still have its genesis configuration.
+    AccountSend {
+        /// Builder connection.
+        #[command(flatten)]
+        rpc: RpcArgs,
+        /// The account.
+        #[command(flatten)]
+        account: AccountArgs,
+        /// Zero-based indices, in `--owner` order, of the owners who sign. The set must be
+        /// minimal: removing any signer must leave their weight below the threshold.
+        #[arg(long, value_delimiter = ',', required = true)]
+        signers: Vec<usize>,
+        /// Recipient address.
+        #[arg(long)]
+        to: Address,
+        /// Amount in wei.
+        #[arg(long, default_value = "0")]
+        value: U256,
+        /// Hex calldata.
+        #[arg(long, default_value = "0x")]
+        data: Bytes,
+        /// Gas beyond sender intrinsic. If omitted, only new-recipient gas is reserved.
+        #[arg(long)]
+        execution_gas: Option<u64>,
+    },
     /// Sign a message and call and estimate its verify precompile.
     CallPrecompile {
         /// Builder connection.
@@ -192,7 +319,7 @@ impl Cli {
             Command::Keygen { scheme, seed } => {
                 let key = match seed {
                     Some(seed) => Self::key(scheme, &seed)?,
-                    None => PlaygroundKey::from_seed(scheme.into(), Self::random()?.0)?,
+                    None => PlaygroundKey::from_seed(scheme.0, Self::random()?.0)?,
                 };
                 json!({"scheme": key.scheme(), "public_key": key.public_key(), "address": key.address()})
             }
@@ -201,7 +328,7 @@ impl Cli {
                 json!({"scheme": key.scheme(), "address": key.address()})
             }
             Command::Fund { rpc, funder_key, to, value } => {
-                let key = Self::key(Scheme::Secp256k1, &funder_key)?;
+                let key = Self::key(Scheme(PlaygroundScheme::Secp256k1), &funder_key)?;
                 let rpc = Rpc::connect(&rpc.rpc_url, rpc.allow_chain_id).await?;
                 let mut step = Step::new("fund");
                 let result = async {
@@ -236,15 +363,37 @@ impl Cli {
                 let rpc = Rpc::connect(&rpc.rpc_url, rpc.allow_chain_id).await?;
                 let mut step = Step::new("send");
                 let result = async {
-                    let execution_gas = match execution_gas {
-                        Some(gas) => gas,
-                        None if !value.is_zero() && to != key.address() && rpc.is_empty_account(to).await? => BaseTxRequest::NEW_ACCOUNT_GAS,
-                        None => 0,
-                    };
+                    let execution_gas = Self::execution_gas(&rpc, execution_gas, key.address(), to, value).await?;
                     let tx = rpc.base_request(key.address(), PlaygroundCall { to, value, data }, execution_gas).await?;
                     let signed = tx.sign_with(BaseTxSigner::Key(&key), payer.as_ref().map(BaseTxSigner::Key))?;
                     step.submit_base(&rpc, signed).await?;
                     Ok(json!({"to": to, "value": value, "payer": payer.as_ref().map(PlaygroundKey::address)}))
+                }.await;
+                step.finish(result);
+                return Ok(Some(json!(step)));
+            }
+            Command::Account { account } => {
+                let (keys, derived) = account.derive()?;
+                let owners: Vec<_> = keys
+                    .iter()
+                    .map(|key| json!({"scheme": key.scheme(), "address": key.address(), "weight": derived.config().weight_of(key.address())}))
+                    .collect();
+                json!({"address": derived.address(), "config_hash": derived.config().hash(), "threshold": account.threshold, "owners": owners})
+            }
+            Command::AccountSend { rpc, account, signers, to, value, data, execution_gas } => {
+                let (keys, derived) = account.derive()?;
+                let signers = AccountArgs::signers(&keys, &signers)?;
+                let rpc = Rpc::connect(&rpc.rpc_url, rpc.allow_chain_id).await?;
+                let mut step = Step::new("account-send");
+                let result = async {
+                    let sender = derived.address();
+                    let execution_gas = Self::execution_gas(&rpc, execution_gas, sender, to, value).await?;
+                    let tx = rpc.base_request(sender, PlaygroundCall { to, value, data }, execution_gas).await?;
+                    let signed = tx.sign_with(BaseTxSigner::Configurable(&derived, &signers), None)?;
+                    let gas = json!({"intrinsic": signed.intrinsic_gas, "sender_auth": signed.sender_auth_gas, "limit": signed.gas_limit});
+                    step.submit_base(&rpc, signed).await?;
+                    let schemes: Vec<_> = signers.iter().map(|key| key.scheme()).collect();
+                    Ok(json!({"account": sender, "signer_schemes": schemes, "to": to, "value": value, "gas": gas}))
                 }.await;
                 step.finish(result);
                 return Ok(Some(json!(step)));
@@ -261,7 +410,7 @@ impl Cli {
                 json!({"precompile": to, "input_bytes": data.len(), "output": output, "gas_estimate": gas.to::<u64>()})
             }
             Command::E2e { rpc, follower_rpc_url, funder_key, out } => {
-                let funder = Self::key(Scheme::Secp256k1, &funder_key)?;
+                let funder = Self::key(Scheme(PlaygroundScheme::Secp256k1), &funder_key)?;
                 let builder = Rpc::connect(&rpc.rpc_url, rpc.allow_chain_id).await?;
                 Runner::new(builder, funder)?
                     .run(follower_rpc_url.as_ref(), rpc.allow_chain_id, out.as_deref())
@@ -282,15 +431,132 @@ impl Cli {
 
     fn key(scheme: Scheme, seed: &SecretSeed) -> Result<PlaygroundKey> {
         let seed: B256 = seed.0.parse().map_err(|_| eyre!("expected a 32-byte hex seed"))?;
-        Ok(PlaygroundKey::from_seed(scheme.into(), seed.0)?)
+        Ok(PlaygroundKey::from_seed(scheme.0, seed.0)?)
+    }
+
+    /// `explicit`, or the gas to create `to` when a value transfer from `sender` would.
+    async fn execution_gas(
+        rpc: &Rpc,
+        explicit: Option<u64>,
+        sender: Address,
+        to: Address,
+        value: U256,
+    ) -> Result<u64> {
+        Ok(match explicit {
+            Some(gas) => gas,
+            None if !value.is_zero() && to != sender && rpc.is_empty_account(to).await? => {
+                BaseTxRequest::NEW_ACCOUNT_GAS
+            }
+            None => 0,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use base_common_pq::PqScheme;
     use clap::Parser;
 
     use super::*;
+
+    fn seed(byte: u8) -> String {
+        format!("0x{}", format!("{byte:02x}").repeat(32))
+    }
+
+    #[tokio::test]
+    async fn parses_an_account_description_and_derives_its_address() {
+        let owners = format!("falcon512:{}:2,p521:{}", seed(1), seed(2));
+        let cli = Cli::try_parse_from([
+            "base-pq",
+            "account",
+            "--owner",
+            &owners,
+            "--owner",
+            &format!("secp256k1:{}:1", seed(3)),
+            "--threshold",
+            "2",
+        ])
+        .unwrap();
+        assert!(!format!("{cli:?}").contains(&"01".repeat(32)));
+
+        let keys = [(PqScheme::Falcon512, 1), (PqScheme::P521, 2)].map(|(scheme, byte)| {
+            PlaygroundKey::from_seed(PlaygroundScheme::Pq(scheme), [byte; 32]).unwrap()
+        });
+        let k1 = PlaygroundKey::from_seed(PlaygroundScheme::Secp256k1, [3; 32]).unwrap();
+        let expected = ConfigurableAccount::derive(
+            B256::ZERO,
+            2,
+            vec![(keys[0].address(), 2), (keys[1].address(), 1), (k1.address(), 1)],
+        )
+        .unwrap();
+        let out = cli.run().await.unwrap().unwrap();
+        assert_eq!(out["address"], json!(expected.address()));
+        let owners: Vec<_> = out["owners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|owner| (owner["scheme"].clone(), owner["weight"].clone()))
+            .collect();
+        assert_eq!(
+            owners,
+            [
+                (json!("falcon512"), json!(2)),
+                (json!("p521"), json!(1)),
+                (json!("secp256k1"), json!(1))
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn owner_errors_never_echo_the_seed() {
+        let secret = "ab".repeat(32);
+        for (owner, error) in [
+            (format!("shrincs:0x{secret}"), "unknown owner scheme"),
+            (format!("0x{secret}:falcon512"), "unknown owner scheme"),
+            (format!("falcon512:0x{secret}zz"), "expected a 32-byte hex owner seed"),
+            (format!("falcon512:0x{secret}:300"), "expected an owner as"),
+            (format!("falcon512:0x{secret}:1:2"), "expected an owner as"),
+        ] {
+            let cli =
+                Cli::try_parse_from(["base-pq", "account", "--owner", &owner, "--threshold", "1"])
+                    .unwrap();
+            assert!(!format!("{cli:?}").contains(&secret));
+            let message = cli.run().await.unwrap_err().to_string();
+            assert!(message.contains(error), "{owner}: {message}");
+            assert!(!message.contains(&secret), "{message}");
+        }
+    }
+
+    #[test]
+    fn account_send_takes_signer_indices_and_refuses_unknown_ones() {
+        let cli = Cli::try_parse_from([
+            "base-pq",
+            "account-send",
+            "--rpc-url",
+            "http://localhost:8545",
+            "--owner",
+            &format!("secp256k1:{}:2,falcon512:{},p521:{}", seed(1), seed(2), seed(3)),
+            "--threshold",
+            "2",
+            "--signers",
+            "1,2",
+            "--to",
+            "0x3333333333333333333333333333333333333333",
+        ])
+        .unwrap();
+        let Command::AccountSend { account, signers, .. } = cli.command else {
+            panic!("not an account-send command")
+        };
+        assert_eq!(signers, [1, 2]);
+        let (keys, _) = account.derive().unwrap();
+        let chosen = AccountArgs::signers(&keys, &signers).unwrap();
+        assert_eq!(
+            chosen.iter().map(|key| key.scheme().name()).collect::<Vec<_>>(),
+            ["falcon512", "p521"]
+        );
+        let error = AccountArgs::signers(&keys, &[3]).unwrap_err().to_string();
+        assert_eq!(error, "--signers 3 is not an owner index (0 to 2)");
+    }
 
     #[tokio::test]
     async fn parses_e2e_and_never_echoes_invalid_seed() {

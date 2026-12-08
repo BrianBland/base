@@ -1,8 +1,9 @@
 # base-pq-playground-wasm
 
 The Wasm (web assembly) module behind the post-quantum (PQ) playground (`etc/tools/pq-playground`). It
-generates throwaway devnet keys for secp256k1, Falcon-512 and leanSPHINCS, signs with them, and builds the
-transactions and precompile inputs the playground sends. It encodes everything with the node's own crates
+generates throwaway devnet keys for secp256k1 and every other scheme the node accepts (Falcon-512,
+leanSPHINCS, SLH-DSA-SHA2-128s and the classical, not post-quantum, P-521), signs with them, and builds the
+transactions and precompile inputs the playground and the `base-pq` CLI send. It encodes everything with the node's own crates
 (`base-common-pq`, `base-common-consensus`, `base-common-base-tx`), so the page follows the same rules as the
 node: see [`docs/pq/SPEC.md`](../../../docs/pq/SPEC.md).
 
@@ -10,12 +11,15 @@ node: see [`docs/pq/SPEC.md`](../../../docs/pq/SPEC.md).
 
 | Item | What it does |
 |---|---|
+| [`PlaygroundScheme`] | secp256k1 or a `PqScheme`. `PlaygroundScheme::ALL` enumerates `PqScheme::ALL`, so a scheme added to the node needs only a `name` and a `label` here to appear in the page, the CLI and its runner. |
 | [`PlaygroundKey::from_seed`] | Key from 32 bytes for a [`PlaygroundScheme`]. PQ keys use `PqSigner::from_seed`; a secp256k1 key uses the bytes as its secret scalar. |
 | [`PlaygroundKey::from_mnemonic`] | secp256k1 key from a BIP-39 English mnemonic (no passphrase) at `m/44'/60'/0'/0/{index}`. |
 | [`PlaygroundKey::sign`] / [`PlaygroundKey::verify`] | Signature over a 32-byte hash: `r \|\| s \|\| v` (65 bytes, `v` in `{27, 28}`) for secp256k1, the scheme's signature otherwise. |
 | [`BaseTxRequest::sign`] | Signed Base transaction (type `0x79`). A PQ key is a **named** sender (`sender_auth = authenticator \|\| public_key \|\| signature`); a secp256k1 key is a **bare** sender (`sender_auth = r \|\| s \|\| v`). Self-paid, nonce key 0. |
 | [`Eip1559Request::sign`] | Signed EIP-1559 transaction from a secp256k1 key; a missing `to` creates a contract. |
-| [`PqMultisig`] | Init code, digest and `execute` calldata of the Solidity 2-of-2 account `PqMultisigAccount`. |
+| [`ConfigurableAccount`] | A native M-of-N configurable account (spec section 4): weighted owners of any schemes, a threshold, and its owner proofs. |
+| [`BaseTxSigner`] | Who authorizes a role: a single key, or a configurable account and the owner keys that sign. |
+| [`PqMultisig`] | Init code, digest and `execute` calldata of the Solidity 2-of-2 account `PqMultisigAccount`, whose PQ owner is Falcon-512 or leanSPHINCS (`PqMultisig::PQ_OWNER_SCHEMES`, the schemes its constructor accepts). |
 | [`Playground`] | Holds generated keys and answers [`PlaygroundRequest`]s; the Wasm exports call it. |
 
 `BaseTxRequest::sign` sets `gas_limit = max(sender_intrinsic + execution_gas, sender_floor)`, where the
@@ -41,7 +45,8 @@ key request; keys live only in the module's memory and are lost when the page re
 
 | `op` | Fields | Result |
 |---|---|---|
-| `key_from_seed` | `scheme` (`secp256k1`, `falcon512`, `leansphincs`), `seed` (32 bytes) | `key`, `scheme`, `address`, `public_key`, `public_key_len`, `signature_len` |
+| `schemes` | none | one entry per scheme in `PlaygroundScheme::ALL` order: `scheme`, `label`, `public_key_len`, `signature_len`, `precompile` (verify precompile address, `null` for secp256k1), `solidity_pq_owner` (whether `multisig_init_code` accepts it as `pq_key`) |
+| `key_from_seed` | `scheme` (`secp256k1`, `falcon512`, `leansphincs`, `slh-dsa-sha2-128s`, `p521`), `seed` (32 bytes) | `key`, `scheme`, `address`, `public_key`, `public_key_len`, `signature_len` |
 | `key_from_mnemonic` | `mnemonic`, `index` | same, scheme `secp256k1` |
 | `sign` | `key`, `hash` | `signature`, `signature_len` |
 | `verify` | `key`, `hash`, `signature` | `valid` |
@@ -51,7 +56,7 @@ key request; keys live only in the module's memory and are lost when the page re
 | `precompile_input` | `key` (PQ), `hash` | `precompile`, `input`, `input_len` (`hash \|\| public_key \|\| signature`, spec section 5) |
 | `multisig_init_code` | `k1_owner`, `pq_key` | `init_code` (bytecode and constructor arguments) |
 | `config_derive` | `salt`, `threshold`, weighted `owners` (`[[address, weight], ...]`) | `address`, `config` (RLP), `hash`, `new_account_gas` |
-| `config_tx` | `account`, `config`, signer `keys`, `tx` (as for `base_tx`) | same as `base_tx` |
+| `config_tx` | `account`, `config`, signer `keys`, `tx` (as for `base_tx`) | same as `base_tx`; refused when the signer set is not minimal (below) |
 | `config_update` | `account`, current `config`, next `threshold` and `owners` | `call`, next `config` and `hash` |
 | `multisig_execute` | `chain_id`, `account`, `nonce`, `call` (`{to, value, data}`), `k1_key`, `pq_key`, `signers` (`both`, `k1`, `pq`) | `digest`, `k1_signature`, `pq_signature`, `calldata` |
 
@@ -61,13 +66,29 @@ right length, so the contract rejects the call; the playground uses it to show t
 Errors (unknown key, a secp256k1 key where a PQ key is required or the reverse, an invalid mnemonic, a seed
 that is not a valid secp256k1 scalar, malformed JSON) are returned as `{"error": ...}`; no request panics.
 
-[`ConfigurableAccount`] derives the version-zero address from weighted owners and a salt. It retains
-that address across rotations, builds `getConfigHash` and `updateConfig` calls, and signs the
-node's owner digest using the caller-selected signers in ascending address order. A configurable
-account can be the named sender or named payer via [`BaseTxRequest::sign_with`]; a single-key
-named payer is also supported. The sender gas limit excludes payer-authentication gas, which is
-billed separately. The playground's 2-of-2 tab derives, funds, initializes and rotates an account,
-and submits the deliberately insufficient single-owner proof to demonstrate rejection.
+### Configurable accounts
+
+[`ConfigurableAccount`] derives the version-zero address from weighted owners (each a secp256k1 or PQ
+address, any mix of schemes) and a salt. It keeps that address across rotations, builds `getConfigHash`
+and `updateConfig` calls, and signs the node's owner digest with the caller-selected signers in ascending
+owner-address order. A configurable account can be the named sender or named payer via
+[`BaseTxRequest::sign_with`]; a single-key named payer is also supported. The sender gas limit excludes
+payer-authentication gas, which is billed separately. The auth-blob size and intrinsic gas of a send
+depend on which owners sign, since each signature's scheme sets its length and verification gas.
+
+The chosen signers are checked before anything is signed:
+
+| Signers (weights 2, 1, 1, threshold 2) | Result |
+|---|---|
+| the weight-2 owner | signed; the node accepts it |
+| both weight-1 owners | signed; the node accepts it |
+| the weight-2 owner and a weight-1 owner | refused, `PlaygroundError::NonMinimalSigners(1)`: the threshold is met without the weight-1 signer, so the node would reject it as `SuperfluousSignature` |
+| one weight-1 owner | signed, so the node's `ThresholdNotMet` rejection can be shown |
+| a key that is not an owner, a repeated key, or more than 8 signers | refused, `PlaygroundError::InvalidConfigSigners` |
+
+A set is minimal when the signers' total weight minus the lightest signer's weight is below the threshold
+(spec section 4, step 5). `BaseTxSigner::ConfigurableNonMinimal` skips that check to build the negative
+vector the `base-pq e2e` runner sends; the Wasm interface never does.
 
 ## Build
 

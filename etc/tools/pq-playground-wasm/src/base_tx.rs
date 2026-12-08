@@ -58,9 +58,13 @@ pub struct SignedBaseTx {
 pub enum BaseTxSigner<'a> {
     /// A single key; bare for a secp256k1 sender, named otherwise.
     Key(&'a PlaygroundKey),
-    /// A named configurable account and its available owner keys. Redundant keys are omitted;
-    /// insufficient proofs can be built to demonstrate node rejection.
+    /// A named configurable account and the owner keys that sign. A signer set that is not
+    /// minimal is refused with [`PlaygroundError::NonMinimalSigners`]; signers below the threshold
+    /// are signed anyway, so the node's rejection can be shown.
     Configurable(&'a ConfigurableAccount, &'a [&'a PlaygroundKey]),
+    /// Negative test vector: [`Self::Configurable`] without the minimality check, so the node's
+    /// `SuperfluousSignature` rejection can be shown.
+    ConfigurableNonMinimal(&'a ConfigurableAccount, &'a [&'a PlaygroundKey]),
 }
 
 impl BaseTxSigner<'_> {
@@ -68,7 +72,9 @@ impl BaseTxSigner<'_> {
     pub fn address(self) -> Address {
         match self {
             Self::Key(key) => key.address(),
-            Self::Configurable(account, _) => account.address(),
+            Self::Configurable(account, _) | Self::ConfigurableNonMinimal(account, _) => {
+                account.address()
+            }
         }
     }
 
@@ -80,7 +86,8 @@ impl BaseTxSigner<'_> {
     ) -> Result<Bytes, PlaygroundError> {
         match self {
             Self::Key(key) => Ok(key.tx_auth(hash, named, corrupt)),
-            Self::Configurable(account, keys) => account.auth(keys, hash),
+            Self::Configurable(account, keys) => account.auth(keys, hash, true),
+            Self::ConfigurableNonMinimal(account, keys) => account.auth(keys, hash, false),
         }
     }
 }
@@ -174,6 +181,7 @@ mod tests {
     use alloy_eips::Decodable2718;
     use alloy_primitives::address;
     use base_common_consensus::TxBaseConfigAuth;
+    use base_common_pq::PqScheme;
     use base_execution_base_tx::{
         ResolvedSender, TransactionAuthorizer, TxAuthError, TxAuthFeatures,
     };
@@ -208,13 +216,31 @@ mod tests {
         .map(|authorized| authorized.sender)
     }
 
+    /// Signs `transfer()` from `signer`, returning the decoded transaction and the node's verdict.
+    fn send(
+        signer: BaseTxSigner<'_>,
+    ) -> (SignedBaseTx, TxBaseSigned, Result<Address, TxAuthError>) {
+        let out = transfer().sign_with(signer, None).unwrap();
+        let signed = TxBaseSigned::decode_2718(&mut out.raw.as_ref()).unwrap();
+        let verdict = authorize(&signed, true);
+        (out, signed, verdict)
+    }
+
+    fn key(scheme: PqScheme, seed: u8) -> PlaygroundKey {
+        PlaygroundKey::from_seed(PlaygroundScheme::Pq(scheme), [seed; 32]).unwrap()
+    }
+
     #[test]
     fn signed_transactions_are_authorized_and_priced_by_the_node() {
-        for (scheme, auth_len) in [
-            (PlaygroundScheme::Secp256k1, 65),
-            (PlaygroundScheme::Falcon512, 1583),
-            (PlaygroundScheme::LeanSphincs, 7792),
-        ] {
+        for scheme in PlaygroundScheme::ALL {
+            // Spec section 3, examples.
+            let auth_len = match scheme {
+                PlaygroundScheme::Secp256k1 => 65,
+                PlaygroundScheme::Pq(PqScheme::Falcon512) => 1583,
+                PlaygroundScheme::Pq(PqScheme::LeanSphincs) => 7792,
+                PlaygroundScheme::Pq(PqScheme::SlhDsaSha2128s) => 7908,
+                PlaygroundScheme::Pq(PqScheme::P521) => 219,
+            };
             let key = PlaygroundKey::from_seed(scheme, [9; 32]).unwrap();
             let out = transfer().sign(&key);
             let signed = TxBaseSigned::decode_2718(&mut out.raw.as_ref()).unwrap();
@@ -223,7 +249,7 @@ mod tests {
             assert_eq!(*signed.hash(), out.hash);
             assert_eq!(signed.tx().nonce_sequence, 3);
             assert_eq!(out.raw_len, out.raw.len());
-            assert_eq!(out.sender_auth_len, auth_len);
+            assert_eq!(out.sender_auth_len, auth_len, "{scheme:?}");
 
             let gas = IntrinsicGas::compute(&signed, key.address());
             assert_eq!(out.intrinsic_gas, gas.sender_intrinsic());
@@ -236,8 +262,8 @@ mod tests {
     #[test]
     fn configurable_sender_and_payer_authorize_and_match_intrinsic_gas() {
         let k1 = PlaygroundKey::from_seed(PlaygroundScheme::Secp256k1, [3; 32]).unwrap();
-        for scheme in [PlaygroundScheme::Falcon512, PlaygroundScheme::LeanSphincs] {
-            let pq = PlaygroundKey::from_seed(scheme, [9; 32]).unwrap();
+        for scheme in [PqScheme::Falcon512, PqScheme::LeanSphincs] {
+            let pq = key(scheme, 9);
             let account = ConfigurableAccount::derive(
                 B256::repeat_byte(1),
                 2,
@@ -270,35 +296,74 @@ mod tests {
                 assert_eq!(out.gas_limit, gas.sender_intrinsic().max(gas.sender_floor()));
             }
             let single = [&k1];
-            let out =
-                transfer().sign_with(BaseTxSigner::Configurable(&account, &single), None).unwrap();
-            let signed = TxBaseSigned::decode_2718(&mut out.raw.as_ref()).unwrap();
-            assert_eq!(authorize(&signed, true), Err(TxAuthError::ThresholdNotMet));
+            let (_, _, verdict) = send(BaseTxSigner::Configurable(&account, &single));
+            assert_eq!(verdict, Err(TxAuthError::ThresholdNotMet));
         }
     }
 
+    /// A 2-of-3 account whose owners use three different schemes.
     #[test]
-    fn weighted_configuration_omits_redundant_signatures() {
+    fn mixed_scheme_two_of_three_accepts_minimal_pairs_and_refuses_all_three() {
+        let falcon = key(PqScheme::Falcon512, 1);
+        let slh_dsa = key(PqScheme::SlhDsaSha2128s, 2);
+        let p521 = key(PqScheme::P521, 3);
+        let account = ConfigurableAccount::derive(
+            B256::repeat_byte(2),
+            2,
+            [&falcon, &slh_dsa, &p521].map(|key| (key.address(), 1)).to_vec(),
+        )
+        .unwrap();
+        for pair in [[&falcon, &slh_dsa], [&slh_dsa, &p521], [&p521, &falcon]] {
+            let (out, signed, verdict) = send(BaseTxSigner::Configurable(&account, &pair));
+            assert_eq!(verdict, Ok(account.address()), "{:?}", pair.map(PlaygroundKey::scheme));
+            let gas = IntrinsicGas::compute(&signed, account.address());
+            assert_eq!(out.intrinsic_gas, gas.sender_intrinsic());
+            assert_eq!(out.sender_auth_gas, gas.sender_auth);
+        }
+        let (_, _, verdict) = send(BaseTxSigner::Configurable(&account, &[&p521]));
+        assert_eq!(verdict, Err(TxAuthError::ThresholdNotMet));
+
+        let all = [&falcon, &slh_dsa, &p521];
+        assert!(matches!(
+            transfer().sign_with(BaseTxSigner::Configurable(&account, &all), None),
+            Err(PlaygroundError::NonMinimalSigners(1))
+        ));
+        let (_, _, verdict) = send(BaseTxSigner::ConfigurableNonMinimal(&account, &all));
+        assert_eq!(verdict, Err(TxAuthError::SuperfluousSignature));
+    }
+
+    /// Weights 2, 1, 1 and threshold 2: the heavy owner alone or both light owners sign; heavy plus
+    /// light is not minimal.
+    #[test]
+    fn weighted_account_accepts_the_heavy_owner_alone_and_refuses_heavy_plus_light() {
         let heavy = PlaygroundKey::from_seed(PlaygroundScheme::Secp256k1, [3; 32]).unwrap();
-        let light = PlaygroundKey::from_seed(PlaygroundScheme::Secp256k1, [4; 32]).unwrap();
+        let light = key(PqScheme::Falcon512, 4);
+        let other = key(PqScheme::P521, 5);
         let account = ConfigurableAccount::derive(
             B256::ZERO,
             2,
-            vec![(heavy.address(), 2), (light.address(), 1)],
+            vec![(heavy.address(), 2), (light.address(), 1), (other.address(), 1)],
         )
         .unwrap();
-        let signers = [&light, &heavy];
-        let out =
-            transfer().sign_with(BaseTxSigner::Configurable(&account, &signers), None).unwrap();
-        let signed = TxBaseSigned::decode_2718(&mut out.raw.as_ref()).unwrap();
-        let proof = TxBaseConfigAuth::parse(signed.sender_auth()).unwrap();
-        assert_eq!(proof.signatures.len(), 1);
-        assert_eq!(authorize(&signed, true), Ok(account.address()));
+        let (_, signed, verdict) = send(BaseTxSigner::Configurable(&account, &[&heavy]));
+        assert_eq!(verdict, Ok(account.address()));
+        assert_eq!(TxBaseConfigAuth::parse(signed.sender_auth()).unwrap().signatures.len(), 1);
+        let (_, _, verdict) = send(BaseTxSigner::Configurable(&account, &[&light, &other]));
+        assert_eq!(verdict, Ok(account.address()));
+
+        let heavy_and_light = [&light, &heavy];
+        assert!(matches!(
+            transfer().sign_with(BaseTxSigner::Configurable(&account, &heavy_and_light), None),
+            Err(PlaygroundError::NonMinimalSigners(1))
+        ));
+        let (_, _, verdict) =
+            send(BaseTxSigner::ConfigurableNonMinimal(&account, &heavy_and_light));
+        assert_eq!(verdict, Err(TxAuthError::SuperfluousSignature));
     }
 
     #[test]
     fn pq_sender_needs_the_feature_and_execution_gas_raises_the_limit() {
-        let key = PlaygroundKey::from_seed(PlaygroundScheme::Falcon512, [9; 32]).unwrap();
+        let key = key(PqScheme::Falcon512, 9);
         let mut request = transfer();
         let plain = request.sign(&key);
         let signed = TxBaseSigned::decode_2718(&mut plain.raw.as_ref()).unwrap();

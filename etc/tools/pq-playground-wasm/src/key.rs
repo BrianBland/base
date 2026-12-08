@@ -1,34 +1,23 @@
 use alloy_primitives::{Address, B256, Bytes};
 use base_common_consensus::{TxBaseConstants, TxBaseSigned};
-use base_common_pq::{PqScheme, PqSigner};
+use base_common_pq::PqSigner;
 use coins_bip39::{English, Mnemonic};
 use k256::ecdsa::SigningKey;
-use serde::{Deserialize, Serialize};
 
-use crate::PlaygroundError;
-
-/// A signature scheme the playground can generate keys for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PlaygroundScheme {
-    /// secp256k1, the scheme of every existing Ethereum account.
-    Secp256k1,
-    /// Falcon FN-DSA-512.
-    Falcon512,
-    /// leanSPHINCS.
-    LeanSphincs,
-}
+use crate::{PlaygroundError, PlaygroundScheme};
 
 /// A throwaway devnet key held in memory.
 #[derive(Debug)]
 pub enum PlaygroundKey {
     /// A secp256k1 key.
     Secp256k1(SigningKey),
-    /// A Falcon-512 or leanSPHINCS key.
+    /// A key of a [`base_common_pq::PqScheme`].
     Pq(PqSigner),
 }
 
 impl PlaygroundKey {
+    /// Length of a SEC1-compressed secp256k1 public key.
+    pub const SECP256K1_PUBLIC_KEY_LEN: usize = 33;
     /// Length of a secp256k1 `r || s || v` signature.
     pub const SECP256K1_SIGNATURE_LEN: usize = 65;
 
@@ -68,16 +57,12 @@ impl PlaygroundKey {
     /// [`PlaygroundError::InvalidSecp256k1Seed`] when a secp256k1 seed is zero or not below the curve
     /// order.
     pub fn from_seed(scheme: PlaygroundScheme, seed: [u8; 32]) -> Result<Self, PlaygroundError> {
-        let pq = match scheme {
-            PlaygroundScheme::Secp256k1 => {
-                return SigningKey::from_slice(&seed)
-                    .map(Self::Secp256k1)
-                    .map_err(|_| PlaygroundError::InvalidSecp256k1Seed);
-            }
-            PlaygroundScheme::Falcon512 => PqScheme::Falcon512,
-            PlaygroundScheme::LeanSphincs => PqScheme::LeanSphincs,
-        };
-        Ok(Self::Pq(PqSigner::from_seed(pq, seed)))
+        match scheme {
+            PlaygroundScheme::Secp256k1 => SigningKey::from_slice(&seed)
+                .map(Self::Secp256k1)
+                .map_err(|_| PlaygroundError::InvalidSecp256k1Seed),
+            PlaygroundScheme::Pq(scheme) => Ok(Self::Pq(PqSigner::from_seed(scheme, seed))),
+        }
     }
 
     /// The secp256k1 key of a BIP-39 English `mnemonic` (no passphrase) at `m/44'/60'/0'/0/{index}`.
@@ -97,13 +82,7 @@ impl PlaygroundKey {
     pub const fn scheme(&self) -> PlaygroundScheme {
         match self {
             Self::Secp256k1(_) => PlaygroundScheme::Secp256k1,
-            Self::Pq(signer) => match signer.scheme() {
-                PqScheme::Falcon512 => PlaygroundScheme::Falcon512,
-                PqScheme::LeanSphincs => PlaygroundScheme::LeanSphincs,
-                PqScheme::SlhDsaSha2128s | PqScheme::P521 => {
-                    panic!("the playground creates only Falcon-512 and leanSPHINCS keys")
-                }
-            },
+            Self::Pq(signer) => PlaygroundScheme::Pq(signer.scheme()),
         }
     }
 
@@ -206,11 +185,7 @@ mod tests {
 
     #[test]
     fn every_scheme_signs_and_verifies() {
-        for scheme in [
-            PlaygroundScheme::Secp256k1,
-            PlaygroundScheme::Falcon512,
-            PlaygroundScheme::LeanSphincs,
-        ] {
+        for scheme in PlaygroundScheme::ALL {
             let key = PlaygroundKey::from_seed(scheme, [7; 32]).unwrap();
             let hash = B256::repeat_byte(0xab);
             let mut signature = key.sign(&hash).to_vec();

@@ -1,9 +1,10 @@
 use std::{collections::BTreeSet, path::Path, time::Duration};
 
 use alloy_primitives::{Address, B256, Bytes, U64, U256, bytes};
+use base_common_pq::PqScheme;
 use base_pq_playground_wasm::{
-    BaseTxSigner, ConfigurableAccount, MultisigSigners, PlaygroundCall, PlaygroundKey,
-    PlaygroundScheme, PqMultisig,
+    BaseTxSigner, ConfigurableAccount, MultisigSigners, PlaygroundCall, PlaygroundError,
+    PlaygroundKey, PlaygroundScheme, PqMultisig,
 };
 use eyre::{Result, WrapErr, ensure, eyre};
 use serde_json::{Value, json};
@@ -27,8 +28,8 @@ pub struct Runner {
     rpc: Rpc,
     funder: PlaygroundKey,
     k1: PlaygroundKey,
-    falcon: PlaygroundKey,
-    sphincs: PlaygroundKey,
+    /// One key per scheme of [`PqScheme::ALL`], in that order.
+    pq: Vec<PlaygroundKey>,
     transfer: PlaygroundCall,
 }
 
@@ -49,8 +50,10 @@ impl Runner {
             rpc,
             funder,
             k1: Self::fresh(PlaygroundScheme::Secp256k1)?,
-            falcon: Self::fresh(PlaygroundScheme::Falcon512)?,
-            sphincs: Self::fresh(PlaygroundScheme::LeanSphincs)?,
+            pq: PqScheme::ALL
+                .into_iter()
+                .map(|scheme| Self::fresh(PlaygroundScheme::Pq(scheme)))
+                .collect::<Result<_>>()?,
             transfer: PlaygroundCall { to, value: U256::from(1), data: Bytes::new() },
         })
     }
@@ -64,10 +67,19 @@ impl Runner {
     ) -> Result<()> {
         let mut report = Report::default();
         let rpc = &self.rpc;
-        let pq_keys = [("Falcon-512", &self.falcon), ("leanSPHINCS", &self.sphincs)];
+        let pq_keys: Vec<_> = self.pq.iter().map(|key| (key.scheme().label(), key)).collect();
+        // The Solidity and native 2-of-2 steps run for the schemes the contract accepts, so the two
+        // account kinds are compared like for like; the M-of-N steps cover the other schemes.
+        let two_of_two: Vec<_> = pq_keys
+            .iter()
+            .copied()
+            .filter(|(_, key)| {
+                key.pq().is_ok_and(|pq| PqMultisig::PQ_OWNER_SCHEMES.contains(&pq.scheme()))
+            })
+            .collect();
         check!(report, "Wait for PQ activation", _step, { self.await_activation().await });
 
-        for (name, key) in pq_keys.into_iter().chain([("secp256k1", &self.k1)]) {
+        for &(name, key) in pq_keys.iter().chain(&[("secp256k1", &self.k1)]) {
             check!(report, format!("Fund {name}"), step, { self.fund(step, key.address()).await });
         }
         check!(report, "EIP-1559 baseline", step, {
@@ -86,12 +98,12 @@ impl Runner {
         check!(report, "Bare secp256k1 Base baseline", step, {
             self.send_base(step, BaseTxSigner::Key(&self.k1), None, self.transfer.clone(), 0).await
         });
-        for (name, key) in pq_keys {
+        for &(name, key) in &pq_keys {
             check!(report, format!("{name} transfer"), step, {
                 self.send_base(step, BaseTxSigner::Key(key), None, self.transfer.clone(), 0).await
             });
         }
-        for (name, key) in pq_keys {
+        for &(name, key) in &pq_keys {
             check!(report, format!("{name} named payer"), step, {
                 self.send_base(
                     step,
@@ -103,7 +115,7 @@ impl Runner {
                 .await
             });
         }
-        for (name, key) in pq_keys {
+        for &(name, key) in &pq_keys {
             check!(report, format!("{name} corrupted signature rejected"), step, {
                 let tx = rpc
                     .base_request(key.address(), self.transfer.clone(), 0)
@@ -112,7 +124,7 @@ impl Runner {
                 step.reject_base(rpc, tx, "signature recovery or verification failed").await
             });
         }
-        for (name, key) in pq_keys {
+        for &(name, key) in &pq_keys {
             let vector = key.precompile_input(B256::ZERO)?;
             for valid in [true, false] {
                 let (to, mut data) = vector.clone();
@@ -132,12 +144,14 @@ impl Runner {
                 );
             }
         }
-        for (name, key) in pq_keys {
+        for &(name, key) in &two_of_two {
             self.solidity(&mut report, name, key).await;
         }
-        for (name, key) in pq_keys {
+        for &(name, key) in &two_of_two {
             self.native(&mut report, name, key).await;
         }
+        self.two_of_three(&mut report).await;
+        self.weighted(&mut report).await;
         if let Some(follower) = follower {
             check!(report, "Follower converges and exposes included transactions", _step, {
                 self.follower(follower, allow_chain_id, &report).await
@@ -160,8 +174,15 @@ impl Runner {
         Ok(PlaygroundKey::from_seed(scheme, Cli::random()?.0)?)
     }
 
+    fn pq(&self, scheme: PqScheme) -> &PlaygroundKey {
+        self.pq
+            .iter()
+            .find(|key| key.scheme() == PlaygroundScheme::Pq(scheme))
+            .expect("the runner holds one key per PqScheme::ALL")
+    }
+
     async fn await_activation(&self) -> Result<Value> {
-        let (to, data) = self.falcon.precompile_input(B256::ZERO)?;
+        let (to, data) = self.pq(PqScheme::Falcon512).precompile_input(B256::ZERO)?;
         let until = Instant::now() + Self::ACTIVATION_TIMEOUT;
         loop {
             let remaining = until.saturating_duration_since(Instant::now());
@@ -338,6 +359,119 @@ impl Runner {
             )
             .await
         });
+    }
+
+    /// A 2-of-3 account whose owners use three different schemes: each pair signs, one owner alone
+    /// and all three are rejected.
+    async fn two_of_three(&self, report: &mut Report) {
+        let owners = [PqScheme::Falcon512, PqScheme::SlhDsaSha2128s, PqScheme::P521]
+            .map(|scheme| self.pq(scheme));
+        let account = Self::m_of_n_account(2, owners.map(|key| (key, 1)));
+        let account = || {
+            account.as_ref().map_err(|error| eyre!("deriving the 2-of-3 account failed: {error}"))
+        };
+        check!(report, "M-of-N 2-of-3 fund", step, { self.fund(step, account()?.address()).await });
+        for pair in [[owners[0], owners[1]], [owners[1], owners[2]], [owners[0], owners[2]]] {
+            let label = format!(
+                "M-of-N 2-of-3 {} + {} accepted",
+                pair[0].scheme().label(),
+                pair[1].scheme().label()
+            );
+            check!(report, label, step, {
+                self.send_base(
+                    step,
+                    BaseTxSigner::Configurable(account()?, &pair),
+                    None,
+                    self.transfer.clone(),
+                    0,
+                )
+                .await
+            });
+        }
+        let single = [owners[2]];
+        check!(
+            report,
+            format!("M-of-N 2-of-3 {} alone rejected", single[0].scheme().label()),
+            step,
+            {
+                self.reject_signers(
+                    step,
+                    BaseTxSigner::Configurable(account()?, &single),
+                    "signer weights do not reach the threshold",
+                )
+                .await
+            }
+        );
+        check!(report, "M-of-N 2-of-3 all three rejected as non-minimal", step, {
+            self.reject_non_minimal(step, account()?, &owners).await
+        });
+    }
+
+    /// Weights 2, 1, 1 and threshold 2: the heavy owner alone signs; heavy plus light is not minimal.
+    async fn weighted(&self, report: &mut Report) {
+        let heavy = &self.k1;
+        let light = [self.pq(PqScheme::Falcon512), self.pq(PqScheme::P521)];
+        let account = Self::m_of_n_account(2, [(heavy, 2), (light[0], 1), (light[1], 1)]);
+        let account = || {
+            account.as_ref().map_err(|error| eyre!("deriving the weighted account failed: {error}"))
+        };
+        check!(report, "M-of-N weighted 2,1,1 fund", step, {
+            self.fund(step, account()?.address()).await
+        });
+        check!(report, "M-of-N weighted heavy owner alone accepted", step, {
+            self.send_base(
+                step,
+                BaseTxSigner::Configurable(account()?, &[heavy]),
+                None,
+                self.transfer.clone(),
+                0,
+            )
+            .await
+        });
+        check!(report, "M-of-N weighted heavy + light rejected as non-minimal", step, {
+            self.reject_non_minimal(step, account()?, &[heavy, light[0]]).await
+        });
+    }
+
+    /// A fresh-salt account owned by `owners` with their weights.
+    fn m_of_n_account<const N: usize>(
+        threshold: u8,
+        owners: [(&PlaygroundKey, u8); N],
+    ) -> Result<ConfigurableAccount> {
+        let owners = owners.map(|(key, weight)| (key.address(), weight)).to_vec();
+        Ok(ConfigurableAccount::derive(Cli::random()?, threshold, owners)?)
+    }
+
+    /// Requires the node to reject a transfer signed by `signer` for `reason`.
+    async fn reject_signers(
+        &self,
+        step: &mut Step,
+        signer: BaseTxSigner<'_>,
+        reason: &str,
+    ) -> Result<Value> {
+        let request = self.rpc.base_request(signer.address(), self.transfer.clone(), 0).await?;
+        step.reject_base(&self.rpc, request.sign_with(signer, None)?, reason).await
+    }
+
+    /// Requires the playground crate to refuse signing with the non-minimal `signers`, and the node
+    /// to reject the transaction when it is built anyway.
+    async fn reject_non_minimal(
+        &self,
+        step: &mut Step,
+        account: &ConfigurableAccount,
+        signers: &[&PlaygroundKey],
+    ) -> Result<Value> {
+        let request = self.rpc.base_request(account.address(), self.transfer.clone(), 0).await?;
+        match request.sign_with(BaseTxSigner::Configurable(account, signers), None) {
+            Err(PlaygroundError::NonMinimalSigners(_)) => {}
+            Ok(_) => return Err(eyre!("the playground crate signed a non-minimal signer set")),
+            Err(error) => {
+                return Err(eyre!("expected a non-minimal signer refusal, got: {error}"));
+            }
+        }
+        let signed =
+            request.sign_with(BaseTxSigner::ConfigurableNonMinimal(account, signers), None)?;
+        step.reject_base(&self.rpc, signed, "superfluous signature").await
     }
 
     async fn check_config_hash(

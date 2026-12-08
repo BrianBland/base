@@ -1,7 +1,11 @@
 # base-pq
 
-`base-pq` exercises Base post-quantum transaction authentication and configurable accounts from a
+`base-pq` exercises Base post-quantum transaction authentication and configurable (M-of-N) accounts from a
 terminal. It signs locally and is intended for throwaway devnet keys only.
+
+`--scheme` takes every scheme the node accepts, listed from the node's `PqScheme` by
+`base-pq-playground-wasm`: `secp256k1`, `falcon512`, `leansphincs`, `slh-dsa-sha2-128s` and `p521` (P-521 is
+classical, not post-quantum; `--help` says so). SHRINCS is not supported by the node.
 
 ```sh
 cargo build --locked -p base-pq --release
@@ -10,6 +14,9 @@ base-pq address --scheme falcon512 --seed "$BASE_PQ_SEED"
 base-pq fund --rpc-url http://localhost:8545 --to "$ADDRESS" --value 100000000000000000
 base-pq send --rpc-url http://localhost:8545 --scheme falcon512 --to "$RECIPIENT" --value 1
 base-pq call-precompile --rpc-url http://localhost:8545 --scheme falcon512
+base-pq account --owner "falcon512:$SEED_A" --owner "slh-dsa-sha2-128s:$SEED_B" --owner "p521:$SEED_C" --threshold 2
+base-pq account-send --rpc-url http://localhost:8545 --owner "falcon512:$SEED_A" --owner "slh-dsa-sha2-128s:$SEED_B" \
+  --owner "p521:$SEED_C" --threshold 2 --signers 0,2 --to "$RECIPIENT" --value 1
 base-pq e2e --rpc-url http://localhost:8545 --follower-rpc-url http://localhost:8546 --out report.md
 ```
 
@@ -22,13 +29,31 @@ empty recipient; pass `--execution-gas` to set the full execution allowance for 
 JSON object. RPC commands allow only chain 84538453 by default, or an explicitly named chain with
 `--allow-chain-id <id>`.
 
+An M-of-N account (spec section 4) is described by its owners and threshold. Each `--owner` is
+`<scheme>:<32-byte hex seed>[:<weight>]`, weight 1 by default; repeat the flag or separate owners with
+commas (`BASE_PQ_OWNERS` takes the comma-separated form). `--threshold` is the weight the signers must reach
+and `--salt` the genesis salt (zero by default). `account` prints the address, configuration hash and owners
+without contacting a chain; fund that address with `fund`. `account-send` sends from it, signed by the owners
+whose zero-based `--owner` positions `--signers` lists. The signer set must be minimal (removing any signer
+leaves the weight below the threshold); a non-minimal set is refused locally because the node would reject it.
+A set below the threshold is sent, and the node rejects it. Only an account still at its genesis
+configuration can send this way. Owner errors never echo a seed.
+
 `e2e` emits one JSON line per check and a chain summary; `--out` writes the same results as a
 Markdown table and chain summary. It waits for activation, funds fresh accounts, submits baseline,
 single-key, sponsored, Solidity and native 2-of-2 transactions, and checks invalid signatures,
-verify-precompile outputs, and config rotation. Included transactions record gas used, inclusion
+verify-precompile outputs, and config rotation. For every scheme other than secp256k1 (one key each,
+from `PqScheme::ALL`) it funds the key, sends a transfer, pays as named payer for a secp256k1 sender,
+has a corrupted signature rejected, and calls the verify precompile with a valid and a corrupted input.
+The Solidity and native 2-of-2 steps run for Falcon-512 and leanSPHINCS, the schemes the contract accepts.
+The M-of-N steps use a 2-of-3 account owned by Falcon-512, SLH-DSA-SHA2-128s and P-521 keys (each pair
+accepted, the P-521 owner alone rejected with `ThresholdNotMet`, all three refused locally and rejected by
+the node as a superfluous signature) and a weighted account (secp256k1 weight 2, Falcon-512 and P-521
+weight 1, threshold 2: the heavy owner alone accepted, heavy plus Falcon-512 refused locally and
+rejected by the node as non-minimal). Included transactions record gas used, inclusion
 height, hash and encoded sizes; rejected transactions record their local hash and RPC error.
 If requested, the follower must converge within three blocks, agree at a common height and expose
 all included transactions at the same block hashes. This checks propagation, not the configured
 sequencer signing scheme itself. Chain timings and sizes are RPC observations, not local benchmarks.
 The runner continues after step failures and exits nonzero if any required check fails. The funding
-account needs at least 0.7 ETH plus fees for the seven funding transactions.
+account needs at least 1.1 ETH plus fees for the eleven funding transactions.

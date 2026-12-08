@@ -1,7 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 mod args;
-pub use args::{Cli, Command, RpcArgs, Scheme, SecretSeed};
+pub use args::{AccountArgs, Cli, Command, OwnerSpec, RpcArgs, Scheme, SecretSeed};
 
 mod report;
 pub use report::{Report, Step, TransactionRecord};

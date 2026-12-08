@@ -1,5 +1,3 @@
-use std::cmp::Reverse;
-
 use alloy_primitives::{Address, B256, Bytes, U256};
 use alloy_sol_types::SolCall;
 use base_common_consensus::{
@@ -88,10 +86,15 @@ impl ConfigurableAccount {
         Ok((call, Self { address: self.address, config }))
     }
 
+    /// The configurable-account auth blob signed by `keys` (spec section 4), or one of the final
+    /// shape when `hash` is `None`. Signers below the threshold are allowed, so the node's
+    /// rejection can be shown; a signer set that is not minimal is refused unless
+    /// `require_minimal` is false.
     pub(super) fn auth(
         &self,
         keys: &[&PlaygroundKey],
         hash: Option<B256>,
+        require_minimal: bool,
     ) -> Result<Bytes, PlaygroundError> {
         if keys.len() > self.config.owners.len() {
             return Err(PlaygroundError::InvalidConfigSigners);
@@ -107,21 +110,16 @@ impl ConfigurableAccount {
             })
             .collect::<Result<Vec<_>, _>>()?;
         signers.sort_unstable_by_key(|&(address, _, _)| address);
-        if signers.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        if signers.windows(2).any(|pair| pair[0].0 == pair[1].0)
+            || !(1..=TxBaseConfigAuth::MAX_SIGNATURES).contains(&signers.len())
+        {
             return Err(PlaygroundError::InvalidConfigSigners);
         }
         let threshold = u16::from(self.config.threshold);
-        signers.sort_unstable_by_key(|&(address, _, weight)| (Reverse(weight), address));
-        let mut total = 0;
-        if let Some(last) = signers.iter().position(|&(_, _, weight)| {
-            total += weight;
-            total >= threshold
-        }) {
-            signers.truncate(last + 1);
-        }
-        signers.sort_unstable_by_key(|&(address, _, _)| address);
-        if !(1..=TxBaseConfigAuth::MAX_SIGNATURES).contains(&signers.len()) {
-            return Err(PlaygroundError::InvalidConfigSigners);
+        let total: u16 = signers.iter().map(|&(_, _, weight)| weight).sum();
+        let lightest = signers.iter().map(|&(_, _, weight)| weight).min().unwrap_or_default();
+        if require_minimal && total - lightest >= threshold {
+            return Err(PlaygroundError::NonMinimalSigners(lightest));
         }
         let digest = hash.map(|hash| self.config.owner_digest(hash, self.address));
         let signatures: Vec<_> =

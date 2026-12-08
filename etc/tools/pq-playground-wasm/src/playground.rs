@@ -1,4 +1,5 @@
 use alloy_primitives::{Address, B256, Bytes, U256};
+use base_common_pq::PqScheme;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -12,6 +13,8 @@ use crate::{
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum PlaygroundRequest {
+    /// List every scheme keys can be generated for.
+    Schemes,
     /// Generate a key from 32 random bytes.
     KeyFromSeed {
         /// Scheme of the new key.
@@ -143,6 +146,39 @@ pub struct KeyInfo {
     pub signature_len: usize,
 }
 
+/// A scheme as the page sees it, from [`PlaygroundScheme::ALL`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SchemeInfo {
+    /// Identifier for requests.
+    pub scheme: PlaygroundScheme,
+    /// Name to show, see [`PlaygroundScheme::label`].
+    pub label: &'static str,
+    /// Length of a public key as [`KeyInfo::public_key`] shows it.
+    pub public_key_len: usize,
+    /// Length of a signature.
+    pub signature_len: usize,
+    /// Address of the scheme's verify precompile, `None` for secp256k1.
+    pub precompile: Option<Address>,
+    /// Whether the Solidity 2-of-2 account accepts a PQ owner of this scheme.
+    pub solidity_pq_owner: bool,
+}
+
+impl From<PlaygroundScheme> for SchemeInfo {
+    fn from(scheme: PlaygroundScheme) -> Self {
+        let pq = scheme.pq();
+        Self {
+            scheme,
+            label: scheme.label(),
+            public_key_len: pq
+                .map_or(PlaygroundKey::SECP256K1_PUBLIC_KEY_LEN, PqScheme::public_key_len),
+            signature_len: pq
+                .map_or(PlaygroundKey::SECP256K1_SIGNATURE_LEN, PqScheme::signature_len),
+            precompile: pq.map(PqScheme::authenticator),
+            solidity_pq_owner: pq.is_some_and(|pq| PqMultisig::PQ_OWNER_SCHEMES.contains(&pq)),
+        }
+    }
+}
+
 /// The keys generated in this page session, and the requests over them.
 #[derive(Debug, Default)]
 pub struct Playground {
@@ -165,6 +201,7 @@ impl Playground {
     /// Any [`PlaygroundError`] of the operation.
     pub fn handle(&mut self, request: PlaygroundRequest) -> Result<Value, PlaygroundError> {
         let value = match request {
+            PlaygroundRequest::Schemes => to_value(PlaygroundScheme::ALL.map(SchemeInfo::from)),
             PlaygroundRequest::KeyFromSeed { scheme, seed } => {
                 self.insert(PlaygroundKey::from_seed(scheme, seed.0)?)
             }
@@ -331,6 +368,54 @@ mod tests {
             ok(&mut playground, json!({ "op": "eip1559_tx", "key": k1["key"], "tx": deploy }));
         let deployer: Address = serde_json::from_value(k1["address"].clone()).unwrap();
         assert_eq!(created["created"], json!(deployer.create(0)));
+    }
+
+    #[test]
+    fn schemes_list_every_node_scheme_with_its_sizes_and_precompile() {
+        let schemes = ok(&mut Playground::default(), json!({ "op": "schemes" }));
+        let schemes = schemes.as_array().unwrap();
+        assert_eq!(schemes[0]["scheme"], "secp256k1");
+        assert_eq!(schemes[0]["precompile"], Value::Null);
+        for scheme in PqScheme::ALL {
+            let info = schemes
+                .iter()
+                .find(|info| info["precompile"] == json!(scheme.authenticator()))
+                .unwrap();
+            assert_eq!(info["signature_len"], scheme.signature_len());
+            assert_eq!(info["public_key_len"], scheme.public_key_len());
+        }
+        let p521 = schemes.iter().find(|info| info["scheme"] == "p521").unwrap();
+        assert!(p521["label"].as_str().unwrap().contains("classical"));
+    }
+
+    /// The page's M-of-N flow: derive from weighted owners, then sign with chosen owners.
+    #[test]
+    fn config_tx_refuses_a_non_minimal_signer_set_from_page_json() {
+        let mut playground = Playground::default();
+        let keys: Vec<Value> = (1u8..=2)
+            .map(|seed| {
+                let seed = format!("0x{}", hex::encode([seed; 32]));
+                ok(
+                    &mut playground,
+                    json!({ "op": "key_from_seed", "scheme": "secp256k1", "seed": seed }),
+                )
+            })
+            .collect();
+        let account = ok(
+            &mut playground,
+            json!({ "op": "config_derive", "salt": B256::ZERO, "threshold": 2,
+                "owners": [[keys[0]["address"], 2], [keys[1]["address"], 1]] }),
+        );
+        let tx = json!({ "chain_id": 84538453, "nonce": 0, "max_fee_per_gas": 2_000_000_000u64,
+            "max_priority_fee_per_gas": 1, "calls": [{ "to": keys[1]["address"], "value": "0x1" }] });
+        let request = |signers: &[&Value]| {
+            json!({ "op": "config_tx", "account": account["address"], "config": account["config"],
+                "keys": signers.iter().map(|key| key["key"].clone()).collect::<Vec<_>>(), "tx": tx })
+        };
+        let heavy = ok(&mut playground, request(&[&keys[0]]));
+        assert_eq!(heavy["sender"], account["address"]);
+        let refused = error(&mut playground, &request(&[&keys[0], &keys[1]]).to_string());
+        assert!(refused.contains("not minimal"), "{refused}");
     }
 
     #[test]

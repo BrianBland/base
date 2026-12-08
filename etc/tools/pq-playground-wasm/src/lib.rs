@@ -3,8 +3,11 @@
 mod error;
 pub use error::PlaygroundError;
 
+mod scheme;
+pub use scheme::PlaygroundScheme;
+
 mod key;
-pub use key::{PlaygroundKey, PlaygroundScheme};
+pub use key::PlaygroundKey;
 
 mod call;
 pub use call::PlaygroundCall;
@@ -25,7 +28,7 @@ mod multisig;
 pub use multisig::{MultisigExecution, MultisigSigners, PqMultisig};
 
 mod playground;
-pub use playground::{KeyInfo, Playground, PlaygroundRequest};
+pub use playground::{KeyInfo, Playground, PlaygroundRequest, SchemeInfo};
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;

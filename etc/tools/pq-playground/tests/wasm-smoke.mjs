@@ -1,5 +1,5 @@
 // Loads the built module in node and exercises key generation, signing, verification and transaction building
-// for both post-quantum schemes. Usage: node etc/tools/pq-playground/tests/wasm-smoke.mjs [path/to/module.wasm]
+// for every scheme the module lists, and an M-of-N configurable-account transaction. Usage: node etc/tools/pq-playground/tests/wasm-smoke.mjs [path/to/module.wasm]
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { arch, cpus, platform } from 'node:os';
@@ -16,20 +16,31 @@ function timed(fn) {
   return [result, performance.now() - start];
 }
 
+// Spec sections 2, 3 and 5. Every scheme the module lists must appear here.
 const expected = {
+  secp256k1: { publicKey: 33, signature: 65, authBlob: 65 },
   falcon512: { publicKey: 897, signature: 666, authBlob: 1583, precompileInput: 1595 },
   leansphincs: { publicKey: 32, signature: 7740, authBlob: 7792, precompileInput: 7804 },
-  secp256k1: { publicKey: 33, signature: 65, authBlob: 65 },
+  'slh-dsa-sha2-128s': { publicKey: 32, signature: 7856, authBlob: 7908, precompileInput: 7920 },
+  p521: { publicKey: 67, signature: 132, authBlob: 219, precompileInput: 231 },
 };
 const recipient = '0x3333333333333333333333333333333333333333';
 const hash = randomHex(32);
 
 console.log(`machine: ${cpus()[0].model}, ${platform()} ${arch()}, node ${process.version}`);
-for (const [scheme, sizes] of Object.entries(expected)) {
+const schemes = playground.call('schemes');
+assert.deepEqual(schemes.map((info) => info.scheme).sort(), Object.keys(expected).sort());
+assert.match(schemes.find((info) => info.scheme === 'p521').label, /not post-quantum/);
+const keys = {};
+for (const { scheme, label, public_key_len, signature_len } of schemes) {
+  const sizes = expected[scheme];
+  assert.equal(public_key_len, sizes.publicKey, label);
+  assert.equal(signature_len, sizes.signature, label);
   const [key, keygenMs] = timed(() => playground.call('key_from_seed', { scheme, seed: randomHex(32) }));
   assert.equal(key.scheme, scheme);
   assert.equal(key.public_key_len, sizes.publicKey);
   assert.match(key.address, /^0x[0-9a-f]{40}$/);
+  keys[scheme] = key;
 
   const [signed, signMs] = timed(() => playground.call('sign', { key: key.key, hash }));
   assert.equal(signed.signature_len, sizes.signature);
@@ -50,10 +61,28 @@ for (const [scheme, sizes] of Object.entries(expected)) {
     assert.equal(input.input_len, sizes.precompileInput);
   }
   console.log(
-    `${scheme.padEnd(12)} keygen ${keygenMs.toFixed(1)} ms, sign ${signMs.toFixed(1)} ms, verify ${verifyMs.toFixed(1)} ms, ` +
+    `${scheme.padEnd(18)} keygen ${keygenMs.toFixed(1)} ms, sign ${signMs.toFixed(1)} ms, verify ${verifyMs.toFixed(1)} ms, ` +
       `base tx ${txMs.toFixed(1)} ms (${baseTx.raw_len} bytes, intrinsic gas ${baseTx.intrinsic_gas})`,
   );
 }
+
+// A 2-of-3 account whose owners use three different schemes: a pair signs, all three are not minimal.
+const owners = ['falcon512', 'slh-dsa-sha2-128s', 'p521'].map((scheme) => keys[scheme]);
+const account = playground.call('config_derive', { salt: randomHex(32), threshold: 2, owners: owners.map((key) => [key.address, 1]) });
+const configTx = (signers) => playground.call('config_tx', {
+  account: account.address, config: account.config, keys: signers.map((key) => key.key),
+  tx: { chain_id: 84538453, nonce: 0, max_fee_per_gas: 2000000000, max_priority_fee_per_gas: 1000000, calls: [{ to: recipient, value: '0x1' }] },
+});
+for (const pair of [[owners[0], owners[1]], [owners[1], owners[2]], [owners[0], owners[2]]]) {
+  const [configured, configMs] = timed(() => configTx(pair));
+  assert.equal(configured.raw.slice(0, 4), '0x79');
+  assert.equal(configured.sender.toLowerCase(), account.address.toLowerCase());
+  console.log(
+    `2-of-3 ${pair.map((key) => key.scheme).join(' + ').padEnd(28)} tx ${configMs.toFixed(1)} ms ` +
+      `(auth blob ${configured.sender_auth_len} bytes, intrinsic gas ${configured.intrinsic_gas})`,
+  );
+}
+assert.throws(() => configTx(owners), /not minimal/);
 
 assert.throws(() => playground.call('sign', { key: 99, hash }), /unknown key 99/);
 const derived = playground.call('key_from_mnemonic', { mnemonic: 'test test test test test test test test test test test junk', index: 0 });

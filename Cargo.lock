@@ -5321,6 +5321,7 @@ dependencies = [
  "alloy-primitives",
  "alloy-rpc-client",
  "axum 0.8.9",
+ "base-common-pq",
  "base-pq-playground-wasm",
  "clap",
  "eyre",

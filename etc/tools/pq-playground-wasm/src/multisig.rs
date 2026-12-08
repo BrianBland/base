@@ -1,5 +1,6 @@
 use alloy_primitives::{Address, B256, Bytes, U256, hex, keccak256};
 use alloy_sol_types::{SolCall, SolValue, sol};
+use base_common_pq::PqScheme;
 use serde::{Deserialize, Serialize};
 
 use crate::{PlaygroundCall, PlaygroundError, PlaygroundKey};
@@ -51,15 +52,22 @@ pub struct MultisigExecution {
 }
 
 impl PqMultisig {
+    /// The schemes whose verify precompile the contract's constructor accepts for its PQ owner.
+    pub const PQ_OWNER_SCHEMES: [PqScheme; 2] = [PqScheme::Falcon512, PqScheme::LeanSphincs];
+
     /// Creation code deploying an account owned by `k1_owner` and the PQ key `pq_owner`.
     ///
     /// # Errors
-    /// [`PlaygroundError::WrongScheme`] when `pq_owner` is a secp256k1 key.
+    /// [`PlaygroundError::WrongScheme`] when `pq_owner` is not of a [`Self::PQ_OWNER_SCHEMES`]
+    /// scheme.
     pub fn init_code(
         k1_owner: Address,
         pq_owner: &PlaygroundKey,
     ) -> Result<Bytes, PlaygroundError> {
         let pq = pq_owner.pq()?;
+        if !Self::PQ_OWNER_SCHEMES.contains(&pq.scheme()) {
+            return Err(PlaygroundError::WrongScheme(pq_owner.scheme()));
+        }
         let code = hex::decode(INIT_CODE.trim()).expect("the fixture is hex");
         let args = (k1_owner, pq.scheme().authenticator(), pq.address()).abi_encode();
         Ok([code, args].concat().into())
@@ -168,7 +176,8 @@ mod tests {
         config.upgrades.base.everest = Some(0);
         config.upgrades.base.zenith = Some(0);
         let k1 = PlaygroundKey::from_seed(PlaygroundScheme::Secp256k1, [7; 32]).unwrap();
-        let pq = PlaygroundKey::from_seed(PlaygroundScheme::Falcon512, [42; 32]).unwrap();
+        let pq =
+            PlaygroundKey::from_seed(PlaygroundScheme::Pq(PqScheme::Falcon512), [42; 32]).unwrap();
         let multisig = PqMultisig { chain_id: CHAIN_ID, account: RELAYER.create(0) };
         let call =
             PlaygroundCall { to: TARGET, value: U256::ZERO, data: Bytes::from_static(b"hello") };
@@ -195,6 +204,12 @@ mod tests {
                     .with_chain_id(CHAIN_ID),
             )
             .build_base();
+        let p521 =
+            PlaygroundKey::from_seed(PlaygroundScheme::Pq(PqScheme::P521), [42; 32]).unwrap();
+        assert!(matches!(
+            PqMultisig::init_code(k1.address(), &p521),
+            Err(PlaygroundError::WrongScheme(_))
+        ));
         let init_code = PqMultisig::init_code(k1.address(), &pq).unwrap();
         let deployed = evm.transact_commit(tx(0, TxKind::Create, init_code)).unwrap();
         assert_eq!(deployed.created_address(), Some(multisig.account));

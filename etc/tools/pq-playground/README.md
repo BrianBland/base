@@ -1,8 +1,9 @@
 # base-pq-playground
 
-A local web playground for the post-quantum (PQ) features of a Base devnet: throwaway Falcon-512,
-leanSPHINCS and secp256k1 keys made in the browser, faucet funding, PQ Base transactions, the verify
-precompiles, the Solidity 2-of-2 account, and the inputs of seed-ownership recovery. It is a developer tool
+A local web playground for the post-quantum (PQ) features of a Base devnet: throwaway keys of every scheme
+the node accepts (secp256k1, Falcon-512, leanSPHINCS, SLH-DSA-SHA2-128s and the classical, not post-quantum,
+P-521) made in the browser, faucet funding, Base transactions, the verify precompiles, the Solidity 2-of-2
+account, native M-of-N configurable accounts, and the inputs of seed-ownership recovery. It is a developer tool
 for a local devnet only; see [`docs/pq/SPEC.md`](../../../docs/pq/SPEC.md) for the features.
 
 The page signs everything in the browser with the Wasm (web assembly) module
@@ -126,12 +127,32 @@ appears in a process list.
 
 | Tab | What it does |
 |---|---|
-| Keys | Generates secp256k1, Falcon-512 and leanSPHINCS keys from `crypto.getRandomValues`; shows address, key and signature sizes, and key generation, signing and verification times in the browser. |
+| Keys | One "Generate" button per scheme in the module's `schemes` list (`id="gen-<scheme>"`), so a scheme the node adds appears without page changes; P-521 is labelled classical. Keys come from `crypto.getRandomValues`; the table shows address, key and signature sizes, and key generation, signing and verification times in the browser. SHRINCS is not offered: the node does not support it. |
 | Faucet | Funds any generated address through `/api/faucet` and shows its balance. |
-| Send | Sends the same transfer from a PQ key (named sender) and a secp256k1 key (bare sender) as Base transactions; shows raw size, auth-blob size, intrinsic gas, hash, receipt status and gas used side by side. |
-| Precompiles | Signs a message, calls the scheme's verify precompile with `eth_call` and `eth_estimateGas`, and lets you corrupt one byte of the input to see it fail. |
-| 2-of-2 | Deploys `PqMultisigAccount` with a secp256k1 and a PQ owner, funds it, executes a transfer with both signatures, and shows that each signature alone reverts. A marked placeholder holds the native configurable account (spec section 4). |
+| Send | Sends the same transfer as Base transactions from a key of any scheme but secp256k1 (named sender) and from a secp256k1 key (bare sender); shows raw size, auth-blob size, intrinsic gas, hash, receipt status and gas used side by side. |
+| Precompiles | Signs a message with a key of any scheme but secp256k1, calls its verify precompile with `eth_call` and `eth_estimateGas`, and lets you corrupt one byte of the input to see it fail. |
+| 2-of-2 | Deploys `PqMultisigAccount` with a secp256k1 and a Falcon-512 or leanSPHINCS owner (the schemes its constructor accepts), funds it, executes a transfer with both signatures, and shows that each signature alone reverts. |
+| M-of-N | Builds a native configurable account (spec section 4) from owners added one by one, each a key of any scheme with a weight, and a threshold; derives and funds it; sends a transfer signed by the checked owners; rotates the owner set with `updateConfig`. A signer set that is not minimal is refused before signing, with the reason; a set below the threshold is sent and the node's rejection shown. Each send records its signers, auth-blob size, intrinsic and authentication gas, gas limit, signing time, outcome and gas used. |
 | Recovery | Derives an account from a mnemonic and picks a PQ key as the 1-of-1 owner of the configuration that takes over; "Fix transaction" reads the nonce and fees and shows the exact transaction the proof will authorize; "Prove ownership" calls `/api/recovery/prove` for it; "Submit recovery" sends that same transaction with the proof and reads `getConfigHash` (spec section 8.2). A changed nonce or fee needs a new proof. |
+
+### Driving the M-of-N tab
+
+Every control has a stable id, for a browser driver:
+
+1. Generate the owner keys on the Keys tab (`#gen-<scheme>`, for example `#gen-p521`); the new key's handle
+   is the `#` column of `#key-rows`.
+2. Open the tab with `#tab-mofn`. For each owner, set `#mofn-owner-key` to the key handle and
+   `#mofn-owner-weight` to its weight, then click `#mofn-add-owner` (`#mofn-clear-owners` starts over). The
+   owner set is listed in `#mofn-draft-rows`.
+3. Set `#mofn-threshold`, click `#mofn-derive` (the address appears in `#mofn-account`, the owners in
+   `#mofn-current-rows`), then `#mofn-fund`.
+4. Check the signers' boxes, `#mofn-sign-<key handle>`, optionally set `#mofn-to` and `#mofn-amount`, and click
+   `#mofn-send`. Each send appends a row to `#mofn-send-rows`, whose Result column is `success`, `reverted`,
+   `rejected by the node` or `refused by the page`; `#mofn-out` has the messages, including the node's error.
+5. To rotate, edit the owner set (step 2) and `#mofn-threshold`, check signers from the current owners, and
+   click `#mofn-rotate`; on success `#mofn-current-rows` shows the new owners and the address is unchanged.
+
+A button is disabled while its action runs; wait for it to be enabled again before the next step.
 
 ## Tests
 
@@ -139,3 +160,8 @@ appears in a process list.
 cargo test -p base-pq-playground                         # server against a mock JSON-RPC
 etc/tools/pq-playground/build.sh && node etc/tools/pq-playground/tests/wasm-smoke.mjs
 ```
+
+The smoke test generates a key of every scheme the module lists, signs, verifies, builds a Base
+transaction and a precompile input with it, builds 2-of-3 configurable-account transactions with
+Falcon-512, SLH-DSA-SHA2-128s and P-521 owners, checks that all three owners are refused as not minimal,
+and prints the time of each step.

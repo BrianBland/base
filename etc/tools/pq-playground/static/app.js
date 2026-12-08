@@ -3,11 +3,12 @@
 import { PlaygroundWasm, randomHex } from './playground-wasm.js';
 
 const $ = (id) => document.getElementById(id);
-const SCHEME_NAMES = { secp256k1: 'secp256k1', falcon512: 'Falcon-512', leansphincs: 'leanSPHINCS' };
 const NONCE_SELECTOR = '0xaffed0e0'; // PqMultisigAccount.nonce()
 const GET_CONFIG_HASH_SELECTOR = 'f96e6ce9'; // IConfigurableAccounts.getConfigHash(address)
 
 const keys = [];
+// The module's `schemes` list: every scheme the node supports, in its order.
+let schemes = [];
 let wasm;
 let chainId;
 let multisigAccount;
@@ -111,6 +112,9 @@ async function waitForReceipt(hash) {
   throw new Error(`no receipt for ${hash} after 60 s`);
 }
 
+const schemeInfo = (scheme) => schemes.find((info) => info.scheme === scheme);
+const schemeLabel = (scheme) => schemeInfo(scheme).label;
+
 const receiptStatus = (receipt) => (receipt.status === '0x1' ? 'success' : 'reverted');
 
 // ---------- keys ----------
@@ -122,12 +126,16 @@ function refreshKeySelects() {
     select.replaceChildren();
     if (filter === 'any') select.append(new Option('pick a key…', ''));
     for (const key of keys) {
-      const matches = filter === 'any' || (filter === 'pq' ? key.scheme !== 'secp256k1' : key.scheme === filter);
-      if (matches) select.append(new Option(`#${key.key} ${SCHEME_NAMES[key.scheme]} ${key.address}`, String(key.key)));
+      const matches = {
+        any: true,
+        pq: key.scheme !== 'secp256k1',
+        'solidity-pq': schemeInfo(key.scheme).solidity_pq_owner,
+      }[filter] ?? key.scheme === filter;
+      if (matches) select.append(new Option(`#${key.key} ${schemeLabel(key.scheme)} ${key.address}`, String(key.key)));
     }
     if ([...select.options].some((option) => option.value === previous)) select.value = previous;
   }
-  $('balance-rows').replaceChildren(...keys.map((key) => row([`#${key.key}`, SCHEME_NAMES[key.scheme], key.address, key.balance ?? '?'])));
+  $('balance-rows').replaceChildren(...keys.map((key) => row([`#${key.key}`, schemeLabel(key.scheme), key.address, key.balance ?? '?'])));
 }
 
 function row(cells) {
@@ -145,27 +153,42 @@ function addKey(info) {
   refreshKeySelects();
 }
 
-for (const button of document.querySelectorAll('[data-generate]')) {
-  button.addEventListener('click', async () => {
-    const scheme = button.dataset.generate;
-    show('keys-out', `Generating a ${SCHEME_NAMES[scheme]} key…`);
+async function generateKey(scheme) {
+  const label = schemeLabel(scheme);
+  show('keys-out', `Generating a ${label} key…`);
+  await nextFrame();
+  try {
+    const [info, keygenMs] = timed(() => wasm.call('key_from_seed', { scheme, seed: randomHex(32) }));
+    show('keys-out', `Signing with the ${label} key…`);
     await nextFrame();
-    try {
-      const [info, keygenMs] = timed(() => wasm.call('key_from_seed', { scheme, seed: randomHex(32) }));
-      const hash = randomHex(32);
-      const [signed, signMs] = timed(() => wasm.call('sign', { key: info.key, hash }));
-      const [verified, verifyMs] = timed(() => wasm.call('verify', { key: info.key, hash, signature: signed.signature }));
-      if (!verified.valid) throw new Error('the fresh signature did not verify');
-      addKey(info);
-      $('key-rows').append(row([
-        `#${info.key}`, SCHEME_NAMES[scheme], info.address, `${info.public_key_len} B`, `${info.signature_len} B`,
-        ms(keygenMs), ms(signMs), ms(verifyMs),
-      ]));
-      show('keys-out', `Public key ${info.public_key}`);
-    } catch (error) {
-      show('keys-out', `Error: ${error.message}`);
-    }
-  });
+    const hash = randomHex(32);
+    const [signed, signMs] = timed(() => wasm.call('sign', { key: info.key, hash }));
+    const [verified, verifyMs] = timed(() => wasm.call('verify', { key: info.key, hash, signature: signed.signature }));
+    if (!verified.valid) throw new Error('the fresh signature did not verify');
+    addKey(info);
+    $('key-rows').append(row([
+      `#${info.key}`, label, info.address, `${info.public_key_len} B`, `${info.signature_len} B`,
+      ms(keygenMs), ms(signMs), ms(verifyMs),
+    ]));
+    show('keys-out', `Public key ${info.public_key}`);
+  } catch (error) {
+    show('keys-out', `Error: ${error.message}`);
+  }
+}
+
+// One button per scheme, id `gen-<scheme>`.
+function addGenerateButtons() {
+  for (const { scheme, label } of schemes) {
+    const button = document.createElement('button');
+    button.id = `gen-${scheme}`;
+    button.textContent = `Generate ${label}`;
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      await generateKey(scheme);
+      button.disabled = false;
+    });
+    $('generate-buttons').append(button, ' ');
+  }
 }
 
 // ---------- faucet ----------
@@ -212,7 +235,7 @@ onClick('send-go', 'send-out', async () => {
   for (const key of [pq, k1]) results.push({ key, ...(await sendBaseTransfer(key, to, value)) });
   const line = (label, pick) => row([label, ...results.map(pick)]);
   $('send-rows').replaceChildren(
-    line('Sender', (r) => `${r.built.sender} (${SCHEME_NAMES[r.key.scheme]})`),
+    line('Sender', (r) => `${r.built.sender} (${schemeLabel(r.key.scheme)})`),
     line('Raw transaction', (r) => `${r.built.raw_len} B`),
     line('sender_auth', (r) => `${r.built.sender_auth_len} B`),
     line('Intrinsic gas', (r) => `${r.built.intrinsic_gas} (auth ${r.built.sender_auth_gas}, payload ${r.built.payload_gas})`),
@@ -243,7 +266,7 @@ onClick('pre-sign', 'pre-out', async () => {
   const key = selectedKey('pre-key');
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode($('pre-message').value)));
   const hash = `0x${Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
-  show('pre-out', 'Signing…');
+  show('pre-out', `Signing with ${schemeLabel(key.scheme)}…`);
   await nextFrame();
   const [input, signMs] = timed(() => wasm.call('precompile_input', { key: key.key, hash }));
   lastPrecompile = input;
@@ -259,7 +282,7 @@ onClick('pre-corrupt', 'pre-out', async () => {
   const at = 2 + index * 2;
   const byte = parseInt(lastPrecompile.input.slice(at, at + 2), 16) ^ 0x01;
   const corrupted = lastPrecompile.input.slice(0, at) + byte.toString(16).padStart(2, '0') + lastPrecompile.input.slice(at + 2);
-  const signatureLen = lastPrecompile.precompile.endsWith('0201') ? 666 : 7740;
+  const { signature_len: signatureLen } = schemes.find((info) => info.precompile?.toLowerCase() === lastPrecompile.precompile.toLowerCase());
   const part = index < 32 ? 'message' : index < lastPrecompile.input_len - signatureLen ? 'public key' : 'signature';
   show('pre-out', [`Flipped the low bit of byte ${index} (${part})`, ...(await callPrecompile(lastPrecompile.precompile, corrupted))]);
 });
@@ -279,7 +302,7 @@ onClick('ms-deploy', 'ms-out', async () => {
   const k1 = selectedKey('ms-k1');
   const pq = selectedKey('ms-pq');
   const { init_code } = wasm.call('multisig_init_code', { k1_owner: k1.address, pq_key: pq.key });
-  show('ms-out', `Deploying with owners ${k1.address} (secp256k1) and ${pq.address} (${SCHEME_NAMES[pq.scheme]})…`);
+  show('ms-out', `Deploying with owners ${k1.address} (secp256k1) and ${pq.address} (${schemeLabel(pq.scheme)})…`);
   const { built, receipt } = await sendEip1559(k1, null, init_code);
   if (receipt.status !== '0x1') throw new Error(`deployment reverted (${built.hash})`);
   multisigAccount = { address: built.created, k1: k1.key, pq: pq.key };
@@ -320,88 +343,155 @@ onClick('ms-execute', 'ms-out', async () => {
   append('ms-out', `Both signatures: ${receiptStatus(receipt)}, gas used ${BigInt(receipt.gasUsed)}, transaction ${built.hash}.`);
 });
 
-let nativeAccount;
-let nativeBusy = false;
+// ---------- M-of-N ----------
 
-function onNativeClick(id, handler) {
-  onClick(id, 'native-out', async () => {
-    if (nativeBusy) throw new Error('wait for the current native account action');
-    nativeBusy = true;
+// `draft` is the owner set being edited; `account` is the derived account with its current owners.
+const mofn = { draft: [], account: undefined, busy: false };
+const ROTATION_EXECUTION_GAS = 50_000;
+
+function onMofnClick(id, handler) {
+  onClick(id, 'mofn-out', async () => {
+    if (mofn.busy) throw new Error('wait for the current M-of-N action');
+    mofn.busy = true;
     try {
       await handler();
     } finally {
-      nativeBusy = false;
+      mofn.busy = false;
     }
   });
 }
 
-function currentNativeAccount() {
-  if (!nativeAccount) throw new Error('derive the native account first');
-  return nativeAccount;
+const ownerPairs = (owners) => owners.map(({ key, weight }) => [key.address, weight]);
+const totalWeight = (owners) => owners.reduce((sum, owner) => sum + owner.weight, 0);
+
+function readThreshold() {
+  const threshold = Number($('mofn-threshold').value);
+  if (!Number.isInteger(threshold) || threshold < 1 || threshold > 255) throw new Error('threshold must be 1 to 255');
+  return threshold;
 }
 
-async function buildNativeTx(account, handles, call, executionGas = 0) {
+function renderMofnDraft() {
+  $('mofn-draft-rows').replaceChildren(...mofn.draft.map(({ key, weight }) => row([`#${key.key}`, schemeLabel(key.scheme), key.address, String(weight)])));
+  $('mofn-draft-total').textContent = `${mofn.draft.length} owners, total weight ${totalWeight(mofn.draft)}`;
+}
+
+// Current owners, each with a signer checkbox `mofn-sign-<key handle>`.
+function renderMofnAccount() {
+  const { account } = mofn;
+  $('mofn-account').textContent = account.address;
+  $('mofn-config').textContent = `Threshold ${account.threshold} of total weight ${totalWeight(account.owners)}, configuration hash ${account.hash}.`;
+  $('mofn-current-rows').replaceChildren(...account.owners.map(({ key, weight }) => {
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.id = `mofn-sign-${key.key}`;
+    const cell = document.createElement('td');
+    cell.append(checkbox);
+    const tr = row([`#${key.key}`, schemeLabel(key.scheme), key.address, String(weight)]);
+    tr.prepend(cell);
+    return tr;
+  }));
+}
+
+function currentMofnAccount() {
+  if (!mofn.account) throw new Error('derive the account first');
+  return mofn.account;
+}
+
+function checkedSigners(account) {
+  const signers = account.owners.filter(({ key }) => $(`mofn-sign-${key.key}`).checked);
+  if (signers.length === 0) throw new Error('check at least one owner to sign');
+  return signers;
+}
+
+// Builds, signs and submits one transaction of the account, recording its size, gas and outcome. A
+// non-minimal signer set is refused by the module before anything is signed; a set below the threshold is
+// sent so the node's rejection is shown. Returns the receipt of an included transaction.
+async function sendFromMofn(action, account, signers, call, executionGas) {
+  const signerText = signers.map(({ key, weight }) => `#${key.key} ${schemeLabel(key.scheme)} (weight ${weight})`).join(' + ');
+  const weightText = `${totalWeight(signers)} of ${account.threshold}`;
+  const record = (built, signMs, result, gasUsed = '') => $('mofn-send-rows').append(row([
+    action, signerText, weightText,
+    built ? `${built.sender_auth_len} B` : '', built ? `${built.intrinsic_gas} (${built.sender_auth_gas})` : '',
+    built ? String(built.gas_limit) : '', signMs === undefined ? '' : ms(signMs), result, gasUsed,
+  ]));
   const tx = { chain_id: chainId, nonce: await nonceOf(account.address), ...(await fees()), calls: [call], execution_gas: executionGas };
+  append('mofn-out', `${action}: signing with ${signerText}…`);
   await nextFrame();
-  return wasm.call('config_tx', { account: account.address, config: account.config, keys: handles, tx });
+  let built;
+  let signMs;
+  try {
+    [built, signMs] = timed(() => wasm.call('config_tx', { account: account.address, config: account.config, keys: signers.map(({ key }) => key.key), tx }));
+  } catch (error) {
+    record(undefined, undefined, 'refused by the page');
+    append('mofn-out', `${action}: refused, not sent: ${error.message}`);
+    return undefined;
+  }
+  try {
+    await rpc('eth_sendRawTransaction', built.raw);
+  } catch (error) {
+    record(built, signMs, 'rejected by the node');
+    append('mofn-out', `${action}: rejected by the node: ${error.message}`);
+    return undefined;
+  }
+  const receipt = await waitForReceipt(built.hash);
+  record(built, signMs, receiptStatus(receipt), String(BigInt(receipt.gasUsed)));
+  append('mofn-out', `${action}: included ${built.hash}, ${receiptStatus(receipt)}.`);
+  return receipt.status === '0x1' ? receipt : undefined;
 }
 
-async function submitNativeTx(built) {
-  const hash = await rpc('eth_sendRawTransaction', built.raw);
-  const receipt = await waitForReceipt(hash);
-  if (receipt.status !== '0x1') throw new Error(`transaction ${hash} reverted`);
-  append('native-out', `Included ${hash}, ${BigInt(receipt.gasUsed)} gas, ${built.sender_auth_len} auth bytes.`);
+async function newAccountGas(call) {
+  if (BigInt(call.value) === 0n) return 0;
+  const [balance, nonce, code] = await Promise.all([
+    rpc('eth_getBalance', call.to, 'latest'), nonceOf(call.to), rpc('eth_getCode', call.to, 'latest'),
+  ]);
+  return BigInt(balance) === 0n && nonce === 0 && code === '0x' ? mofn.account.new_account_gas : 0;
 }
 
-onNativeClick('native-create', async () => {
-  const k1 = selectedKey('ms-k1');
-  const pq = selectedKey('ms-pq');
-  const account = wasm.call('config_derive', { salt: randomHex(32), threshold: 2, owners: [[k1.address, 1], [pq.address, 1]] });
-  nativeAccount = { ...account, k1, pq };
-  show('native-account', account.address);
-  show('native-out', `Derived configuration hash ${account.hash}.`);
+onMofnClick('mofn-add-owner', async () => {
+  const key = selectedKey('mofn-owner-key');
+  const weight = Number($('mofn-owner-weight').value);
+  if (!Number.isInteger(weight) || weight < 1 || weight > 255) throw new Error('weight must be 1 to 255');
+  if (mofn.draft.some((owner) => owner.key.address === key.address)) throw new Error(`key #${key.key} is already an owner`);
+  mofn.draft.push({ key, weight });
+  renderMofnDraft();
 });
 
-onNativeClick('native-fund', async () => {
-  const account = currentNativeAccount();
+onMofnClick('mofn-clear-owners', async () => {
+  mofn.draft = [];
+  renderMofnDraft();
+});
+
+onMofnClick('mofn-derive', async () => {
+  const threshold = readThreshold();
+  const derived = wasm.call('config_derive', { salt: randomHex(32), threshold, owners: ownerPairs(mofn.draft) });
+  mofn.account = { ...derived, threshold, owners: [...mofn.draft] };
+  renderMofnAccount();
+  show('mofn-out', `Derived ${derived.address}, configuration hash ${derived.hash}. Fund it next.`);
+});
+
+onMofnClick('mofn-fund', async () => {
+  const account = currentMofnAccount();
   const { tx_hash } = await api('/api/faucet', { address: account.address });
   const receipt = await waitForReceipt(tx_hash);
   if (receipt.status !== '0x1') throw new Error(`funding transaction ${tx_hash} reverted`);
-  append('native-out', `Funded (${tx_hash}).`);
+  append('mofn-out', `Funded (${tx_hash}).`);
 });
 
-onNativeClick('native-send', async () => {
-  const account = currentNativeAccount();
-  const call = { to: requireAddress($('ms-to').value), value: toHex(parseEther($('ms-amount').value)) };
-  let gas = 0;
-  if (BigInt(call.value) > 0n) {
-    const [balance, nonce, code] = await Promise.all([
-      rpc('eth_getBalance', call.to, 'latest'), nonceOf(call.to), rpc('eth_getCode', call.to, 'latest'),
-    ]);
-    if (BigInt(balance) === 0n && nonce === 0 && code === '0x') gas = account.new_account_gas;
-  }
-  await submitNativeTx(await buildNativeTx(account, [account.k1.key, account.pq.key], call, gas));
-  const partial = await buildNativeTx(account, [account.k1.key], call);
-  try {
-    await rpc('eth_sendRawTransaction', partial.raw);
-  } catch (error) {
-    if (!error.message.includes('signer weights do not reach the threshold')) throw error;
-    append('native-out', `One signature rejected: ${error.message}`);
-    return;
-  }
-  throw new Error('one signature was unexpectedly accepted');
+onMofnClick('mofn-send', async () => {
+  const account = currentMofnAccount();
+  const call = { to: requireAddress($('mofn-to').value), value: toHex(parseEther($('mofn-amount').value)), data: '0x' };
+  await sendFromMofn('Transfer', account, checkedSigners(account), call, await newAccountGas(call));
 });
 
-onNativeClick('native-rotate', async () => {
-  const account = currentNativeAccount();
-  const pq = selectedKey('native-owner');
-  if (pq.address === account.pq.address) throw new Error('select a different PQ owner');
-  const update = wasm.call('config_update', {
-    account: account.address, config: account.config, threshold: 2, owners: [[account.k1.address, 1], [pq.address, 1]],
-  });
-  await submitNativeTx(await buildNativeTx(account, [account.k1.key, account.pq.key], update.call, 50_000));
-  nativeAccount = { ...account, pq, config: update.config, hash: update.hash };
-  append('native-out', `Rotated to PQ owner ${pq.address}, configuration hash ${update.hash}.`);
+onMofnClick('mofn-rotate', async () => {
+  const account = currentMofnAccount();
+  const threshold = readThreshold();
+  const update = wasm.call('config_update', { account: account.address, config: account.config, threshold, owners: ownerPairs(mofn.draft) });
+  const receipt = await sendFromMofn('updateConfig', account, checkedSigners(account), update.call, ROTATION_EXECUTION_GAS);
+  if (!receipt) return;
+  mofn.account = { ...account, config: update.config, hash: update.hash, threshold, owners: [...mofn.draft] };
+  renderMofnAccount();
+  append('mofn-out', `Rotated: the same account now has the owner set above, configuration hash ${update.hash}.`);
 });
 
 // ---------- recovery ----------
@@ -498,11 +588,18 @@ async function start() {
   const response = await fetch('pq_playground.wasm');
   if (!response.ok) throw new Error('pq_playground.wasm is missing; run etc/tools/pq-playground/build.sh');
   wasm = await PlaygroundWasm.fromBytes(await response.arrayBuffer());
+  schemes = wasm.call('schemes');
+  addGenerateButtons();
+  $('pre-precompiles').textContent = schemes
+    .filter((info) => info.precompile)
+    .map((info) => `${info.precompile} ${info.label}`)
+    .join(', ');
   const config = await api('/api/config');
   chainId = config.chain_id;
   const randomRecipient = randomHex(20);
   $('send-to').value = randomRecipient;
   $('ms-to').value = randomRecipient;
+  $('mofn-to').value = randomRecipient;
   show('config', [
     `Chain ${config.chain_id}.`,
     `PQ features ${config.pq_precompiles_active ? 'active' : 'NOT active (start the devnet with Zenith)'} on the latest block.`,

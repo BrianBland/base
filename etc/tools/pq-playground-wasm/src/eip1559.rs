@@ -79,6 +79,7 @@ impl Eip1559Request {
 mod tests {
     use alloy_consensus::transaction::SignerRecoverable;
     use alloy_eips::Decodable2718;
+    use base_common_pq::PqScheme;
 
     use super::*;
     use crate::PlaygroundScheme;
@@ -102,7 +103,8 @@ mod tests {
         assert_eq!(*envelope.tx_hash(), out.hash);
         assert_eq!(out.created, Some(key.address().create(4)));
 
-        let pq = PlaygroundKey::from_seed(PlaygroundScheme::Falcon512, [5; 32]).unwrap();
+        let pq =
+            PlaygroundKey::from_seed(PlaygroundScheme::Pq(PqScheme::Falcon512), [5; 32]).unwrap();
         assert!(matches!(request.sign(&pq), Err(PlaygroundError::WrongScheme(_))));
     }
 }
