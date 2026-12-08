@@ -95,7 +95,7 @@ once and send the signature alone afterwards ([SPEC section 3](SPEC.md#registere
 | Authentication gas | 30,428 | 18,776 |
 | Transfers per 400M-gas block before the data-availability footprint limit (devnet) | 723 | 1,644 |
 | Sustained on the devnet at 200 ms blocks | about 3,600 per second | about 8,200 per second |
-| Transaction data on disk per transfer (devnet) | 1,726 bytes | 824 bytes |
+| Transaction data on disk per transfer (devnet) | about 1,756 bytes | about 850 bytes |
 
 - **No system contract with access control is needed.** A PQ address is the hash of the key, so a stored
   `address -> key` entry checks itself: anyone may register any key and nobody can register a wrong one.
@@ -156,7 +156,7 @@ at 47 ms.
 | Block building | no worse | 8.5 ms (Falcon-512) against 11.5 ms (secp256k1) at 1,000 TPS |
 | Block and gossip size | 10 to 70 times larger | 458 KB mean, 801 KB max per 200 ms block at 2,000 Falcon-512 TPS |
 | L1 data | 18 times (Falcon-512), 89 times (leanSPHINCS) | the first limit reached |
-| History storage | 15.5 GB per day (Falcon-512) or 71 GB (leanSPHINCS) per 100 TPS, measured on disk | against 2.7 GB for named secp256k1 Base transactions |
+| History storage | 15.9 GB per day (Falcon-512), 8.1 GB with registered keys, or 71 GB (leanSPHINCS) per 100 TPS, measured on disk | against 2.7 GB for named secp256k1 Base transactions |
 | Follower catching up | no problem seen | 246 blocks of 2,000 Falcon-512 TPS (100 MB) caught up in 2.85 s after a restart |
 | Client signing | leanSPHINCS 127 ms | the load generator, not the chain, capped leanSPHINCS at about 95 TPS |
 

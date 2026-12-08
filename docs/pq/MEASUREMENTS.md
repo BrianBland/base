@@ -298,7 +298,8 @@ registered-key runs each sender registered its key during setup and then sent si
   behind: about a quarter of the slot at 1,470 transfers per block.
 - Blocks at the ceiling are about 1.2 MB every 200 ms, the same size as full-form blocks at their ceiling.
 - Bytes per transaction in blocks fell from 1,668 to 777.
-- Transaction data on disk: 1,726 bytes per full-form transfer and 824 per registered-key transfer.
+- Transaction data on disk: about 1,756 bytes per full-form transfer and about 850 per registered-key
+  transfer (section 9).
 - L1 fell far behind in every run, as before (693 of 3,725 blocks safe at the end).
 
 ### With the batcher's data throttle as configured
@@ -408,12 +409,17 @@ data in static files, which are not compressed.
 
 | Transfer | Raw bytes | Transaction file bytes per transaction | All static files, bytes per transaction | At 100 TPS, per day |
 |---|---|---|---|---|
-| named secp256k1 | 166 | 240 | 313 | 2.7 GB |
-| Falcon-512 | 1,667 | 1,726 | 1,800 | 15.5 GB |
+| named secp256k1 | 166 | 243 | 317 | 2.7 GB |
+| Falcon-512 | 1,667 | 1,756 | 1,820 to 1,850 | 15.9 GB |
+| Falcon-512, key registered | 770 | about 850 | about 940 | 8.1 GB |
 | leanSPHINCS | 7,876 | about 8,030 | about 8,210 | 71 GB |
 
-The secp256k1 row is a named Base transaction, not an EIP-1559 one (112 bytes). The leanSPHINCS row is from
-2,980 transactions, after subtracting an estimate for 359 small funding transactions, so it is approximate.
+Each figure is the file growth over a run divided by the transfers confirmed in it (four Falcon-512 runs,
+five registered-key runs, one each of the others). The secp256k1 row is a named Base transaction, not an
+EIP-1559 one (112 bytes). The registered-key and leanSPHINCS rows subtract an estimate for the setup
+transactions in the same blocks (funding, and 400 registrations per registered-key run), so they are
+approximate. An earlier version of this table gave 1,726 and 1,800 bytes and 15.5 GB for Falcon-512: it
+had divided by a count that included the small funding transactions.
 
 ### Follower catching up after a restart
 
