@@ -197,6 +197,7 @@ impl PqSecurityUpgrade {
         chain_id: u64,
         peers: PqPeerBook,
     ) -> Result<Self, noise::Error> {
+        peers.pin_all(&config.pins);
         Ok(Self {
             noise: noise::Config::new(keypair)?,
             identity: config.identity,

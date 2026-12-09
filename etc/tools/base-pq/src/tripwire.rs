@@ -38,6 +38,10 @@ impl Tripwire {
     /// Checks the keys: `admin` is the activation admin and `funder` a funded secp256k1 key.
     pub fn new(rpc: Rpc, admin: PlaygroundKey, funder: PlaygroundKey) -> Result<Self> {
         funder.secp256k1()?;
+        ensure!(
+            matches!(admin.scheme().name(), "falcon512" | "leansphincs" | "slh-dsa-sha2-128s"),
+            "admin key must use a post-quantum scheme (falcon512, leansphincs, or slh-dsa-sha2-128s)"
+        );
         Ok(Self { rpc, admin, funder })
     }
 

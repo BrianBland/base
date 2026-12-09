@@ -49,7 +49,7 @@ pub struct PqExpectation {
 /// the connection ever reached the swarm.
 #[derive(Debug, Clone)]
 pub struct PqPeerBook {
-    pinned: Arc<HashMap<PeerId, B256>>,
+    pinned: Arc<Mutex<HashMap<PeerId, B256>>>,
     pending: Arc<Mutex<HashMap<PeerId, PqExpectation>>>,
     settled: Arc<Mutex<LruCache<PeerId, PqExpectation>>>,
     leases: Arc<Mutex<HashMap<PeerId, BTreeMap<u64, PqPeer>>>>,
@@ -77,7 +77,7 @@ impl PqPeerBook {
     /// A book that requires each pinned peer to authenticate its pinned `PqNodeId`.
     pub fn with_pins(pinned: HashMap<PeerId, B256>) -> Self {
         Self {
-            pinned: Arc::new(pinned),
+            pinned: Arc::new(Mutex::new(pinned)),
             pending: Default::default(),
             settled: Arc::new(Mutex::new(LruCache::new(Self::MAX_EXPECTATIONS))),
             leases: Default::default(),
@@ -85,12 +85,55 @@ impl PqPeerBook {
         }
     }
 
+    /// Installs static/trusted `pins` that cannot be overwritten or evicted by discovery.
+    pub fn pin_all(&self, pins: &HashMap<PeerId, B256>) {
+        if pins.is_empty() {
+            return;
+        }
+        let mut pinned = Self::lock(&self.pinned);
+        let (mut pending, mut settled) = (Self::lock(&self.pending), Self::lock(&self.settled));
+        for (&peer, &node_id) in pins {
+            pinned.insert(peer, node_id);
+            pending.remove(&peer);
+            settled.pop(&peer);
+        }
+    }
+
+    /// Promotes any remembered settled expectation for `peer` into `pending` when starting a dial.
+    pub fn promote(&self, peer: PeerId) {
+        if Self::lock(&self.pinned).contains_key(&peer) {
+            return;
+        }
+        let (mut pending, mut settled) = (Self::lock(&self.pending), Self::lock(&self.settled));
+        if !pending.contains_key(&peer)
+            && let Some(expectation) = settled.pop(&peer)
+        {
+            pending.insert(peer, expectation);
+        }
+    }
+
+    /// Updates an already-pending dial's expectation if `enr_seq` is newer.
+    pub fn update_pending(&self, peer: PeerId, node_id: B256, enr_seq: u64) -> bool {
+        if Self::lock(&self.pinned).contains_key(&peer) {
+            return false;
+        }
+        let mut pending = Self::lock(&self.pending);
+        let Some(current) = pending.get_mut(&peer) else {
+            return false;
+        };
+        if current.enr_seq < enr_seq {
+            *current = PqExpectation { node_id, enr_seq };
+            return true;
+        }
+        current.enr_seq == enr_seq && current.node_id == node_id
+    }
+
     /// Records that `peer`'s ENR with sequence number `enr_seq` advertised `node_id`, pending
     /// until [`Self::settle`]. Returns `false`, changing nothing, if `peer` is pinned, a newer ENR
     /// was already recorded, or an ENR with the same sequence number advertised a different
     /// `PqNodeId`.
     pub fn expect(&self, peer: PeerId, node_id: B256, enr_seq: u64) -> bool {
-        if self.pinned.contains_key(&peer) {
+        if Self::lock(&self.pinned).contains_key(&peer) {
             return false;
         }
         let (mut pending, settled) = (Self::lock(&self.pending), Self::lock(&self.settled));
@@ -155,7 +198,8 @@ impl PqPeerBook {
         pending: &HashMap<PeerId, PqExpectation>,
         settled: &LruCache<PeerId, PqExpectation>,
     ) -> Option<B256> {
-        self.pinned.get(peer).copied().or_else(|| {
+        let pinned = Self::lock(&self.pinned).get(peer).copied();
+        pinned.or_else(|| {
             pending.get(peer).or_else(|| settled.peek(peer)).map(|expectation| expectation.node_id)
         })
     }

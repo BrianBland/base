@@ -414,6 +414,11 @@ where
     fn dial_expecting(&mut self, addr: Multiaddr, expectation: Option<PqExpectation>) {
         // Check if we're allowed to dial the address.
         if let Err(connect_error) = self.connection_gate.can_connect_outbound(&addr) {
+            if let crate::ConnectionError::AlreadyDialing { peer_id } = connect_error
+                && let (Some(pq_peers), Some(expectation)) = (&self.pq_peers, expectation)
+            {
+                pq_peers.update_pending(peer_id, expectation.node_id, expectation.enr_seq);
+            }
             debug!(target: "gossip", ?connect_error, "unable to dial peer");
             return;
         }
@@ -433,8 +438,11 @@ where
         // Let the gate know we are dialing the address.
         // Note: libp2p-dns will automatically resolve DNS multiaddrs at the transport layer.
         self.connection_gate.dialing(&addr);
-        if let (Some(pq_peers), Some(expectation)) = (&self.pq_peers, expectation) {
-            pq_peers.expect(peer_id, expectation.node_id, expectation.enr_seq);
+        if let Some(pq_peers) = &self.pq_peers {
+            pq_peers.promote(peer_id);
+            if let Some(expectation) = expectation {
+                pq_peers.expect(peer_id, expectation.node_id, expectation.enr_seq);
+            }
         }
 
         let dial_opts = DialOpts::peer_id(peer_id)
@@ -616,9 +624,11 @@ where
                 return self.handle_gossip_event(behavior_event);
             }
             SwarmEvent::ConnectionEstablished { peer_id, connection_id, endpoint, .. } => {
-                self.connection_gate.remove_dial(&peer_id);
-                if let Some(pq_peers) = &self.pq_peers {
-                    pq_peers.settle(&peer_id);
+                if endpoint.is_dialer() {
+                    self.connection_gate.remove_dial(&peer_id);
+                    if let Some(pq_peers) = &self.pq_peers {
+                        pq_peers.settle(&peer_id);
+                    }
                 }
 
                 if endpoint.is_listener() {

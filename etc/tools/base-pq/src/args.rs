@@ -486,9 +486,11 @@ impl Cli {
             }
             Command::Tripwire { rpc, admin_scheme, admin_seed, funder_key } => {
                 ensure!(
-                    admin_scheme.0 != PlaygroundScheme::Secp256k1,
-                    "--admin-scheme must be post-quantum: a secp256k1 admin cannot act once the \
-                     tripwire is active"
+                    matches!(
+                        admin_scheme.0.name(),
+                        "falcon512" | "leansphincs" | "slh-dsa-sha2-128s"
+                    ),
+                    "--admin-scheme must be post-quantum (falcon512, leansphincs, or slh-dsa-sha2-128s)"
                 );
                 let admin = Self::key(admin_scheme, &admin_seed)?;
                 let funder = Self::key(Scheme(PlaygroundScheme::Secp256k1), &funder_key)?;

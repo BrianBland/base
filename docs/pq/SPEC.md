@@ -598,14 +598,14 @@ stream:
 1. Initiator sends `Init { nonce_i(32), mlkem768_ek(1184), pq_node_id_i(32) }`.
 2. Responder encapsulates `(mlkem768_ct(1088), shared_secret(32))`, computes the transcript hash
    `th = SHA256("base:pq-transport:v1" || chain_id(8 BE) || len_u16_be(initiator_peer_id_bytes) || initiator_peer_id_bytes || len_u16_be(responder_peer_id_bytes) || responder_peer_id_bytes || nonce_i(32) || nonce_r(32) || mlkem768_ek(1184) || mlkem768_ct(1088) || pq_node_id_i(32) || pq_node_id_r(32))`,
-   signs `SHA256(th || "responder")`, and sends `Resp { nonce_r(32), mlkem768_ct(1088), identity_bundle_r, sig_r }` (`identity_bundle` is `0x01 || falcon_pk(897) || falcon_sig(666)` for direct Falcon-512 or `0x10 || EpochSignature` under `"base:p2p-epoch-cert:v1"` for hash-based schemes).
-3. Initiator decapsulates `shared_secret`, verifies `identity_bundle_r` (matching `pq_node_id_r` and `SHA256(th || "responder")`), signs `SHA256(th || "initiator")`, and sends `Confirm { identity_bundle_i, sig_i }`.
+   signs `SHA256(th || "responder")`, and sends `Resp { nonce_r(32), mlkem768_ct(1088), identity_bundle_r }` (`identity_bundle` embeds both key and signature: `0x01 || falcon_pk(897) || falcon_sig(666)` for direct Falcon-512, or `0x10 || EpochSignature` under `"base:p2p-epoch-cert:v1"` for hash-based schemes).
+3. Initiator decapsulates `shared_secret`, verifies `identity_bundle_r` (matching `pq_node_id_r` and `SHA256(th || "responder")`), signs `SHA256(th || "initiator")`, and sends `Confirm { identity_bundle_i }`.
 4. Both sides derive directional `ChaCha20-Poly1305` 32-byte keys and 4-byte IV prefixes via `HKDF-SHA256` from `shared_secret` salted with `th` (`info = "i2r"` / `"r2i"`), wrapping all subsequent `Yamux` traffic in length-prefixed AEAD records (2-byte BE plaintext length `1..=16384`, authenticated header + sequence number, monotonic 64-bit counter nonces refusing wraparound, plus an authenticated zero-length close record on clean shutdown). Confidentiality holds if *either* `X25519` (outer Noise) or `ML-KEM-768` (inner tunnel) remains unbroken.
 
 When `--p2p.pq-required` is false, a node negotiates `/base/pq-transport/1` when both peers support it and falls back to plain Noise passthrough *only* when the remote peer did not advertise a `"pq"` locator in its ENR or static/trusted pin (a peer that advertised `"pq"` cannot downgrade to plain Noise); when `--p2p.pq-required` is true, fallback is disabled and unauthenticated peers fail the upgrade.
 
 **Discovery (`discv5` ENR locator).** When a PQ peer identity is configured, `LocalNode` writes a 33-byte
-custom ENR entry `"pq" = scheme_id(1) || PqNodeId(32)` (~197 bytes total for an IPv4 Base ENR, within the
+custom ENR entry `"pq" = scheme_id(1) || PqNodeId(32)` (194 bytes total for an IPv4 Base ENR and 209 bytes for IPv6, within the
 300-byte ENR v4 cap). When `--p2p.pq-required` is set, discovery filters out ENRs lacking a well-formed
 `"pq"` entry, and the `/base/pq-transport/1` upgrade verifies that the peer's authenticated `PqNodeId`
 matches any expected `"pq"` hint associated with that `PeerId`. **Residual classical surface:** `discv5`
