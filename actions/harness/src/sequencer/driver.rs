@@ -172,9 +172,8 @@ impl<E: SequencerEngineBackend> L2Sequencer<E> {
         };
         let payload_hash = payload.payload_hash();
         let timestamp = block.header.timestamp;
-        let pq_block_signing_active = self
-            .rollup_config
-            .is_feature_active_cascading(BaseFeature::PqBlockSigning, timestamp);
+        let pq_block_signing_active =
+            self.rollup_config.is_feature_active_cascading(BaseFeature::PqBlockSigning, timestamp);
         // A post-quantum signer produces no signature before PQ block signing is active.
         let Some(signature) = signer
             .sign_block(

@@ -168,8 +168,17 @@ impl TestGossipTransport {
                 let timestamp = envelope.payload.timestamp();
                 self.pq_rollup_config.as_ref().is_some_and(|config| {
                     config.is_feature_active_cascading(BaseFeature::PqBlockSigning, timestamp)
-                }) && signature.certificate.root_scheme.address(&signature.certificate.root_public_key) == signer
-                    && signature.verify(base_common_pq::EpochCertificate::BLOCK_DOMAIN, chain_id, timestamp, &msg)
+                }) && signature
+                    .certificate
+                    .root_scheme
+                    .address(&signature.certificate.root_public_key)
+                    == signer
+                    && signature.verify(
+                        base_common_pq::EpochCertificate::BLOCK_DOMAIN,
+                        chain_id,
+                        timestamp,
+                        &msg,
+                    )
             }
         }
     }
