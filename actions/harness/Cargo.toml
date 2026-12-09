@@ -44,6 +44,7 @@ alloy-rpc-types-engine = { workspace = true, features = ["std"] }
 base-common-network.workspace = true
 base-common-rpc-types-engine = { workspace = true, features = ["std"] }
 base-common-consensus = { workspace = true, features = ["std", "evm"] }
+base-common-pq = { workspace = true, features = ["std"] }
 
 # base
 base-runtime.workspace = true
@@ -92,7 +93,6 @@ libp2p = { workspace = true, features = ["gossipsub"] }
 alloy-sol-types = { workspace = true, features = ["std"] }
 
 # base
-base-common-pq.workspace = true
 base-common-evm.workspace = true
 base-common-precompiles.workspace = true
 base-precompile-storage.workspace = true

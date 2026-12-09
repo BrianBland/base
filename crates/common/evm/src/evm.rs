@@ -2,6 +2,7 @@ use core::ops::{Deref, DerefMut};
 
 use alloy_evm::{Database as AlloyDatabase, Evm, EvmEnv, precompiles::PrecompilesMap};
 use alloy_primitives::{Address, Bytes};
+use base_common_precompiles::{Secp256k1Tripwire, Secp256k1TripwireSwitch};
 use revm::{
     Database as RevmDatabase, DatabaseCommit, ExecuteCommitEvm, ExecuteEvm, InspectCommitEvm,
     InspectEvm, InspectSystemCallEvm, Inspector, SystemCallEvm,
@@ -25,8 +26,8 @@ use revm::{
 #[cfg(feature = "std")]
 use crate::TxBaseExecutor;
 use crate::{
-    BaseContext, BaseHaltReason, BaseSpecId, BaseTransaction, BaseTransactionError, BaseTxTr,
-    handler::BaseHandler,
+    BaseContext, BaseFeature, BaseHaltReason, BaseSpecId, BaseTransaction, BaseTransactionError,
+    BaseTxTr, handler::BaseHandler,
 };
 
 /// Type alias for the inner [`RevmEvm`] parameterized with Base-specific context and fixed
@@ -59,12 +60,16 @@ pub struct BaseEvm<DB: RevmDatabase, I, P = PrecompilesMap> {
     /// Whether to invoke the [`Inspector`] on each [`Evm::transact`] call.
     pub(crate) inspect: bool,
     /// Whether the chain-wide `secp256k1` tripwire is tripped for this EVM's block
-    /// (`docs/pq/SPEC.md` section 8.3). Fixed when the EVM is created, from the parent
-    /// state, so a latch set by one of the block's transactions affects only later blocks.
-    pub(crate) secp256k1_disabled: bool,
-    /// The error the tripwire latch read failed with, returned by the next transaction.
-    /// [`Self::secp256k1_disabled`] is then `true`, so nothing runs with the tripwire
-    /// wrongly untripped.
+    /// (`docs/pq/SPEC.md` section 8.3), shared with the precompiles installed for it. Resolved
+    /// from the parent state when the EVM is built and on [`ExecuteEvm::set_block`], so a latch
+    /// set by one of the block's transactions affects only later blocks.
+    pub(crate) secp256k1_tripwire: Secp256k1TripwireSwitch,
+    /// Timestamp from which the chain-wide `secp256k1` tripwire is scheduled, if any.
+    pub(crate) secp256k1_tripwire_time: Option<u64>,
+    /// Whether the tripwire latch could not be read for this EVM's block. Every transaction and
+    /// system call then fails until the latch is resolved again on readable state.
+    pub(crate) secp256k1_latch_unreadable: bool,
+    /// The database error the latch read failed with, returned by the first refused call.
     pub(crate) secp256k1_latch_error: Option<DB::Error>,
 }
 
@@ -73,32 +78,66 @@ impl<DB: RevmDatabase, I, P> BaseEvm<DB, I, P> {
     ///
     /// Prefer [`crate::Builder::build_base`] or [`crate::Builder::build_with_inspector`]
     /// to construct from a [`BaseContext`] directly.
-    pub const fn new(inner: InnerEvm<DB, I, P>, inspect: bool) -> Self {
-        Self { inner, inspect, secp256k1_disabled: false, secp256k1_latch_error: None }
+    pub fn new(inner: InnerEvm<DB, I, P>, inspect: bool) -> Self {
+        Self {
+            inner,
+            inspect,
+            secp256k1_tripwire: Secp256k1TripwireSwitch::default(),
+            secp256k1_tripwire_time: None,
+            secp256k1_latch_unreadable: false,
+            secp256k1_latch_error: None,
+        }
     }
 
-    /// Returns this EVM with the chain-wide `secp256k1` tripwire state of its block: whether
-    /// it is tripped, or the error reading the latch failed with, which the next transaction
-    /// returns. Its precompiles must have been installed for the same state.
-    pub fn with_secp256k1_tripwire(mut self, secp256k1_disabled: Result<bool, DB::Error>) -> Self {
-        match secp256k1_disabled {
-            Ok(disabled) => self.secp256k1_disabled = disabled,
-            Err(error) => {
-                self.secp256k1_disabled = true;
-                self.secp256k1_latch_error = Some(error);
-            }
-        }
+    /// The error of a call refused because the tripwire latch could not be read.
+    pub const SECP256K1_LATCH_UNREADABLE: &'static str = "secp256k1 tripwire latch is unreadable";
+
+    /// Returns this EVM with the chain-wide `secp256k1` tripwire of its block resolved from its
+    /// database, which must hold the block's parent state, and the chain's scheduled tripwire
+    /// time `secp256k1_tripwire_time`. `secp256k1_tripwire` is shared with the precompiles
+    /// installed for this EVM, if any, so they follow the same state.
+    pub fn with_secp256k1_tripwire(
+        mut self,
+        secp256k1_tripwire: Secp256k1TripwireSwitch,
+        secp256k1_tripwire_time: Option<u64>,
+    ) -> Self {
+        self.secp256k1_tripwire = secp256k1_tripwire;
+        self.secp256k1_tripwire_time = secp256k1_tripwire_time;
+        self.resolve_secp256k1_tripwire();
         self
     }
 
-    /// Whether the chain-wide `secp256k1` tripwire is tripped for this EVM's block.
-    pub const fn secp256k1_disabled(&self) -> bool {
-        self.secp256k1_disabled
+    /// Resolves the tripwire for the current block from the database, which must hold the
+    /// block's parent state. A failed latch read trips the tripwire and refuses every later
+    /// transaction and system call until a later resolution reads the latch.
+    fn resolve_secp256k1_tripwire(&mut self) {
+        let ctx = &mut self.inner.ctx;
+        let timestamp: u64 = ctx.block.timestamp.saturating_to();
+        let resolved = Secp256k1Tripwire::is_disabled(
+            ctx.cfg.spec.is_feature_enabled(BaseFeature::PqSecp256k1Tripwire),
+            self.secp256k1_tripwire_time.is_some_and(|scheduled| timestamp >= scheduled),
+            |address, slot| ctx.journaled_state.database.storage(address, slot),
+        );
+        self.secp256k1_tripwire.set_disabled(resolved.as_ref().map_or(true, |disabled| *disabled));
+        self.secp256k1_latch_unreadable = resolved.is_err();
+        self.secp256k1_latch_error = resolved.err();
     }
 
-    /// Returns the error reading the tripwire latch failed with, once.
-    fn take_secp256k1_latch_error(&mut self) -> Result<(), BaseEvmError<DB>> {
-        self.secp256k1_latch_error.take().map_or(Ok(()), |error| Err(EVMError::Database(error)))
+    /// Whether the chain-wide `secp256k1` tripwire is tripped for this EVM's block.
+    pub fn secp256k1_disabled(&self) -> bool {
+        self.secp256k1_tripwire.is_disabled()
+    }
+
+    /// Refuses the call while the tripwire latch of this EVM's block is unreadable: the first
+    /// refusal returns the database error, later ones [`Self::SECP256K1_LATCH_UNREADABLE`].
+    fn ensure_secp256k1_latch_readable(&mut self) -> Result<(), BaseEvmError<DB>> {
+        if !self.secp256k1_latch_unreadable {
+            return Ok(());
+        }
+        Err(self.secp256k1_latch_error.take().map_or_else(
+            || EVMError::Custom(Self::SECP256K1_LATCH_UNREADABLE.into()),
+            EVMError::Database,
+        ))
     }
 
     /// The handler for a transaction of this EVM's block.
@@ -106,8 +145,8 @@ impl<DB: RevmDatabase, I, P> BaseEvm<DB, I, P> {
         &mut self,
     ) -> Result<BaseHandler<Self, BaseEvmError<DB>, EthFrame<EthInterpreter>>, BaseEvmError<DB>>
     {
-        self.take_secp256k1_latch_error()?;
-        Ok(BaseHandler::new().with_secp256k1_disabled(self.secp256k1_disabled))
+        self.ensure_secp256k1_latch_readable()?;
+        Ok(BaseHandler::new().with_secp256k1_disabled(self.secp256k1_disabled()))
     }
 
     /// Returns a reference to the underlying [`BaseContext`].
@@ -131,7 +170,9 @@ impl<DB: RevmDatabase, I, P> BaseEvm<DB, I, P> {
         BaseEvm {
             inner: self.inner.with_inspector(inspector),
             inspect: self.inspect,
-            secp256k1_disabled: self.secp256k1_disabled,
+            secp256k1_tripwire: self.secp256k1_tripwire,
+            secp256k1_tripwire_time: self.secp256k1_tripwire_time,
+            secp256k1_latch_unreadable: self.secp256k1_latch_unreadable,
             secp256k1_latch_error: self.secp256k1_latch_error,
         }
     }
@@ -254,8 +295,11 @@ where
     type Error = EVMError<DB::Error, BaseTransactionError>;
     type ExecutionResult = ExecutionResult<BaseHaltReason>;
 
+    /// Moves this EVM to `block` and resolves its `secp256k1` tripwire from the database,
+    /// which must then hold `block`'s parent state.
     fn set_block(&mut self, block: Self::Block) {
         self.inner.ctx.set_block(block);
+        self.resolve_secp256k1_tripwire();
     }
 
     fn transact_one(&mut self, tx: Self::Tx) -> Result<Self::ExecutionResult, Self::Error> {
@@ -355,6 +399,7 @@ where
         system_contract_address: Address,
         data: Bytes,
     ) -> Result<Self::ExecutionResult, Self::Error> {
+        self.ensure_secp256k1_latch_readable()?;
         self.inner.ctx.set_tx(<BaseContext<DB> as ContextTr>::Tx::new_system_tx_with_caller(
             caller,
             system_contract_address,
@@ -385,6 +430,7 @@ where
         system_contract_address: Address,
         data: Bytes,
     ) -> Result<Self::ExecutionResult, Self::Error> {
+        self.ensure_secp256k1_latch_readable()?;
         self.inner.ctx.set_tx(<BaseContext<DB> as ContextTr>::Tx::new_system_tx_with_caller(
             caller,
             system_contract_address,
@@ -459,7 +505,7 @@ where
         // deferred until the path is reachable via RPC; until then Base transactions
         // produce no inspector output.
         if tx.is_base_tx() {
-            self.take_secp256k1_latch_error()?;
+            self.ensure_secp256k1_latch_readable()?;
             #[cfg(feature = "std")]
             {
                 // Read-only RPC simulation (`eth_estimateGas` / `eth_call`):

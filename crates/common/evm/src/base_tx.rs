@@ -2013,7 +2013,7 @@ mod tests {
     };
     use base_common_pq::{PqScheme, PqSigner};
     use base_common_pq_recovery::test_utils::RecoveryFixture;
-    use base_common_precompiles::ITransactionContext;
+    use base_common_precompiles::{ITransactionContext, Secp256k1TripwireSwitch};
     use k256::ecdsa::SigningKey;
     use revm::{
         Database,
@@ -2288,8 +2288,9 @@ mod tests {
             base_execution_base_tx::TxAuthError::Secp256k1Disabled,
         ));
 
-        let mut evm = evm_with(U256::from(10u64).pow(U256::from(18u64)), sender)
-            .with_secp256k1_tripwire(Ok(true));
+        let mut evm = evm_with(U256::from(10u64).pow(U256::from(18u64)), sender);
+        evm.ctx_mut().cfg.spec = BaseSpecId::new(BaseUpgrade::Zenith);
+        let mut evm = evm.with_secp256k1_tripwire(Secp256k1TripwireSwitch::default(), Some(0));
         assert_eq!(evm.transact_raw(into_base_tx(&signed)).unwrap_err(), disabled);
         assert_eq!(evm.ctx_mut().journal_mut().load_account(sender).unwrap().info.nonce, 0);
 

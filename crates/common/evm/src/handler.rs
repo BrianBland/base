@@ -141,10 +141,12 @@ where
             return Err(BaseTransactionError::MissingEnvelopedTx.into());
         }
 
-        // Unsigned simulations (nonce check disabled) carry no signature to reject.
+        // Unsigned simulations (nonce check disabled) carry no transaction signature to reject,
+        // but EIP-7702 authorizations are `secp256k1`-signed even then.
         if self.secp256k1_disabled
-            && !ctx.cfg().is_nonce_check_disabled()
-            && (tx_type <= Self::LAST_CLASSICAL_TX_TYPE || tx.authorization_list_len() > 0)
+            && (tx.authorization_list_len() > 0
+                || (tx_type <= Self::LAST_CLASSICAL_TX_TYPE
+                    && !ctx.cfg().is_nonce_check_disabled()))
         {
             return Err(BaseTransactionError::base_tx(Self::SECP256K1_DISABLED).into());
         }

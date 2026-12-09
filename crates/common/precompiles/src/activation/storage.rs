@@ -101,10 +101,16 @@ impl ActivationRegistryStorage<'_> {
         self.set_activated(feature, true, admin_config)
     }
 
-    /// Deactivates the feature. A one-way latch
-    /// ([`ActivationFeature::Secp256k1Tripwire`]) cannot be deactivated by anyone.
-    pub fn deactivate(&mut self, feature: B256, admin_config: ActivationAdminConfig) -> Result<()> {
-        if feature == ActivationFeature::Secp256k1Tripwire.id() {
+    /// Deactivates the feature. Once the `PqSecp256k1Tripwire` upgrade feature is active
+    /// (`tripwire_feature_active`), the [`ActivationFeature::Secp256k1Tripwire`] latch is one-way
+    /// and cannot be deactivated by anyone; before it, that key is an ordinary feature.
+    pub fn deactivate(
+        &mut self,
+        feature: B256,
+        admin_config: ActivationAdminConfig,
+        tripwire_feature_active: bool,
+    ) -> Result<()> {
+        if tripwire_feature_active && feature == ActivationFeature::Secp256k1Tripwire.id() {
             return Err(BasePrecompileError::revert(IActivationRegistry::IrreversibleFeature {
                 feature,
             }));
@@ -266,7 +272,7 @@ mod tests {
             let mut registry = ActivationRegistryStorage::new(ctx);
             match transition {
                 Transition::Activate => registry.activate(FEATURE, STATIC_ADMIN_CONFIG),
-                Transition::Deactivate => registry.deactivate(FEATURE, STATIC_ADMIN_CONFIG),
+                Transition::Deactivate => registry.deactivate(FEATURE, STATIC_ADMIN_CONFIG, true),
             }
         })
     }
@@ -299,7 +305,7 @@ mod tests {
     fn deactivate_feature(storage: &mut HashMapStorageProvider) -> Result<()> {
         storage.set_caller(ADMIN);
         StorageCtx::enter(storage, |ctx| {
-            ActivationRegistryStorage::new(ctx).deactivate(FEATURE, STATIC_ADMIN_CONFIG)
+            ActivationRegistryStorage::new(ctx).deactivate(FEATURE, STATIC_ADMIN_CONFIG, true)
         })
     }
 
@@ -333,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn secp256k1_tripwire_is_a_one_way_latch() {
+    fn secp256k1_tripwire_is_a_one_way_latch_once_its_upgrade_feature_is_active() {
         let tripwire = ActivationFeature::Secp256k1Tripwire.id();
         let mut storage = HashMapStorageProvider::new(1);
         storage.set_caller(ADMIN);
@@ -343,12 +349,25 @@ mod tests {
         StorageCtx::enter(&mut storage, |ctx| {
             let mut registry = ActivationRegistryStorage::new(ctx);
             assert_eq!(
-                registry.deactivate(tripwire, STATE_ADMIN_CONFIG),
+                registry.deactivate(tripwire, STATE_ADMIN_CONFIG, true),
                 Err(irreversible.clone())
             );
             registry.activate(tripwire, STATE_ADMIN_CONFIG).unwrap();
-            assert_eq!(registry.deactivate(tripwire, STATE_ADMIN_CONFIG), Err(irreversible));
+            assert_eq!(registry.deactivate(tripwire, STATE_ADMIN_CONFIG, true), Err(irreversible));
             assert!(registry.is_activated(tripwire).unwrap());
+        });
+    }
+
+    #[test]
+    fn secp256k1_tripwire_key_is_an_ordinary_feature_before_its_upgrade_feature() {
+        let tripwire = ActivationFeature::Secp256k1Tripwire.id();
+        let mut storage = HashMapStorageProvider::new(1);
+        storage.set_caller(ADMIN);
+        StorageCtx::enter(&mut storage, |ctx| {
+            let mut registry = ActivationRegistryStorage::new(ctx);
+            registry.activate(tripwire, STATE_ADMIN_CONFIG).unwrap();
+            registry.deactivate(tripwire, STATE_ADMIN_CONFIG, false).unwrap();
+            assert!(!registry.is_activated(tripwire).unwrap());
         });
     }
 

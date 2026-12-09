@@ -1,10 +1,13 @@
 //! The optional chain-wide `secp256k1` and `ecrecover` tripwire (`docs/pq/SPEC.md` section 8.3).
 
+use alloc::rc::Rc;
+use core::cell::Cell;
+
 use alloy_evm::precompiles::DynPrecompile;
 use alloy_primitives::{Address, Bytes, U256};
 use revm::precompile::{
-    EthPrecompileOutput, EthPrecompileResult, PrecompileFn, PrecompileHalt, PrecompileId,
-    PrecompileResult, call_eth_precompile, u64_to_address,
+    EthPrecompileOutput, EthPrecompileResult, PrecompileHalt, PrecompileId, call_eth_precompile,
+    secp256k1, u64_to_address,
 };
 
 use crate::{ActivationFeature, ActivationRegistryStorage};
@@ -28,23 +31,26 @@ impl Secp256k1Tripwire {
     /// Address of the `ecrecover` precompile.
     pub const ECRECOVER_ADDRESS: Address = u64_to_address(1);
 
+    /// The `ecrecover` precompile of a block where `PqSecp256k1Tripwire` is active: standard
+    /// `ECRECOVER` while `tripwire` is untripped, [`Self::disabled_ecrecover`] once it is.
+    ///
+    /// It is stateful, so Reth's cross-block precompile cache, keyed only by address, spec and
+    /// input, never caches it: the same input recovers a signer before the latch is set and
+    /// nothing after it, under the same spec.
+    pub fn ecrecover_precompile(tripwire: Secp256k1TripwireSwitch) -> DynPrecompile {
+        DynPrecompile::new_stateful(PrecompileId::EcRec, move |input| {
+            let run = if tripwire.is_disabled() {
+                Self::disabled_ecrecover
+            } else {
+                secp256k1::ec_recover_run
+            };
+            Ok(call_eth_precompile(run, input.data, input.gas, input.reservoir))
+        })
+    }
+
     /// The `ecrecover` precompile once the tripwire is tripped: it charges
     /// [`Self::ECRECOVER_GAS`] and returns empty output, `ECRECOVER`'s invalid-signature result,
     /// without any elliptic-curve work.
-    pub fn disabled_ecrecover_precompile() -> DynPrecompile {
-        DynPrecompile::from((PrecompileId::EcRec, Self::run_disabled_ecrecover as PrecompileFn))
-    }
-
-    /// Runs the disabled `ecrecover` precompile.
-    pub fn run_disabled_ecrecover(
-        input: &[u8],
-        gas_limit: u64,
-        reservoir: u64,
-    ) -> PrecompileResult {
-        Ok(call_eth_precompile(Self::disabled_ecrecover, input, gas_limit, reservoir))
-    }
-
-    /// The disabled `ecrecover` as an Ethereum precompile function.
     pub const fn disabled_ecrecover(_input: &[u8], gas_limit: u64) -> EthPrecompileResult {
         if gas_limit < Self::ECRECOVER_GAS {
             return Err(PrecompileHalt::OutOfGas);
@@ -78,6 +84,30 @@ impl Secp256k1Tripwire {
     }
 }
 
+/// Whether the `secp256k1` tripwire is tripped for the block an EVM is executing, shared by
+/// the EVM and the precompiles installed for it so both follow the EVM to a new block.
+///
+/// Clones share one state. It is not `Send`: an EVM and its precompiles live on one thread.
+#[derive(Debug, Clone, Default)]
+pub struct Secp256k1TripwireSwitch(Rc<Cell<bool>>);
+
+impl Secp256k1TripwireSwitch {
+    /// A switch that is tripped when `disabled`.
+    pub fn new(disabled: bool) -> Self {
+        Self(Rc::new(Cell::new(disabled)))
+    }
+
+    /// Whether `secp256k1` is disabled.
+    pub fn is_disabled(&self) -> bool {
+        self.0.get()
+    }
+
+    /// Sets whether `secp256k1` is disabled, for every clone of this switch.
+    pub fn set_disabled(&self, disabled: bool) {
+        self.0.set(disabled);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use core::convert::Infallible;
@@ -86,13 +116,14 @@ mod tests {
 
     #[test]
     fn disabled_ecrecover_charges_the_base_cost_and_recovers_nothing() {
-        let output = Secp256k1Tripwire::run_disabled_ecrecover(&[0xab; 128], 3_000, 0).unwrap();
-        assert!(output.halt_reason().is_none());
-        assert_eq!(output.gas_used, Secp256k1Tripwire::ECRECOVER_GAS);
-        assert!(output.bytes.is_empty());
-
-        let starved = Secp256k1Tripwire::run_disabled_ecrecover(&[], 2_999, 0).unwrap();
-        assert_eq!(starved.halt_reason(), Some(&PrecompileHalt::OutOfGas));
+        assert_eq!(
+            Secp256k1Tripwire::disabled_ecrecover(&[0xab; 128], 3_000),
+            Ok(EthPrecompileOutput::new(Secp256k1Tripwire::ECRECOVER_GAS, Bytes::new()))
+        );
+        assert_eq!(
+            Secp256k1Tripwire::disabled_ecrecover(&[], 2_999),
+            Err(PrecompileHalt::OutOfGas)
+        );
     }
 
     #[test]

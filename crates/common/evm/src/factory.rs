@@ -1,6 +1,6 @@
 use alloy_evm::{Database, EvmEnv, EvmFactory, precompiles::PrecompilesMap};
 use alloy_primitives::Address;
-use base_common_precompiles::Secp256k1Tripwire;
+use base_common_precompiles::Secp256k1TripwireSwitch;
 use revm::{
     Context, Inspector,
     context::{BlockEnv, DBErrorMarker, TxEnv},
@@ -9,8 +9,8 @@ use revm::{
 };
 
 use crate::{
-    BaseContext, BaseEvm, BaseFeature, BaseHaltReason, BaseSpecId, BaseTransaction,
-    BaseTransactionError, Builder, DefaultBase,
+    BaseContext, BaseEvm, BaseHaltReason, BaseSpecId, BaseTransaction, BaseTransactionError,
+    Builder, DefaultBase,
 };
 
 /// Factory that produces [`BaseEvm`] instances backed by a [`PrecompilesMap`].
@@ -41,25 +41,6 @@ impl BaseEvmFactory {
     ) -> Self {
         self.secp256k1_tripwire_time = secp256k1_tripwire_time;
         self
-    }
-
-    /// Whether the chain-wide `secp256k1` tripwire is tripped for the block of `input`,
-    /// executed on top of `db`, which must hold the block's parent state: no transaction of the
-    /// block may have run on it (`docs/pq/SPEC.md` section 8.3).
-    ///
-    /// # Errors
-    /// Returns the error reading the activation registry latch from `db` failed with.
-    pub fn secp256k1_disabled<DB: Database>(
-        &self,
-        db: &mut DB,
-        input: &EvmEnv<BaseSpecId>,
-    ) -> Result<bool, DB::Error> {
-        let timestamp: u64 = input.block_env.timestamp.saturating_to();
-        Secp256k1Tripwire::is_disabled(
-            input.cfg_env.spec.is_feature_enabled(BaseFeature::PqSecp256k1Tripwire),
-            self.secp256k1_tripwire_time.is_some_and(|scheduled| timestamp >= scheduled),
-            |address, slot| db.storage(address, slot),
-        )
     }
 
     /// Returns the activation registry admin address.
@@ -114,20 +95,18 @@ impl EvmFactory for BaseEvmFactory {
 
     fn create_evm_with_inspector<DB: Database, I: Inspector<Self::Context<DB>>>(
         &self,
-        mut db: DB,
+        db: DB,
         input: EvmEnv<BaseSpecId>,
         inspector: I,
     ) -> Self::Evm<DB, I> {
-        let secp256k1_disabled = self.secp256k1_disabled(&mut db, &input);
         let context =
             Context::base().with_db(db).with_block(input.block_env).with_cfg(input.cfg_env);
-        let precompiles = context.precompiles_for_node(
-            self.activation_admin_address,
-            secp256k1_disabled.as_ref().map_or(true, |disabled| *disabled),
-        );
+        let secp256k1_tripwire = Secp256k1TripwireSwitch::default();
+        let precompiles =
+            context.precompiles_for_node(self.activation_admin_address, secp256k1_tripwire.clone());
         context
             .build_with_inspector_and_precompiles(inspector, precompiles)
-            .with_secp256k1_tripwire(secp256k1_disabled)
+            .with_secp256k1_tripwire(secp256k1_tripwire, self.secp256k1_tripwire_time)
     }
 }
 
@@ -141,10 +120,13 @@ mod tests {
     use base_common_precompiles::{ActivationRegistryStorage, Secp256k1Tripwire};
     use k256::ecdsa::SigningKey;
     use revm::{
-        ExecuteEvm,
+        ExecuteEvm, SystemCallEvm,
         bytecode::Bytecode,
         context::{BlockEnv, CfgEnv, tx::TxEnvBuilder},
-        context_interface::result::EVMError,
+        context_interface::{
+            result::EVMError,
+            transaction::{Authorization, RecoveredAuthority, RecoveredAuthorization},
+        },
         database::{EmptyDB, InMemoryDB},
         database_interface::DBErrorMarker,
         inspector::NoOpInspector,
@@ -153,6 +135,19 @@ mod tests {
 
     use super::*;
     use crate::{BaseHandler, BaseUpgrade};
+
+    fn secp256k1_disabled_error<E>() -> EVMError<E, BaseTransactionError> {
+        EVMError::Transaction(BaseTransactionError::base_tx(
+            BaseHandler::<(), (), ()>::SECP256K1_DISABLED,
+        ))
+    }
+
+    fn deposit() -> BaseTransaction<TxEnv> {
+        BaseTransaction::builder()
+            .base(TxEnvBuilder::new().gas_limit(100_000))
+            .source_hash(B256::repeat_byte(1))
+            .build_fill()
+    }
 
     fn default_env() -> EvmEnv<BaseSpecId> {
         EvmEnv::new(CfgEnv::new_with_spec(BaseSpecId::new(BaseUpgrade::Beryl)), BlockEnv::default())
@@ -336,17 +331,107 @@ mod tests {
         }
     }
 
-    /// A latch that cannot be read fails the block's first transaction with the database error
-    /// and never leaves the tripwire untripped.
+    /// A latch that cannot be read trips the tripwire and fails every later transaction and
+    /// system call: the first with the database error, the rest with a sticky refusal.
     #[test]
-    fn an_unreadable_latch_fails_the_first_transaction() {
+    fn an_unreadable_latch_refuses_every_call() {
         let mut evm = BaseEvmFactory::default()
             .create_evm(UnreadableStorage::default(), env_at(BaseUpgrade::Zenith, 0));
         assert!(evm.secp256k1_disabled());
-        let deposit = BaseTransaction::builder()
-            .base(TxEnvBuilder::new().gas_limit(100_000))
-            .source_hash(B256::repeat_byte(1))
+        assert_eq!(evm.transact_one(deposit()).unwrap_err(), EVMError::Database(LatchUnreadable));
+        let unreadable = EVMError::Custom(
+            BaseEvm::<UnreadableStorage, NoOpInspector>::SECP256K1_LATCH_UNREADABLE.into(),
+        );
+        assert_eq!(evm.transact_one(deposit()).unwrap_err(), unreadable);
+        assert_eq!(
+            evm.system_call_one_with_caller(
+                Address::ZERO,
+                Address::repeat_byte(0x42),
+                Bytes::new()
+            )
+            .unwrap_err(),
+            unreadable
+        );
+    }
+
+    /// The public builders resolve the tripwire from the context's parent state like the
+    /// factory does.
+    #[test]
+    fn build_base_on_a_latched_parent_trips_the_tripwire() {
+        let (input, _) = ecrecover_input();
+        let context = |latched| {
+            let env = env_at(BaseUpgrade::Zenith, 0);
+            Context::base()
+                .with_db(parent_state(latched))
+                .with_block(env.block_env)
+                .with_cfg(env.cfg_env)
+        };
+
+        let mut evm = context(true).build_base().with_inspector(NoOpInspector {});
+        assert!(evm.secp256k1_disabled());
+        assert_eq!(run_ecrecover(&mut evm, &input).0, Bytes::new());
+        assert!(context(true).build_with_inspector(NoOpInspector {}).secp256k1_disabled());
+        assert!(!context(false).build_base().secp256k1_disabled());
+    }
+
+    /// Moving an EVM from block `N` to `N + 1` picks up a latch committed in block `N` and a
+    /// scheduled tripwire time reached at `N + 1`, for transactions and `ecrecover` alike.
+    #[test]
+    fn set_block_resolves_the_tripwire_of_the_next_block() {
+        let (input, signer) = ecrecover_input();
+        let mut latched = BaseEvmFactory::default()
+            .create_evm(parent_state(false), env_at(BaseUpgrade::Zenith, 0));
+        assert_eq!(run_ecrecover(&mut latched, &input).0, signer);
+        latched
+            .ctx_mut()
+            .journaled_state
+            .database
+            .insert_account_storage(
+                ActivationRegistryStorage::ADDRESS,
+                Secp256k1Tripwire::latch_slot(),
+                U256::ONE,
+            )
+            .unwrap();
+        latched.set_block(env_at(BaseUpgrade::Zenith, 1).block_env);
+        assert!(latched.secp256k1_disabled());
+        assert_eq!(run_ecrecover(&mut latched, &input).0, Bytes::new());
+
+        let mut scheduled = BaseEvmFactory::default()
+            .with_secp256k1_tripwire_time(Some(100))
+            .create_evm(parent_state(false), env_at(BaseUpgrade::Zenith, 99));
+        assert_eq!(run_ecrecover(&mut scheduled, &input).0, signer);
+        scheduled.set_block(env_at(BaseUpgrade::Zenith, 100).block_env);
+        let classical = BaseTransaction::builder()
+            .base(TxEnvBuilder::new().tx_type(Some(2)).gas_limit(100_000).gas_price(0))
+            .enveloped_tx(Some(Bytes::from_static(&[0x02])))
             .build_fill();
-        assert_eq!(evm.transact_one(deposit).unwrap_err(), EVMError::Database(LatchUnreadable));
+        assert_eq!(scheduled.transact_one(classical).unwrap_err(), secp256k1_disabled_error());
+        assert_eq!(run_ecrecover(&mut scheduled, &input).0, Bytes::new());
+    }
+
+    /// Once tripped, an EIP-7702 authorization list is rejected even in an unsigned simulation
+    /// (nonce check disabled), whose transaction signature is not checked.
+    #[test]
+    fn a_tripped_simulation_rejects_eip7702_authorizations() {
+        let authorization = RecoveredAuthorization::new_unchecked(
+            Authorization { chain_id: U256::ZERO, address: Address::repeat_byte(0x77), nonce: 0 },
+            RecoveredAuthority::Valid(Address::repeat_byte(0x78)),
+        );
+        let tx = BaseTransaction::builder()
+            .base(
+                TxEnvBuilder::new()
+                    .tx_type(Some(4))
+                    .gas_limit(100_000)
+                    .gas_price(0)
+                    .kind(revm::primitives::TxKind::Call(Address::repeat_byte(0x79)))
+                    .authorization_list_recovered(vec![authorization]),
+            )
+            .enveloped_tx(Some(Bytes::from_static(&[0x04])))
+            .build_fill();
+        let mut env = env_at(BaseUpgrade::Zenith, 0);
+        env.cfg_env.disable_nonce_check = true;
+
+        let mut simulation = BaseEvmFactory::default().create_evm(parent_state(true), env);
+        assert_eq!(simulation.transact_one(tx).unwrap_err(), secp256k1_disabled_error());
     }
 }

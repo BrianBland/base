@@ -1,6 +1,7 @@
 //! [`Builder`] trait for constructing a [`BaseEvm`] directly from a [`BaseContext`].
 use alloy_evm::precompiles::PrecompilesMap;
 use alloy_primitives::Address;
+use base_common_precompiles::Secp256k1TripwireSwitch;
 use revm::{
     Database,
     context::FrameStack,
@@ -24,22 +25,25 @@ pub trait Builder: Sized {
     fn spec(&self) -> BaseSpecId;
 
     /// Installs Base precompiles for node execution with the production Beryl metrics observer,
-    /// with `ecrecover` and B-20 `permit` disabled when the block's `secp256k1` tripwire is
-    /// tripped.
+    /// with `ecrecover` and B-20 `permit` disabled while `secp256k1_tripwire` is tripped.
     fn precompiles_for_node(
         &self,
         activation_admin_address: Option<Address>,
-        secp256k1_disabled: bool,
+        secp256k1_tripwire: Secp256k1TripwireSwitch,
     ) -> PrecompilesMap {
         BasePrecompiles::new_with_spec(self.spec())
             .with_activation_admin_address(activation_admin_address)
-            .with_secp256k1_disabled(secp256k1_disabled)
+            .with_secp256k1_tripwire(secp256k1_tripwire)
             .install_with_observer(BerylPrecompileMetricsObserver)
     }
 
     /// Builds a [`BaseEvm`] with a `()` inspector. The inspect flag is `false`,
     /// so [`Inspector`][revm::Inspector] callbacks are never invoked via
     /// [`alloy_evm::Evm::transact`].
+    ///
+    /// The context's database must hold the block's parent state: the `secp256k1` tripwire is
+    /// resolved from its activation registry latch. No tripwire time is scheduled; use
+    /// [`crate::BaseEvmFactory`] for a chain that schedules one.
     fn build_base(self) -> BaseEvm<Self::Db, (), PrecompilesMap> {
         self.build_base_with_activation_admin_address(None)
     }
@@ -52,8 +56,11 @@ pub trait Builder: Sized {
         self,
         activation_admin_address: Option<Address>,
     ) -> BaseEvm<Self::Db, (), PrecompilesMap> {
-        let precompiles = self.precompiles_for_node(activation_admin_address, false);
+        let secp256k1_tripwire = Secp256k1TripwireSwitch::default();
+        let precompiles =
+            self.precompiles_for_node(activation_admin_address, secp256k1_tripwire.clone());
         self.build_base_with_precompiles(precompiles)
+            .with_secp256k1_tripwire(secp256k1_tripwire, None)
     }
 
     /// Builds a [`BaseEvm`] with a `()` inspector and caller-supplied precompiles.
@@ -65,6 +72,8 @@ pub trait Builder: Sized {
     /// Builds a [`BaseEvm`] with the given inspector. The inspect flag is `true`,
     /// so [`Inspector`][revm::Inspector] callbacks are invoked on every
     /// [`alloy_evm::Evm::transact`] call.
+    ///
+    /// The `secp256k1` tripwire is resolved as in [`Self::build_base`].
     fn build_with_inspector<INSP>(
         self,
         inspector: INSP,
@@ -81,8 +90,11 @@ pub trait Builder: Sized {
         inspector: INSP,
         activation_admin_address: Option<Address>,
     ) -> BaseEvm<Self::Db, INSP, PrecompilesMap> {
-        let precompiles = self.precompiles_for_node(activation_admin_address, false);
+        let secp256k1_tripwire = Secp256k1TripwireSwitch::default();
+        let precompiles =
+            self.precompiles_for_node(activation_admin_address, secp256k1_tripwire.clone());
         self.build_with_inspector_and_precompiles(inspector, precompiles)
+            .with_secp256k1_tripwire(secp256k1_tripwire, None)
     }
 
     /// Builds a [`BaseEvm`] with the given inspector and caller-supplied precompiles.

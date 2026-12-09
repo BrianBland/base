@@ -171,15 +171,17 @@ impl<E: SequencerEngineBackend> L2Sequencer<E> {
             parent_beacon_block_root: unsigned.parent_beacon_block_root,
         };
         let payload_hash = payload.payload_hash();
+        let timestamp = block.header.timestamp;
         let pq_block_signing_active = self
             .rollup_config
-            .is_feature_active_cascading(BaseFeature::PqBlockSigning, block.header.timestamp);
+            .is_feature_active_cascading(BaseFeature::PqBlockSigning, timestamp);
         // A post-quantum signer produces no signature before PQ block signing is active.
         let Some(signature) = signer
             .sign_block(
                 payload_hash,
                 self.rollup_config.l2_chain_id.id(),
                 address,
+                timestamp,
                 pq_block_signing_active,
             )
             .await?

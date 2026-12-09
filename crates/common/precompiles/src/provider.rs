@@ -13,7 +13,7 @@ use crate::{
     ActivationAdminConfig, ActivationRegistry, B20Factory, BasePrecompileSpec, BerylLookup,
     ConfigurableAccounts, NonceManager, NoopPrecompileCallObserver, PolicyRegistryPrecompile,
     PqKeyRegistryPrecompile, PqVerifyPrecompiles, PrecompileCallObserver, Secp256k1Tripwire,
-    TxContext, UpgradeGatedStorageFeatures, bls12_381, bn254_pair,
+    Secp256k1TripwireSwitch, TxContext, UpgradeGatedStorageFeatures, bls12_381, bn254_pair,
 };
 
 /// Static Base precompile table for a [`BasePrecompileSpec`].
@@ -30,7 +30,7 @@ pub struct BasePrecompiles<S = BaseUpgrade> {
     /// Activation registry admin address.
     activation_admin_address: Option<Address>,
     /// Whether the chain-wide `secp256k1` tripwire disables `ecrecover` and B-20 `permit`.
-    secp256k1_disabled: bool,
+    secp256k1_tripwire: Secp256k1TripwireSwitch,
 }
 
 impl<S: BasePrecompileSpec> BasePrecompiles<S> {
@@ -80,7 +80,7 @@ impl<S: BasePrecompileSpec> BasePrecompiles<S> {
             inner: EthPrecompiles { precompiles, spec: SpecId::default() },
             spec,
             activation_admin_address: None,
-            secp256k1_disabled: false,
+            secp256k1_tripwire: Secp256k1TripwireSwitch::default(),
         }
     }
 
@@ -99,12 +99,13 @@ impl<S: BasePrecompileSpec> BasePrecompiles<S> {
         self.activation_admin_address
     }
 
-    /// Sets whether the chain-wide `secp256k1` tripwire is tripped for the block these
-    /// precompiles execute: [`Self::install`] then replaces `ecrecover` with
-    /// [`Secp256k1Tripwire::disabled_ecrecover_precompile`] and disables B-20 `permit` recovery.
-    #[must_use = "with_secp256k1_disabled returns a new BasePrecompiles value"]
-    pub const fn with_secp256k1_disabled(mut self, secp256k1_disabled: bool) -> Self {
-        self.secp256k1_disabled = secp256k1_disabled;
+    /// Sets the switch saying whether the chain-wide `secp256k1` tripwire is tripped for the
+    /// block these precompiles execute. Once `PqSecp256k1Tripwire` is active, [`Self::install`]
+    /// installs [`Secp256k1Tripwire::ecrecover_precompile`], and B-20 `permit` recovery follows
+    /// the switch.
+    #[must_use = "with_secp256k1_tripwire returns a new BasePrecompiles value"]
+    pub fn with_secp256k1_tripwire(mut self, secp256k1_tripwire: Secp256k1TripwireSwitch) -> Self {
+        self.secp256k1_tripwire = secp256k1_tripwire;
         self
     }
 
@@ -235,10 +236,10 @@ impl<S: BasePrecompileSpec> BasePrecompiles<S> {
         O: PrecompileCallObserver,
     {
         let mut precompiles = PrecompilesMap::from_static(self.precompiles());
-        if self.secp256k1_disabled {
+        if self.spec.upgrade().is_feature_enabled(BaseFeature::PqSecp256k1Tripwire) {
             precompiles.extend_precompiles([(
                 Secp256k1Tripwire::ECRECOVER_ADDRESS,
-                Secp256k1Tripwire::disabled_ecrecover_precompile(),
+                Secp256k1Tripwire::ecrecover_precompile(self.secp256k1_tripwire.clone()),
             )]);
         }
         if self.spec.upgrade().is_feature_enabled(BaseFeature::TokenFactoryPrecompile) {
@@ -253,7 +254,7 @@ impl<S: BasePrecompileSpec> BasePrecompiles<S> {
                 &mut precompiles,
                 self.spec.upgrade(),
                 observer.clone(),
-                self.secp256k1_disabled,
+                self.secp256k1_tripwire.clone(),
             );
         }
         if self.spec.upgrade().is_feature_enabled(BaseFeature::PolicyPrecompile) {
@@ -296,23 +297,33 @@ impl<S: BasePrecompileSpec> Default for BasePrecompiles<S> {
 
 #[cfg(test)]
 mod tests {
-    use std::vec;
+    use std::{cell::RefCell, collections::HashMap, rc::Rc, vec, vec::Vec};
 
-    use alloy_primitives::{Address, B256, hex};
+    use alloy_evm::{
+        EvmInternals,
+        eth::EthEvmContext,
+        precompiles::{DynPrecompile, Precompile, PrecompileInput, PrecompilesMap},
+    };
+    use alloy_primitives::{Address, B256, Bytes, U256, hex, keccak256};
     use base_common_chains::BaseUpgradeExt;
     use base_common_genesis::{BaseUpgrade, RollupConfig};
     use base_common_pq::{PqKeyRegistry, PqScheme, PqSigner};
     use base_precompile_storage::StorageFeatures;
+    use k256::ecdsa::SigningKey;
     use revm::{
-        precompile::{PrecompileHalt, Precompiles, bls12_381_const, bn254, modexp, secp256r1},
-        primitives::eip7823,
+        database::EmptyDB,
+        precompile::{
+            PrecompileHalt, PrecompileOutput, Precompiles, bls12_381_const, bn254, modexp,
+            secp256r1,
+        },
+        primitives::{eip7823, hardfork::SpecId},
     };
     use rstest::rstest;
 
     use crate::{
         ActivationRegistryStorage, B20FactoryStorage, B20Variant, BasePrecompiles,
-        ConfigurableAccountsStorage, NonceManagerStorage, PolicyRegistryStorage, TxContextStorage,
-        bls12_381, bn254_pair,
+        ConfigurableAccountsStorage, NonceManagerStorage, PolicyRegistryStorage, Secp256k1Tripwire,
+        Secp256k1TripwireSwitch, TxContextStorage, bls12_381, bn254_pair,
     };
 
     type TestPrecompiles = BasePrecompiles<BaseUpgrade>;
@@ -775,5 +786,104 @@ mod tests {
                 assert_eq!(underfunded.halt_reason(), Some(&PrecompileHalt::OutOfGas));
             }
         }
+    }
+
+    /// A precompile result cache shared across blocks and keyed by address and input only, as
+    /// Reth's payload validator keys its cache within one spec.
+    type CrossBlockCache = Rc<RefCell<HashMap<(Address, Vec<u8>), PrecompileOutput>>>;
+
+    /// Wraps every cacheable precompile of `precompiles` with `cache`, as Reth does for each
+    /// block it executes.
+    fn wrap_with_cache(precompiles: &mut PrecompilesMap, cache: &CrossBlockCache) {
+        precompiles.map_cacheable_precompiles(|address, precompile| {
+            let (address, cache) = (*address, Rc::clone(cache));
+            DynPrecompile::new(precompile.precompile_id().clone(), move |input| {
+                let key = (address, input.data.to_vec());
+                if let Some(output) = cache.borrow().get(&key) {
+                    return Ok(output.clone());
+                }
+                let output = precompile.call(input)?;
+                cache.borrow_mut().insert(key, output.clone());
+                Ok(output)
+            })
+        });
+    }
+
+    /// `ecrecover` input for a valid signature by a fixed key, and the key's address word.
+    fn ecrecover_input() -> (Vec<u8>, Bytes) {
+        let key = SigningKey::from_slice(&[0x42; 32]).unwrap();
+        let digest = B256::repeat_byte(0x11);
+        let (signature, recid) = key.sign_prehash_recoverable(digest.as_slice()).unwrap();
+        let mut input = digest.to_vec();
+        input.extend_from_slice(&U256::from(27 + recid.to_byte()).to_be_bytes::<32>());
+        input.extend_from_slice(&signature.to_bytes());
+        let point = key.verifying_key().to_encoded_point(false);
+        let mut word = [0u8; 32];
+        word[12..].copy_from_slice(&keccak256(&point.as_bytes()[1..])[12..]);
+        (input, Bytes::copy_from_slice(&word))
+    }
+
+    fn call(precompiles: &PrecompilesMap, address: Address, data: &[u8]) -> PrecompileOutput {
+        let mut ctx = EthEvmContext::new(EmptyDB::default(), SpecId::OSAKA);
+        precompiles
+            .get(&address)
+            .unwrap()
+            .call(PrecompileInput {
+                data,
+                gas: 100_000,
+                caller: Address::ZERO,
+                value: U256::ZERO,
+                is_static: false,
+                target_address: address,
+                bytecode_address: address,
+                reservoir: 0,
+                internals: EvmInternals::from_context(&mut ctx),
+            })
+            .unwrap()
+    }
+
+    /// Blocks `N` and `N + 1` share the Zenith spec, so a cross-block precompile cache keyed by
+    /// address, spec and input cannot tell them apart. `ecrecover` must recover the signer in
+    /// block `N`, before the tripwire latch, and nothing in block `N + 1`, after it, for the
+    /// same input; B-20 `permit` holders must not be cacheable either.
+    #[test]
+    fn zenith_ecrecover_is_not_served_from_a_cross_block_cache_across_the_tripwire() {
+        let (input, signer) = ecrecover_input();
+        let cache = CrossBlockCache::default();
+        let block = |disabled| {
+            let mut precompiles = BasePrecompiles::new_with_spec(BaseUpgrade::Zenith)
+                .with_secp256k1_tripwire(Secp256k1TripwireSwitch::new(disabled))
+                .install();
+            wrap_with_cache(&mut precompiles, &cache);
+            precompiles
+        };
+
+        let before = block(false);
+        assert_eq!(call(&before, Secp256k1Tripwire::ECRECOVER_ADDRESS, &input).bytes, signer);
+        let after = block(true);
+        let output = call(&after, Secp256k1Tripwire::ECRECOVER_ADDRESS, &input);
+        assert_eq!(output.bytes, Bytes::new());
+        assert_eq!(output.gas_used, Secp256k1Tripwire::ECRECOVER_GAS);
+
+        assert!(!after.get(&b20_token_address()).unwrap().supports_caching());
+    }
+
+    fn b20_token_address() -> Address {
+        B20Variant::Asset.compute_address(Address::repeat_byte(0x11), B256::repeat_byte(0x22)).0
+    }
+
+    /// A tripwire switch flipped after installation reaches the installed `ecrecover`, so an
+    /// EVM moved to the next block follows that block's tripwire state.
+    #[test]
+    fn zenith_ecrecover_follows_its_tripwire_switch() {
+        let (input, signer) = ecrecover_input();
+        let tripwire = Secp256k1TripwireSwitch::default();
+        let precompiles = BasePrecompiles::new_with_spec(BaseUpgrade::Zenith)
+            .with_secp256k1_tripwire(tripwire.clone())
+            .install();
+
+        assert_eq!(call(&precompiles, Secp256k1Tripwire::ECRECOVER_ADDRESS, &input).bytes, signer);
+        tripwire.set_disabled(true);
+        assert!(call(&precompiles, Secp256k1Tripwire::ECRECOVER_ADDRESS, &input).bytes.is_empty());
     }
 }

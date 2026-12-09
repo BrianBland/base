@@ -17,7 +17,7 @@ mod lookup;
 pub use lookup::{BerylLookup, BerylLookupWithObserver};
 
 mod secp256k1_tripwire;
-pub use secp256k1_tripwire::Secp256k1Tripwire;
+pub use secp256k1_tripwire::{Secp256k1Tripwire, Secp256k1TripwireSwitch};
 
 mod spec;
 pub use spec::{BasePrecompileSpec, UpgradeGatedStorageFeatures};

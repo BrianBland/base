@@ -17,18 +17,18 @@ use alloy_eips::{
     eip7594::{BlobCellMask, BlobTransactionSidecarVariant},
 };
 use alloy_primitives::{Address, B256, TxHash, U256, map::AddressSet};
-use base_common_chains::{BaseFeature, Upgrades};
-use base_common_precompiles::{
-    ActivationRegistryStorage, ConfigurableAccountsStorage, NonceManagerStorage, Secp256k1Tripwire,
-};
+use base_common_chains::Upgrades;
+use base_common_precompiles::{ConfigurableAccountsStorage, NonceManagerStorage};
 use base_execution_base_tx::{
     FeeCheck, IntrinsicGas, TransactionAuthorizer, TxAuthError, TxAuthFeatures,
 };
 use futures::StreamExt;
 use parking_lot::{Mutex, RwLock};
 use reth_eth_wire_types::HandleMempoolData;
+use reth_evm::ConfigureEvm;
 use reth_execution_types::ChangedAccount;
 use reth_primitives_traits::Recovered;
+use reth_storage_api::{BlockReaderIdExt, StateProviderFactory};
 use reth_transaction_pool::{
     AddedTransactionOutcome, AllPoolTransactions, AllTransactionsEvents, BestTransactions,
     BestTransactionsAttributes, BlobStore, BlobStoreError, BlockInfo, FullTransactionEvent,
@@ -203,8 +203,9 @@ pub struct BaseTransactionPool<
     protocol_admission_lock: Arc<Mutex<()>>,
     /// Whether builds may own the validity pool's dormancy index.
     dormancy: ValidityDormancyMode,
-    /// Whether the chain-wide `secp256k1` tripwire has tripped and the transactions it
-    /// invalidates were evicted. The tripwire is irreversible, so they are evicted once.
+    /// Whether the chain-wide `secp256k1` tripwire is tripped for the block after the
+    /// canonical head, as last reconciled with the head. A reorg can untrip it, so each
+    /// transition to tripped evicts the transactions it invalidates.
     secp256k1_tripped: Arc<AtomicBool>,
 }
 
@@ -437,7 +438,6 @@ where
             diffs.iter().filter_map(|diff| Some((diff.address, diff.balance?))),
         );
         let (behind, lane_moves) = self.resolve_nonce_advances(&advances);
-        let secp256k1_invalidated = self.secp256k1_tripwire_invalidated(diffs);
         // Move lane cursors before releasing what fell behind them, so a
         // successor that stays pending is not re-announced as promoted.
         let mut removed = Vec::new();
@@ -490,7 +490,6 @@ where
             }
             dropped.extend(delegated);
             dropped.extend(unaffordable);
-            dropped.extend(secp256k1_invalidated);
             dropped
         };
         removed.extend(self.remove_from_stores(dropped, RemoveMode::Exact));
@@ -501,35 +500,31 @@ where
         removed
     }
 
-    /// The pooled transactions the chain-wide `secp256k1` tripwire invalidates
-    /// when it first trips: at a head whose timestamp reaches the scheduled
-    /// tripwire time, or whose block set the activation registry latch (which
-    /// trips the next block, the one the pool admits for). These are every
-    /// classical transaction and every Base transaction with a `secp256k1`
-    /// signature (`docs/pq/SPEC.md` section 8.3). Empty once it has tripped.
-    fn secp256k1_tripwire_invalidated(&self, diffs: &[AccountStateDiff]) -> Vec<TxHash>
+    /// Reconciles the `secp256k1` tripwire with the canonical head, after a commit or a reorg,
+    /// and evicts the pooled transactions it invalidates whenever it goes from untripped to
+    /// tripped: every classical transaction and every Base transaction with a `secp256k1`
+    /// signature (`docs/pq/SPEC.md` section 8.3). The head's state and timestamp decide it
+    /// for the next block, the one the pool admits for; a latch that cannot be read counts as
+    /// tripped.
+    pub fn reconcile_secp256k1_tripwire(&self) -> Vec<Arc<ValidPoolTransaction<T>>>
     where
-        Client: reth_chainspec::ChainSpecProvider<ChainSpec: base_common_chains::Upgrades>,
+        Client: reth_chainspec::ChainSpecProvider<ChainSpec: Upgrades>
+            + StateProviderFactory
+            + BlockReaderIdExt
+            + Sync,
+        Evm: ConfigureEvm,
     {
         let validator = self.validator().validator();
         let timestamp = validator.block_timestamp();
-        let chain_spec = validator.chain_spec();
-        let latch = B256::from(Secp256k1Tripwire::latch_slot());
-        let latch_set = diffs.iter().any(|diff| {
-            diff.address == ActivationRegistryStorage::ADDRESS
-                && diff.changed_slots.iter().any(|(slot, value)| *slot == latch && !value.is_zero())
-        });
-        let tripped = chain_spec.is_secp256k1_tripwire_scheduled_at_timestamp(timestamp)
-            || (latch_set
-                && chain_spec
-                    .is_feature_active_at_timestamp(BaseFeature::PqSecp256k1Tripwire, timestamp));
-        if !tripped || self.secp256k1_tripped.swap(true, Ordering::AcqRel) {
+        let tripped = validator.secp256k1_disabled(timestamp).unwrap_or(true);
+        let was_tripped = self.secp256k1_tripped.swap(tripped, Ordering::AcqRel);
+        if !tripped || was_tripped {
             return Vec::new();
         }
         let features =
             TxAuthFeatures { secp256k1_disabled: true, ..validator.auth_features(timestamp) };
         let pooled = self.all_transactions();
-        pooled
+        let invalidated = pooled
             .pending
             .iter()
             .chain(&pooled.queued)
@@ -540,7 +535,9 @@ where
                 })
             })
             .map(|transaction| *transaction.hash())
-            .collect()
+            .collect();
+        let _admission_guard = self.protocol_admission_lock.lock();
+        self.remove_from_stores(invalidated, RemoveMode::Exact)
     }
 
     /// Clears every guarded transaction, attributing the flush to `cause` for
@@ -2668,8 +2665,12 @@ where
 
 impl<Client, S, Evm, T, O> TransactionPoolExt for BaseTransactionPool<Client, S, Evm, T, O>
 where
-    Client: 'static,
-    Evm: 'static,
+    Client: reth_chainspec::ChainSpecProvider<ChainSpec: Upgrades>
+        + StateProviderFactory
+        + BlockReaderIdExt
+        + Sync
+        + 'static,
+    Evm: ConfigureEvm + 'static,
     BaseTransactionValidator<Client, T, Evm>: TransactionValidator<Transaction = T>,
     T: BasePooledTx + reth_transaction_pool::EthPoolTransaction + 'static,
     O: reth_transaction_pool::TransactionOrdering<Transaction = T> + Clone,
@@ -2769,6 +2770,7 @@ where
         }
         self.expire_due(UnixMillis::from_millis(now_ms));
         self.expire_by_block(block_number);
+        self.reconcile_secp256k1_tripwire();
         self.reconcile_guard();
         GuardMetrics::tracked().set(self.guard.read().len() as f64);
         let (validity_transactions, validity_bytes) = self.validity_pool_occupancy();
@@ -3107,6 +3109,7 @@ mod tests {
         TxBaseSigned, TxDeposit,
     };
     use base_common_evm::BaseSpecId;
+    use base_common_precompiles::{ActivationRegistryStorage, Secp256k1Tripwire};
     use base_execution_chainspec::BaseChainSpec;
     use base_execution_evm::BaseEvmConfig;
     use base_observability_events::{TransactionEventCapture, TransactionEventType};
@@ -5012,11 +5015,13 @@ mod tests {
         ))
     }
 
-    /// A canonical block that sets the `secp256k1` tripwire latch evicts every
+    /// The pool follows the canonical head's `secp256k1` tripwire through a reorg
+    /// (`false -> true -> false -> true`): each transition to tripped evicts every
     /// pooled `secp256k1` transaction (classical, protocol-nonce and lane Base
-    /// transactions) once, and keeps post-quantum ones.
+    /// transactions) and keeps post-quantum ones, including the second activation
+    /// after a reorg rolled the first back.
     #[tokio::test]
-    async fn the_secp256k1_tripwire_latch_evicts_secp256k1_transactions_once() {
+    async fn the_secp256k1_tripwire_evicts_on_every_activation_of_the_canonical_head() {
         let (pool, client) = build_integration_pool_full(
             PoolConfig::default(),
             false,
@@ -5027,29 +5032,58 @@ mod tests {
         let pq =
             base_common_pq::PqSigner::from_seed(base_common_pq::PqScheme::Falcon512, [0x6a; 32]);
         fund(&client, pq.address());
+        let set_latch = |latched: bool| {
+            client.add_account(
+                ActivationRegistryStorage::ADDRESS,
+                ExtendedAccount::new(0, U256::ZERO).extend_storage([(
+                    B256::from(Secp256k1Tripwire::latch_slot()),
+                    U256::from(latched),
+                )]),
+            );
+        };
+        let block = SealedBlock::seal_slow(BaseBlock {
+            header: alloy_consensus::Header {
+                timestamp: 1,
+                gas_limit: 30_000_000,
+                ..Default::default()
+            },
+            body: Default::default(),
+        });
+        let new_head = |update_kind| {
+            pool.on_canonical_state_change(CanonicalStateUpdate {
+                new_tip: &block,
+                pending_block_base_fee: 0,
+                pending_block_blob_fee: None,
+                changed_accounts: Vec::new(),
+                mined_transactions: Vec::new(),
+                update_kind,
+            });
+        };
         let eip1559 = signed_1559(&k1, 0);
         let lane = self_paid_eoa_base_tx(&k1, U256::from(2), 0, 0, 1_000);
         let post_quantum = pq_base_tx(&pq);
         for transaction in [&eip1559, &lane, &post_quantum] {
             pool.add_transaction(TransactionOrigin::Local, transaction.clone()).await.unwrap();
         }
-        let latch = AccountStateDiff {
-            address: ActivationRegistryStorage::ADDRESS,
-            changed_slots: vec![(B256::from(Secp256k1Tripwire::latch_slot()), U256::ONE)],
-            ..Default::default()
-        };
 
-        let mut removed: Vec<_> = pool
-            .apply_state_diff(std::slice::from_ref(&latch))
-            .iter()
-            .map(|tx| *tx.hash())
-            .collect();
-        removed.sort();
-        let mut expected = vec![*eip1559.hash(), *lane.hash()];
-        expected.sort();
-        assert_eq!(removed, expected);
+        new_head(PoolUpdateKind::Commit);
+        assert!([&eip1559, &lane, &post_quantum].iter().all(|tx| pool.get(tx.hash()).is_some()));
+
+        set_latch(true);
+        new_head(PoolUpdateKind::Commit);
+        assert!(pool.get(eip1559.hash()).is_none());
+        assert!(pool.get(lane.hash()).is_none());
         assert!(pool.get(post_quantum.hash()).is_some());
-        assert!(pool.apply_state_diff(&[latch]).is_empty(), "evicted once");
+
+        set_latch(false);
+        new_head(PoolUpdateKind::Reorg);
+        let readmitted = signed_1559_with_fees(&k1, 0, 2_000, 0);
+        pool.add_transaction(TransactionOrigin::Local, readmitted.clone()).await.unwrap();
+
+        set_latch(true);
+        new_head(PoolUpdateKind::Commit);
+        assert!(pool.get(readmitted.hash()).is_none());
+        assert!(pool.get(post_quantum.hash()).is_some());
     }
 
     /// A write to a watched configuration hash is checked against each

@@ -6,7 +6,7 @@ use base_common_genesis::BaseUpgrade;
 
 use crate::{
     B20AssetPrecompile, B20StablecoinPrecompile, B20Variant, NoopPrecompileCallObserver,
-    PrecompileCallObserver,
+    PrecompileCallObserver, Secp256k1TripwireSwitch,
 };
 
 /// Dynamic precompile lookup installed for Beryl and later forks.
@@ -15,34 +15,35 @@ pub struct BerylLookup;
 
 impl BerylLookup {
     /// Installs the Beryl dynamic precompile lookup into `precompiles` for `upgrade`, with B-20
-    /// `permit` signer recovery disabled when `secp256k1_disabled`.
+    /// `permit` signer recovery disabled while `secp256k1_tripwire` is tripped.
     pub fn install(
         precompiles: &mut PrecompilesMap,
         upgrade: BaseUpgrade,
-        secp256k1_disabled: bool,
+        secp256k1_tripwire: Secp256k1TripwireSwitch,
     ) {
         Self::install_with_observer(
             precompiles,
             upgrade,
             NoopPrecompileCallObserver,
-            secp256k1_disabled,
+            secp256k1_tripwire,
         );
     }
 
     /// Installs the Beryl dynamic precompile lookup with an observer into `precompiles` for
-    /// `upgrade`, with B-20 `permit` signer recovery disabled when `secp256k1_disabled`.
+    /// `upgrade`, with B-20 `permit` signer recovery disabled while `secp256k1_tripwire` is
+    /// tripped.
     pub fn install_with_observer<O>(
         precompiles: &mut PrecompilesMap,
         upgrade: BaseUpgrade,
         observer: O,
-        secp256k1_disabled: bool,
+        secp256k1_tripwire: Secp256k1TripwireSwitch,
     ) where
         O: PrecompileCallObserver,
     {
         precompiles.set_precompile_lookup(BerylLookupWithObserver::new(
             observer,
             upgrade,
-            secp256k1_disabled,
+            secp256k1_tripwire,
         ));
     }
 
@@ -83,14 +84,18 @@ impl BerylLookup {
 pub struct BerylLookupWithObserver<O> {
     observer: O,
     upgrade: BaseUpgrade,
-    secp256k1_disabled: bool,
+    secp256k1_tripwire: Secp256k1TripwireSwitch,
 }
 
 impl<O> BerylLookupWithObserver<O> {
     /// Creates a Beryl dynamic precompile lookup with `observer` for `upgrade`, with B-20
-    /// `permit` signer recovery disabled when `secp256k1_disabled`.
-    pub const fn new(observer: O, upgrade: BaseUpgrade, secp256k1_disabled: bool) -> Self {
-        Self { observer, upgrade, secp256k1_disabled }
+    /// `permit` signer recovery disabled while `secp256k1_tripwire` is tripped.
+    pub const fn new(
+        observer: O,
+        upgrade: BaseUpgrade,
+        secp256k1_tripwire: Secp256k1TripwireSwitch,
+    ) -> Self {
+        Self { observer, upgrade, secp256k1_tripwire }
     }
 }
 
@@ -103,7 +108,7 @@ where
             address,
             self.upgrade,
             self.observer.clone(),
-            self.secp256k1_disabled,
+            self.secp256k1_tripwire.is_disabled(),
         )
     }
 }

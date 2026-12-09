@@ -61,13 +61,19 @@ impl ActivationRegistryStorage<'_> {
         if let Err(error) = recorder.deduct_calldata_gas(ctx, calldata) {
             return recorder.record_base_error_result(ctx, error);
         }
-        recorder.record_base_result(ctx, self.inner(calldata, admin_config), |output| output)
+        let tripwire_feature_active = upgrade.is_feature_enabled(BaseFeature::PqSecp256k1Tripwire);
+        recorder.record_base_result(
+            ctx,
+            self.inner(calldata, admin_config, tripwire_feature_active),
+            |output| output,
+        )
     }
 
     fn inner(
         &mut self,
         calldata: &[u8],
         admin_config: ActivationAdminConfig,
+        tripwire_feature_active: bool,
     ) -> base_precompile_storage::Result<Bytes> {
         let set_admin_selector = IActivationRegistry::setAdminCall::SELECTOR;
         if !admin_config.state_enabled && calldata.get(..4) == Some(set_admin_selector.as_slice()) {
@@ -88,7 +94,7 @@ impl ActivationRegistryStorage<'_> {
                 Ok(Bytes::new())
             }
             C::deactivate(call) => {
-                self.deactivate(call.feature, admin_config)?;
+                self.deactivate(call.feature, admin_config, tripwire_feature_active)?;
                 Ok(Bytes::new())
             }
             C::setAdmin(call) => {
@@ -110,7 +116,9 @@ mod tests {
     use base_common_genesis::BaseUpgrade;
     use base_precompile_storage::{HashMapStorageProvider, StorageCtx};
 
-    use crate::{ActivationAdminConfig, ActivationRegistryStorage, IActivationRegistry};
+    use crate::{
+        ActivationAdminConfig, ActivationFeature, ActivationRegistryStorage, IActivationRegistry,
+    };
 
     const ADMIN: Address = address!("0xcb00000000000000000000000000000000000000");
     const NEW_ADMIN: Address = address!("0xcd00000000000000000000000000000000000000");
@@ -217,6 +225,33 @@ mod tests {
             output.bytes,
             Bytes::from(IActivationRegistry::NonPayable {}.abi_encode()),
             "pre-Cobalt must never emit NonPayable",
+        );
+    }
+
+    /// Deactivating the `secp256k1` tripwire key succeeds before `PqSecp256k1Tripwire` (Zenith)
+    /// and reverts with `IrreversibleFeature` from it.
+    #[test]
+    fn dispatch_rejects_deactivating_the_tripwire_only_from_zenith() {
+        let feature = ActivationFeature::Secp256k1Tripwire.id();
+        let activate = IActivationRegistry::activateCall { feature }.abi_encode();
+        let deactivate = IActivationRegistry::deactivateCall { feature }.abi_encode();
+        let deactivate_at = |upgrade| {
+            let mut storage = HashMapStorageProvider::new(1);
+            storage.set_caller(ADMIN);
+            StorageCtx::enter(&mut storage, |ctx| {
+                let mut registry = ActivationRegistryStorage::new(ctx);
+                let activated = registry.dispatch(ctx, &activate, STATE_ADMIN_CONFIG, upgrade);
+                assert!(activated.unwrap().is_success());
+                registry.dispatch(ctx, &deactivate, STATE_ADMIN_CONFIG, upgrade).unwrap()
+            })
+        };
+
+        assert!(deactivate_at(BaseUpgrade::Everest).is_success());
+        let output = deactivate_at(BaseUpgrade::Zenith);
+        assert!(output.is_revert());
+        assert_eq!(
+            output.bytes,
+            Bytes::from(IActivationRegistry::IrreversibleFeature { feature }.abi_encode())
         );
     }
 }
