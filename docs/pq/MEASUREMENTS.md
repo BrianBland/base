@@ -49,6 +49,23 @@ Consensus epoch-tree signing (`EpochXmss`, 1,024 SHA-256 WOTS+ leaves certified 
 | `EpochXmss` verify, uncached (first block of epoch) | 50.9 / 170.5 / 231.3 µs | 136 / 209 / 663 µs | — |
 | `ML-KEM-768` keygen / encapsulate / decapsulate | 11.3 / 11.1 / 12.8 µs | 10.5 / 10.4 / 9.0 µs | 1,184 B `ek`, 1,088 B `ct`, 32 B secret |
 
+Additional NIST FIPS 204 (`ML-DSA` / Dilithium, comparing C/SIMD `aws-lc-rs` 1.17.3 against pure-Rust `fips204` 0.5.0) and FIPS 205 (`SLH-DSA` `128f` fast vs. `128s` small, `SHA2` vs. `SHAKE`, `fips205` 0.5.0) candidates, measured in the same harness against `secp256k1` recover (`21.6 µs` devbox at load 1.29, `17.0 µs` Mac at load 19; implied gas `3,000 × t_verify / t_ECRECOVER`, worst-case `1.84×` chain factor applied to `128f` as `1.78×` is to `128s`):
+
+| Candidate scheme | PK / Sig bytes | Keygen (devbox / Mac) | Sign p50 / p99, devbox | Verify p50, devbox / Mac | Implied verify gas | Implied Base auth gas (full / reg) |
+|---|---:|---|---|---|---|---|
+| `ML-DSA-44` (`aws-lc-rs`, Level 2) | 1,312 / 2,420 | 22.1 / 14.3 µs | 58.0 / 240.3 µs | **21.2 / 12.8 µs** | **3,000** | 65,132 / 47,040 |
+| `ML-DSA-44` (`fips204`, pure Rust) | 1,312 / 2,420 | 61.8 / 59.5 µs | 126.2 / 384.5 µs | 53.0 / 51.0 µs | ~9,000 | — |
+| `ML-DSA-65` (`aws-lc-rs`, Level 3) | 1,952 / 3,309 | 48.9 / 23.7 µs | 92.0 / 357.9 µs | **33.9 / 21.2 µs** | **5,000** | 91,596 / 63,464 |
+| `ML-DSA-65` (`fips204`, pure Rust) | 1,952 / 3,309 | 115.1 / 103.6 µs | 174.8 / 724.5 µs | 86.2 / 80.8 µs | ~14,500 | — |
+| `ML-DSA-87` (`aws-lc-rs`, Level 5) | 2,592 / 4,627 | 59.3 / 37.8 µs | 123.6 / 444.5 µs | **54.2 / 34.4 µs** | **8,000** | 125,924 / 87,752 |
+| `SLH-DSA-SHA2-128s` (`fips205`, adopted `0x…0203`) | 32 / 7,856 | 25.0 / 71.4 ms | 192.0 / 192.1 ms | 197.4 / 537.5 µs | **175,000** (1.78× wc) | 303,628 / — |
+| `SLH-DSA-SHA2-128f` (`fips205`, fast) | 32 / 17,088 | **0.39 / 1.06 ms** | **9.23 / 9.27 ms** | 533.1 / 1,496.0 µs | **~490,000** (1.84× wc) | ~766,528 / — |
+| `SLH-DSA-SHAKE-128s` (`fips205`) | 32 / 7,856 | 173.4 / 90.8 ms | 1,331 / 1,373 ms | 1,190 / 607.9 µs | ~295,000 (1.78× wc) | — |
+| `SLH-DSA-SHAKE-128f` (`fips205`) | 32 / 17,088 | 2.72 / 1.39 ms | 63.9 / 67.9 ms | 3,763 / 1,954 µs | ~960,000 (1.84× wc) | — |
+
+- **`ML-DSA-44` via `aws-lc-rs` reaches `ECRECOVER` parity (`21.2 µs` vs. `21.6 µs` on devbox, `12.8 µs` vs. `17.0 µs` on Mac = 3,000 gas)** and signs 2.3–4.4× faster than `Falcon-512` at the median (`58 µs` devbox, `35 µs` Mac; `240 µs` p99 from Fiat-Shamir rejection restarts), at the cost of a 3.6× larger signature (`2,420` B vs. `666` B). Pure-Rust `fips204` is 2.5–4.0× slower than `aws-lc-rs`.
+- **`SLH-DSA-SHA2-128f` trades 20.8× faster signing (`9.23 ms` vs. `192 ms` on devbox) for 2.7× slower verification and 2.18× larger signatures (`17,088` B)**, pushing worst-case verify gas to ~490,000 and auth gas to ~766,500; on x86_64 SHA-NI hardware `SHA2` is also 6.0–7.1× faster than `SHAKE`.
+
 In a browser (WebAssembly build of the same crates, headless Chrome on the Mac, one sample each):
 
 | Operation | secp256k1 | Falcon-512 | leanSPHINCS |
