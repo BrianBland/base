@@ -285,6 +285,10 @@ mod tests {
         env.cfg_env.disable_nonce_check = true;
         let mut simulation = factory.create_evm(parent_state(true), env);
         assert!(simulation.transact_one(tx(2)).is_ok());
+        let mut eth_call_env = env_at(BaseUpgrade::Zenith, 0);
+        eth_call_env.cfg_env.disable_fee_charge = true;
+        let mut eth_call = factory.create_evm(parent_state(true), eth_call_env);
+        assert!(eth_call.transact_one(tx(2)).is_ok());
 
         let deposit = BaseTransaction::builder()
             .base(TxEnvBuilder::new().gas_limit(100_000))
@@ -433,5 +437,28 @@ mod tests {
 
         let mut simulation = BaseEvmFactory::default().create_evm(parent_state(true), env);
         assert_eq!(simulation.transact_one(tx).unwrap_err(), secp256k1_disabled_error());
+        let mut eth_call_env = env_at(BaseUpgrade::Zenith, 0);
+        eth_call_env.cfg_env.disable_fee_charge = true;
+        let mut eth_call_sim =
+            BaseEvmFactory::default().create_evm(parent_state(true), eth_call_env);
+        let tx_eth_call = BaseTransaction::builder()
+            .base(
+                TxEnvBuilder::new()
+                    .tx_type(Some(4))
+                    .gas_limit(100_000)
+                    .gas_price(0)
+                    .kind(revm::primitives::TxKind::Call(Address::repeat_byte(0x79)))
+                    .authorization_list_recovered(vec![RecoveredAuthorization::new_unchecked(
+                        Authorization {
+                            chain_id: U256::ZERO,
+                            address: Address::repeat_byte(0x77),
+                            nonce: 0,
+                        },
+                        RecoveredAuthority::Valid(Address::repeat_byte(0x78)),
+                    )]),
+            )
+            .enveloped_tx(Some(Bytes::from_static(&[0x04])))
+            .build_fill();
+        assert_eq!(eth_call_sim.transact_one(tx_eth_call).unwrap_err(), secp256k1_disabled_error());
     }
 }
