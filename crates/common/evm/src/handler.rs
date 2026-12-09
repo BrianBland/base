@@ -141,12 +141,14 @@ where
             return Err(BaseTransactionError::MissingEnvelopedTx.into());
         }
 
-        // Unsigned simulations (nonce check disabled) carry no transaction signature to reject,
-        // but EIP-7702 authorizations are `secp256k1`-signed even then.
+        // Unsigned simulations (`eth_call` disables fee charge; `eth_simulateV1` disables nonce
+        // checks) carry no outer transaction signature to reject, whereas EIP-7702 authorizations
+        // are `secp256k1`-signed even during simulation.
+        let unsigned_simulation =
+            ctx.cfg().is_nonce_check_disabled() || ctx.cfg().is_fee_charge_disabled();
         if self.secp256k1_disabled
             && (tx.authorization_list_len() > 0
-                || (tx_type <= Self::LAST_CLASSICAL_TX_TYPE
-                    && !ctx.cfg().is_nonce_check_disabled()))
+                || (tx_type <= Self::LAST_CLASSICAL_TX_TYPE && !unsigned_simulation))
         {
             return Err(BaseTransactionError::base_tx(Self::SECP256K1_DISABLED).into());
         }
@@ -226,7 +228,8 @@ where
         // recovered account) authorizes nothing: neither the transaction nor an
         // EIP-7702 authorization. Unsigned simulations (nonce check disabled)
         // carry no signature to retire.
-        if spec.is_feature_enabled(BaseFeature::PqAccountRecovery) && !cfg.is_nonce_check_disabled()
+        if spec.is_feature_enabled(BaseFeature::PqAccountRecovery)
+            && !(cfg.is_nonce_check_disabled() || cfg.is_fee_charge_disabled())
         {
             let mut retired = Self::has_stored_config(journal, tx.caller())?;
             for authority in tx.authorization_list().filter_map(|auth| auth.authority()) {
