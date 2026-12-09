@@ -529,11 +529,7 @@ cert_digest = keccak256(
 )
 ```
 
-`height` MUST equal `10`. The signer claims each leaf with an atomic fetch-add *before* computing the
-signature; if `leaf >= 1024`, signing fails closed rather than reusing a leaf. At leaf `512` (50% usage),
-or when within 60 seconds of `valid_until`, a background worker pre-builds and certifies the next epoch
-tree and swaps it in seamlessly. After any restart, fresh OS entropy yields a distinct `epoch_root` and
-certificate without disk synchronization.
+`height` MUST equal `10`. The signer claims each leaf with a saturating atomic update (`< 1024 -> n + 1`, pinned at `1024` once exhausted so repeated calls never wrap) *before* computing the signature, after checking `valid_from <= timestamp <= valid_until`; if exhausted or uncovered while the next epoch is still building, the sequencer logs a warning and skips gossiping that unsafe payload rather than terminating the network actor or reusing a leaf. At leaf `512` (50% usage), or when within 60 seconds of `valid_until` (checked on idle refresh as well as signing), a background worker pre-builds and certifies the next epoch tree and swaps it in seamlessly. After any restart, fresh OS entropy yields a distinct `epoch_root` and certificate without disk synchronization.
 
 ```mermaid
 stateDiagram-v2
@@ -568,9 +564,7 @@ Followed by `parent_beacon_block_root(32) || ssz(payload)` as in `v5`. Enabled o
 is enabled, since direct per-block SLH-DSA signing takes ~563 ms.)
 
 **Receiver validation (cheapest first):**
-1. Prefix matches exact length for `(0x10, root_scheme)` (`root_scheme` in `{0x01, 0x02, 0x03}`),
-   `leaf_idx < 1024`, `valid_from <= valid_until`, `valid_until - valid_from <= 7200`, and
-   `valid_from <= block.timestamp <= valid_until`.
+1. Prefix decode rejects unknown `root_scheme` (must be in `{0x01, 0x02, 0x03}`), `leaf_idx >= 1024`, `valid_until < valid_from`, or `valid_until - valid_from > 7200` before hashing the payload body; SSZ header decode then rejects `block.timestamp` outside `[valid_from, valid_until]` before body hashing or cryptography.
 2. `PqAddress(root_scheme, root_pk) == expected_unsafe_block_signer`.
 3. Look up `(expected_signer, keccak256(cert_fields || cert_sig))` in a bounded 8-entry LRU cache; on a
    miss, verify `cert_sig` over `cert_digest` with `root_scheme` and insert on success.
@@ -601,20 +595,14 @@ key, ~128-bit Grover security) remains post-quantum sound, whereas Noise's `X255
 exchange does not resist harvest-now-decrypt-later quantum adversaries. Inside the established Noise
 stream:
 
-1. Initiator sends `Init { nonce_i(32), mlkem768_ek(1184), identity_claim_i }`.
-2. Responder encapsulates `(mlkem768_ct(1088), shared_secret(32))`, signs the transcript hash
-   `th = SHA256("base:pq-transport:v1" || chain_id(8 BE) || initiator_peer_id_bytes || responder_peer_id_bytes || nonce_i || nonce_r || mlkem768_ek || mlkem768_ct || pq_node_id_i || pq_node_id_r)`
-   with domain `"responder"`, and sends `Resp { nonce_r(32), mlkem768_ct(1088), identity_bundle_r, sig_r }`.
-3. Initiator decapsulates `shared_secret`, verifies `identity_bundle_r` and `sig_r`, signs `th` with
-   domain `"initiator"`, and sends `Confirm { identity_bundle_i, sig_i }`.
-4. Both sides derive directional `ChaCha20-Poly1305` keys and 4-byte IV prefixes via `HKDF-SHA256` from
-   `shared_secret` bound to `th`, wrapping all subsequent `Yamux` frames in length-prefixed AEAD records
-   (max payload 65,535 bytes, monotonic 64-bit counter nonces). Confidentiality holds if *either* `X25519`
-   (outer Noise) or `ML-KEM-768` (inner tunnel) remains unbroken.
+1. Initiator sends `Init { nonce_i(32), mlkem768_ek(1184), pq_node_id_i(32) }`.
+2. Responder encapsulates `(mlkem768_ct(1088), shared_secret(32))`, computes the transcript hash
+   `th = SHA256("base:pq-transport:v1" || chain_id(8 BE) || len_u16_be(initiator_peer_id_bytes) || initiator_peer_id_bytes || len_u16_be(responder_peer_id_bytes) || responder_peer_id_bytes || nonce_i(32) || nonce_r(32) || mlkem768_ek(1184) || mlkem768_ct(1088) || pq_node_id_i(32) || pq_node_id_r(32))`,
+   signs `SHA256(th || "responder")`, and sends `Resp { nonce_r(32), mlkem768_ct(1088), identity_bundle_r, sig_r }` (`identity_bundle` is `0x01 || falcon_pk(897) || falcon_sig(666)` for direct Falcon-512 or `0x10 || EpochSignature` under `"base:p2p-epoch-cert:v1"` for hash-based schemes).
+3. Initiator decapsulates `shared_secret`, verifies `identity_bundle_r` (matching `pq_node_id_r` and `SHA256(th || "responder")`), signs `SHA256(th || "initiator")`, and sends `Confirm { identity_bundle_i, sig_i }`.
+4. Both sides derive directional `ChaCha20-Poly1305` 32-byte keys and 4-byte IV prefixes via `HKDF-SHA256` from `shared_secret` salted with `th` (`info = "i2r"` / `"r2i"`), wrapping all subsequent `Yamux` traffic in length-prefixed AEAD records (2-byte BE plaintext length `1..=16384`, authenticated header + sequence number, monotonic 64-bit counter nonces refusing wraparound, plus an authenticated zero-length close record on clean shutdown). Confidentiality holds if *either* `X25519` (outer Noise) or `ML-KEM-768` (inner tunnel) remains unbroken.
 
-When `--p2p.pq-required` is false, a node negotiates `/base/pq-transport/1` when both peers support it and
-falls back to plain Noise passthrough when the remote peer does not offer `/base/pq-transport/1`; when
-`--p2p.pq-required` is true, fallback is disabled and unauthenticated peers fail the upgrade.
+When `--p2p.pq-required` is false, a node negotiates `/base/pq-transport/1` when both peers support it and falls back to plain Noise passthrough *only* when the remote peer did not advertise a `"pq"` locator in its ENR or static/trusted pin (a peer that advertised `"pq"` cannot downgrade to plain Noise); when `--p2p.pq-required` is true, fallback is disabled and unauthenticated peers fail the upgrade.
 
 **Discovery (`discv5` ENR locator).** When a PQ peer identity is configured, `LocalNode` writes a 33-byte
 custom ENR entry `"pq" = scheme_id(1) || PqNodeId(32)` (~197 bytes total for an IPv4 Base ENR, within the
@@ -866,8 +854,7 @@ secp256k1_disabled(N) =
 
 - `ActivationFeature::Secp256k1Tripwire` has feature id `keccak256("base.pq.secp256k1_tripwire")` in
   `ActivationRegistry` (`0x8453000000000000000000000000000000000001`). It is a **one-way latch**:
-  `activate` sets the slot and emits `FeatureActivated` as normal, whereas `deactivate` on
-  `Secp256k1Tripwire` always reverts with `IActivationRegistry::IrreversibleFeature { feature }`.
+  `activate` sets the slot and emits `FeatureActivated` as normal, whereas once `PqSecp256k1Tripwire` (`Zenith`) is active, `deactivate` on `Secp256k1Tripwire` always reverts with `IActivationRegistry::IrreversibleFeature { feature }` (prior to `Zenith`, the feature id behaves like any ordinary slot). Txpool tracks the canonical head's `secp256k1_disabled` state across commits and reorgs alike, evicting pooled `secp256k1` transactions on every `false -> true` canonical transition. From `Zenith` onward, `0x01` is registered as stateful so cross-block precompile caches never serve a pre-tripwire `ecrecover` result after activation.
 - Because `secp256k1_disabled(N)` reads **parent-block (pre-block) state** once before transaction `0`,
   an admin transaction in block `N` that activates `Secp256k1Tripwire` takes effect starting at block
   `N + 1` (never for later transactions in block `N`, and not at all if it reverts). That single boolean
