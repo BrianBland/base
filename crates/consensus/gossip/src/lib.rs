@@ -58,7 +58,7 @@ pub use driver::GossipPair;
 pub use driver::{GossipDriver, GossipDriverConfig};
 
 mod pq_peers;
-pub use pq_peers::{PqExpectation, PqPeer, PqPeerBook};
+pub use pq_peers::{PqExpectation, PqPeer, PqPeerBook, PqPeerLease};
 
 mod pq_stream;
 pub use pq_stream::PqStream;

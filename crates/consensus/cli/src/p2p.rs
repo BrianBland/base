@@ -1,6 +1,7 @@
 //! P2P CLI Flags
 
 use std::{
+    collections::HashMap,
     fs,
     net::{IpAddr, SocketAddr},
     num::{NonZeroUsize, ParseIntError},
@@ -31,7 +32,7 @@ use base_retry::RetryConfig;
 use clap::{Parser, builder::TypedValueParser};
 use discv5::{Enr, enr::k256};
 use eyre::{Result, WrapErr};
-use libp2p::{Multiaddr, identity::Keypair, multiaddr::Protocol};
+use libp2p::{Multiaddr, PeerId, identity::Keypair, multiaddr::Protocol};
 use tokio::time::Duration;
 use tracing::{error, info, warn};
 use url::Url;
@@ -267,6 +268,9 @@ pub struct P2PNetworkArgs {
     /// `--p2p.peers.hi` and score bans, and receive every gossiped block as gossipsub explicit
     /// peers. List each other on both nodes: a node refuses mesh GRAFTs from peers it trusts, so
     /// a one-sided entry only speeds up one direction and logs warnings on the trusting node.
+    ///
+    /// With `--p2p.pq-identity-scheme`, the `"pq"` entry of a trusted ENR pins the `PqNodeId` that
+    /// peer must always authenticate, and a malformed entry is a startup error.
     #[arg(
         id = "consensus_p2p_trusted_peers",
         long = "p2p.trusted-peers",
@@ -670,7 +674,7 @@ impl P2PArgs {
         let local_node_key = k256::ecdsa::SigningKey::from_bytes(&secp256k1_key.into())
             .map_err(|e| eyre::eyre!("Impossible to convert keypair to k256 signing key. This is a bug since we only support secp256k1 keys: {e}"))?;
 
-        let pq_transport = self.pq_transport(l2_chain_id);
+        let pq_transport = self.pq_transport(l2_chain_id)?;
         let pq_locator = pq_transport.as_ref().map(|pq_transport| PqEnrLocator {
             scheme: pq_transport.identity.scheme(),
             node_id: pq_transport.identity.node_id(),
@@ -756,10 +760,14 @@ impl P2PArgs {
         })
     }
 
-    /// The `/base/pq-transport/1` settings, if `p2p.pq-identity-scheme` is set. Hash-based
-    /// identities build and certify their first epoch tree for `l2_chain_id` here.
-    pub fn pq_transport(&self, l2_chain_id: u64) -> Option<PqTransportConfig> {
-        let scheme = self.pq_identity_scheme?;
+    /// The `/base/pq-transport/1` settings, if `p2p.pq-identity-scheme` is set, pinning the
+    /// [`Self::trusted_pq_pins`]. Hash-based identities build and certify their first epoch tree for
+    /// `l2_chain_id` here.
+    pub fn pq_transport(&self, l2_chain_id: u64) -> Result<Option<PqTransportConfig>> {
+        let Some(scheme) = self.pq_identity_scheme else {
+            return Ok(None);
+        };
+        let pins = self.trusted_pq_pins()?;
         let identity = self
             .pq_identity_seed
             .map_or_else(
@@ -767,7 +775,43 @@ impl P2PArgs {
                 |seed| PqPeerIdentity::from_seed(scheme, seed.0.0, l2_chain_id),
             )
             .expect("p2p.pq-identity-scheme accepts only post-quantum schemes");
-        Some(PqTransportConfig { identity: Arc::new(identity), required: self.pq_required })
+        Ok(Some(PqTransportConfig {
+            identity: Arc::new(identity),
+            required: self.pq_required,
+            pins,
+        }))
+    }
+
+    /// The `PqNodeId` each `--p2p.trusted-peers` ENR advertises in its `"pq"` entry, by peer id.
+    /// Fails if any trusted ENR has a malformed `"pq"` entry, rather than trusting the peer without
+    /// its PQ identity.
+    pub fn trusted_pq_pins(&self) -> Result<HashMap<PeerId, B256>> {
+        let mut pins = HashMap::new();
+        for raw in self.trusted_peers.iter().map(|raw| raw.trim()) {
+            if !raw.starts_with("enr:") {
+                continue;
+            }
+            let enr = Enr::from_str(raw)
+                .map_err(|e| eyre::eyre!("Failed to parse trusted peer ENR '{raw}': {e}"))?;
+            let Some(locator) = PqEnrLocator::from_enr(&enr).map_err(|e| {
+                eyre::eyre!("Trusted peer ENR '{raw}' has a malformed pq entry: {e}")
+            })?
+            else {
+                continue;
+            };
+            let peer_id = PeerUtils::enr_to_multiaddr(&enr)
+                .and_then(|addr| {
+                    addr.iter().find_map(|protocol| match protocol {
+                        Protocol::P2p(peer_id) => Some(peer_id),
+                        _ => None,
+                    })
+                })
+                .ok_or_else(|| {
+                    eyre::eyre!("Trusted peer ENR '{raw}' has no TCP address or secp256k1 key")
+                })?;
+            pins.insert(peer_id, locator.node_id);
+        }
+        Ok(pins)
     }
 
     /// Returns the [`Keypair`] from the cli inputs.
@@ -1581,5 +1625,62 @@ mod tests {
             PqEnrLocator::from_enr(&classical.discovery_address.build_enr(8453).unwrap()),
             Ok(None)
         );
+    }
+
+    /// A trusted peer's ENR at 127.0.0.1:9222 with `pq_entry` as its raw `"pq"` value.
+    fn trusted_enr(pq_entry: &[u8]) -> (PeerId, String) {
+        let discv5::enr::CombinedKey::Secp256k1(key) =
+            discv5::enr::CombinedKey::generate_secp256k1()
+        else {
+            unreachable!()
+        };
+        let mut enr = LocalNode::new(key.clone(), "127.0.0.1".parse().unwrap(), 9222, 9222)
+            .build_enr(8453)
+            .unwrap();
+        let key = discv5::enr::CombinedKey::Secp256k1(key);
+        enr.insert(
+            PqEnrLocator::PQ_ENR_KEY,
+            &alloy_primitives::Bytes::copy_from_slice(pq_entry),
+            &key,
+        )
+        .unwrap();
+        let peer_id = PeerUtils::enr_to_multiaddr(&enr)
+            .and_then(|addr| {
+                addr.iter().find_map(|protocol| match protocol {
+                    Protocol::P2p(peer_id) => Some(peer_id),
+                    _ => None,
+                })
+            })
+            .unwrap();
+        (peer_id, enr.to_base64())
+    }
+
+    #[test]
+    fn trusted_enrs_pin_their_pq_node_ids_and_malformed_entries_are_rejected() {
+        let locator = PqEnrLocator { scheme: PqScheme::Falcon512, node_id: B256::repeat_byte(7) };
+        let (peer_id, pinned) = trusted_enr(&locator.encode());
+        let multiaddr = format!("/ip4/10.0.1.5/tcp/9222/p2p/{}", PeerId::random());
+        let args = MockCommand::parse_from([
+            "test",
+            "--p2p.pq-identity-scheme",
+            "falcon512",
+            "--p2p.trusted-peers",
+            &format!("{pinned},{multiaddr}"),
+        ]);
+        let pq_transport = args.p2p.pq_transport(8453).unwrap().unwrap();
+        assert_eq!(pq_transport.pins, HashMap::from([(peer_id, locator.node_id)]));
+
+        let (_, malformed) = trusted_enr(&[0x05; PqEnrLocator::LEN]);
+        let args = MockCommand::parse_from([
+            "test",
+            "--p2p.pq-identity-scheme",
+            "falcon512",
+            "--p2p.trusted-peers",
+            &malformed,
+        ]);
+        let error = args.p2p.pq_transport(8453).unwrap_err().to_string();
+        assert!(error.contains("malformed pq entry"), "{error}");
+        let classical = MockCommand::parse_from(["test", "--p2p.trusted-peers", &malformed]);
+        assert!(classical.p2p.pq_transport(8453).unwrap().is_none());
     }
 }

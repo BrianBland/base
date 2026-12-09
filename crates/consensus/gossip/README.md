@@ -53,9 +53,14 @@ and a longer length fails before its body is read; the whole upgrade, Noise incl
 len(initiator)(2 BE) || initiator || len(responder)(2 BE) || responder || nonce_i || nonce_r || ek || ct ||
 pq_node_id_i || pq_node_id_r)`, with the libp2p peer ids in their multihash encoding. Bundles are
 [`base_common_pq::PqPeerBundle`]s. After `Confirm` the connection continues as a [`PqStream`] inside Noise:
-records `plaintext_len(2 BE, 1..=16384) || ciphertext || tag(16)` with the length as associated data, under
+records `plaintext_len(2 BE, 0..=16384) || ciphertext || tag(16)` with the length as associated data, under
 the directional keys of [`base_common_pq::PqFrameCipher`]. Any tampered, dropped, replayed or reordered
-record fails the stream with `InvalidData`.
+record fails the stream with `InvalidData`. Data records carry at least one byte; closing the stream sends
+the empty close record once, and reads end only after the peer's close record authenticates, so input
+ending anywhere else, even at a record boundary, fails with `UnexpectedEof` instead of truncating silently.
+An epoch-signed (hash-based) identity answers at most [`base_common_pq::PqLeafRateLimit`] inbound
+handshakes (burst 32, 8 per second) and fails the rest with [`PqTransportError::RateLimited`] before
+spending a leaf.
 
 Modes:
 
@@ -63,13 +68,25 @@ Modes:
 - With `required = false` the upgrade offers `/base/pq-transport/1` then `/noise`, so classical peers fall
   back to plain Noise.
 - With `required = true` it offers only `/base/pq-transport/1`, so classical peers fail the upgrade before
-  Yamux, and [`GossipDriver::dial`] skips ENRs without a well-formed `"pq"` entry.
+  Yamux, and [`GossipDriver::dial`] skips ENRs without a `"pq"` entry.
+- With either, [`GossipDriver::dial`] skips ENRs whose `"pq"` entry is malformed.
 
-[`GossipDriver::dial`] registers the `PqNodeId` of each dialed ENR's `"pq"` entry in the shared
-[`PqPeerBook`] (a newer ENR sequence number replaces it; at most 4,096 entries). A peer with an
+The shared [`PqPeerBook`] holds the `PqNodeId` each peer must authenticate, from three sources:
+
+1. [`PqTransportConfig::pins`], the `"pq"` entries of trusted-peer ENRs, fixed before the swarm starts and
+   never replaced or evicted.
+2. Pending expectations: once a [`GossipDriver::dial`] passes its checks, the `PqNodeId` of the ENR's
+   `"pq"` entry, kept until the dial succeeds or fails, so discovery cannot evict it mid-handshake.
+3. Settled expectations of finished dials, at most 4,096, least recently used evicted first.
+
+A newer ENR sequence number replaces an expectation; an equal one may not change it. A peer with an
 expectation must authenticate exactly that identity, and may not fall back to `/noise`, which closes a
-protocol-stripping downgrade. Authenticated identities are readable through
-[`PqPeerBook::authenticated_peers`] on [`GossipDriver::pq_peers`] until the peer's last connection closes.
+protocol-stripping downgrade. The expectation is checked when the peer claims an identity and again when
+the handshake completes, atomically with recording the identity ([`PqPeerBook::admit`]), so an expectation
+registered mid-handshake still applies. Each authenticated [`PqStream`] owns a [`PqPeerLease`]; the peer is
+listed by [`PqPeerBook::authenticated_peers`] on [`GossipDriver::pq_peers`] while any of its leases lives,
+so a connection dropped before or after Yamux, or a second connection from the same peer, removes only its
+own entry.
 
 ## Key Components
 

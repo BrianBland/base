@@ -283,7 +283,10 @@ impl GossipDriverBuilder {
         debug!(target: "gossip", peer_id = %keypair.public().to_peer_id(), "Building Swarm");
         let pq_required =
             self.pq_transport.as_ref().is_some_and(|pq_transport| pq_transport.required);
-        let pq_peers = self.pq_transport.as_ref().map(|_| PqPeerBook::default());
+        let pq_peers = self
+            .pq_transport
+            .as_ref()
+            .map(|pq_transport| PqPeerBook::with_pins(pq_transport.pins.clone()));
         let swarm = match self.pq_transport.zip(pq_peers.clone()) {
             Some((pq_transport, pq_peers)) => {
                 info!(

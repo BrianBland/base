@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 # alloy
 alloy-rpc-client.workspace = true
+alloy-sol-types.workspace = true
 alloy-primitives = { workspace = true, features = ["serde"] }
 
 # base

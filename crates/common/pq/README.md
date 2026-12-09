@@ -87,7 +87,8 @@ by a one-time leaf of an in-memory SHA-256 tree, costing hashes only.
   persists them, and claims each leaf with an atomic fetch-add before signing, failing closed past the last
   leaf. [`RotatingEpochSigner`] builds the next epoch on a background thread once 512 leaves are claimed or
   within 60 seconds of `valid_until`, and swaps it in; its certificates are valid from 60 seconds before they
-  are built for 7,200 seconds.
+  are built for 7,200 seconds. [`RotatingEpochSigner::sign_renewing`] instead rebuilds an expired epoch on the
+  calling thread, for signers that may sit idle past the validity window.
 
 ## Consensus p2p identity and transport primitives
 
@@ -101,7 +102,10 @@ cryptography of the `/base/pq-transport/1` connection upgrade (`docs/pq/SPEC.md`
 - [`PqPeerIdentity::sign_bundle`] returns `0x01 || root_pk(897) || sig(666)` for Falcon-512, which signs
   directly, and `0x10 || EpochSignature::encode(..)` for the hash-based schemes, whose root certifies
   [`RotatingEpochSigner`] epochs under [`EpochCertificate::P2P_DOMAIN`], so a handshake costs one leaf
-  signature instead of a 100–560 ms hash-based signature.
+  signature instead of a 100–560 ms hash-based signature. An epoch that expired while the node was idle is
+  rebuilt synchronously before signing.
+- [`PqLeafRateLimit`] is a token bucket (burst 32, 8 per second) that the responder spends one token of per
+  epoch-signed handshake, so a connection flood cannot claim leaves faster than the next epoch is built.
 - [`PqPeerBundle::decode`] splits a bundle at its exact lengths; [`PqPeerBundle::node_id`] is the claimed
   identity, authentic only once [`PqPeerBundle::verify`] holds (an epoch bundle also needs its certificate
   for the chain id and covering the current time).

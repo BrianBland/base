@@ -22,7 +22,7 @@ pub use epoch_signer::{CertifiedEpoch, EpochBuilder, EpochSignerError, RotatingE
 #[cfg(all(feature = "std", not(target_family = "wasm")))]
 mod peer_identity;
 #[cfg(all(feature = "std", not(target_family = "wasm")))]
-pub use peer_identity::{PqPeerBundle, PqPeerIdentity};
+pub use peer_identity::{PqLeafRateLimit, PqPeerBundle, PqPeerIdentity};
 
 #[cfg(all(feature = "std", not(target_family = "wasm")))]
 mod transport;

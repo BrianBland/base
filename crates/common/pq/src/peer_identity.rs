@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex},
+    time::Instant,
+};
 
 use alloy_primitives::{B256, Bytes, Keccak256};
 
@@ -94,7 +97,9 @@ impl PqPeerIdentity {
     }
 
     /// Signs `message` and returns the wire bundle carrying the signature and the root key, which
-    /// [`PqPeerBundle`] decodes.
+    /// [`PqPeerBundle`] decodes. A hash-based identity whose epoch expired while idle renews it
+    /// first ([`RotatingEpochSigner::sign_renewing`]), so a quiet node still completes its next
+    /// handshake.
     pub fn sign_bundle(&self, message: &B256) -> Result<Vec<u8>, EpochSignerError> {
         match self {
             Self::Direct(root) => {
@@ -105,13 +110,52 @@ impl PqPeerIdentity {
                 Ok(bundle)
             }
             Self::Epoch(signer) => {
-                let signature = signer.sign(message)?;
+                let signature = signer.sign_renewing(message)?;
                 let mut bundle = Vec::with_capacity(1 + EpochSignature::encoded_len(self.scheme()));
                 bundle.push(Self::EPOCH_TAG);
                 signature.encode(&mut bundle);
                 Ok(bundle)
             }
         }
+    }
+}
+
+/// A token bucket bounding how fast unauthenticated peers can spend one-time epoch leaves.
+///
+/// Each inbound `/base/pq-transport/1` handshake costs a hash-based identity one of the
+/// [`crate::EpochXmss::LEAVES`] leaves of its current epoch. Without a bound, a connection flood
+/// would claim them faster than [`RotatingEpochSigner`] builds the next epoch, and every
+/// handshake, including legitimate ones, would fail until it caught up.
+#[derive(Debug)]
+pub struct PqLeafRateLimit {
+    /// Available tokens and when they were last refilled.
+    bucket: Mutex<(f64, Instant)>,
+}
+
+impl PqLeafRateLimit {
+    /// Leaves that may be spent back to back.
+    pub const BURST: f64 = 32.0;
+    /// Leaves per second the bucket refills at: half an epoch lasts 64 seconds, far longer than
+    /// building the next one.
+    pub const LEAVES_PER_SECOND: f64 = 8.0;
+
+    /// A full bucket at `now`.
+    pub const fn new(now: Instant) -> Self {
+        Self { bucket: Mutex::new((Self::BURST, now)) }
+    }
+
+    /// Takes one token at `now`, or returns `false` if none is left.
+    pub fn try_acquire(&self, now: Instant) -> bool {
+        let mut bucket = self.bucket.lock().expect("the leaf rate limit is never poisoned");
+        let refill =
+            now.saturating_duration_since(bucket.1).as_secs_f64() * Self::LEAVES_PER_SECOND;
+        bucket.0 = (bucket.0 + refill).min(Self::BURST);
+        bucket.1 = bucket.1.max(now);
+        if bucket.0 < 1.0 {
+            return false;
+        }
+        bucket.0 -= 1.0;
+        true
     }
 }
 
@@ -290,5 +334,20 @@ mod tests {
         ] {
             assert!(verified(malformed, CHAIN_ID, now(), &MESSAGE).is_none());
         }
+    }
+
+    #[test]
+    fn the_leaf_rate_limit_allows_a_burst_then_refills_at_its_rate() {
+        let start = Instant::now();
+        let limit = PqLeafRateLimit::new(start);
+        assert!((0..32).all(|_| limit.try_acquire(start)));
+        assert!(!limit.try_acquire(start));
+
+        let one_leaf_later = start + std::time::Duration::from_millis(125);
+        assert!(limit.try_acquire(one_leaf_later));
+        assert!(!limit.try_acquire(one_leaf_later));
+
+        let much_later = start + std::time::Duration::from_secs(3_600);
+        assert_eq!((0..100).filter(|_| limit.try_acquire(much_later)).count(), 32);
     }
 }

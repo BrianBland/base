@@ -190,16 +190,18 @@ impl NetworkBuilder {
 #[cfg(test)]
 mod tests {
     use std::{
+        collections::HashMap,
         net::{IpAddr, Ipv4Addr, SocketAddr},
         sync::Arc,
     };
 
     use alloy_chains::Chain;
+    use alloy_primitives::B256;
     use base_common_pq::{PqPeerIdentity, PqScheme};
     use base_consensus_gossip::PqTransportConfig;
     use base_consensus_peers::PqEnrLocator;
     use discv5::{ConfigBuilder, ListenConfig, enr::CombinedKey};
-    use libp2p::gossipsub::IdentTopic;
+    use libp2p::{PeerId, gossipsub::IdentTopic};
 
     use super::*;
 
@@ -327,10 +329,13 @@ mod tests {
             "/ip4/127.0.0.1/tcp/0".parse().unwrap(),
             Address::random(),
         );
-        config.pq_transport = Some(PqTransportConfig { identity, required: true });
+        let trusted = (PeerId::random(), B256::repeat_byte(7));
+        config.pq_transport =
+            Some(PqTransportConfig { identity, required: true, pins: HashMap::from([trusted]) });
 
         let driver = NetworkBuilder::from(config).build().unwrap();
-        assert!(driver.gossip.pq_peers.is_some());
+        let pq_peers = driver.gossip.pq_peers.as_ref().expect("a PQ peer book");
+        assert_eq!(pq_peers.expected(&trusted.0), Some(trusted.1));
         assert!(driver.gossip.pq_required);
         assert_eq!(PqEnrLocator::from_enr(&driver.discovery.disc.local_enr()), Ok(Some(locator)));
     }

@@ -246,4 +246,15 @@ mod tests {
         cipher.seal(b"", &mut b"last".to_vec()).unwrap();
         assert_eq!(cipher.seal(b"", &mut b"wrap".to_vec()), Err(PqFrameError::SequenceExhausted));
     }
+
+    #[test]
+    fn an_empty_frame_seals_to_a_bare_tag_and_opens_once() {
+        let (mut sender, _) = ciphers();
+        let (mut receiver, _) = ciphers();
+        let mut close = Vec::new();
+        sender.seal(b"hdr", &mut close).unwrap();
+        assert_eq!(close.len(), PqFrameCipher::TAG_LEN);
+        assert_eq!(receiver.open(b"hdr", &mut close.clone()).unwrap(), b"");
+        assert_eq!(receiver.open(b"hdr", &mut close), Err(PqFrameError::Authentication));
+    }
 }

@@ -34,8 +34,10 @@ ENRs (Ethereum Node Records) contain essential information about network peers:
 - Protocol capabilities and version
 - Chain-specific information (chain ID, etc.)
 - Optionally, the node's post-quantum consensus p2p identity: [`LocalNode::with_pq_locator`] adds the
-  33-byte `"pq"` entry (`docs/pq/SPEC.md`, section 7.2). A full Base ENR with it encodes to 190 bytes for
-  `IPv4` and 205 bytes for `IPv6`, within the 300-byte ENR limit.
+  33-byte `"pq"` entry (`docs/pq/SPEC.md`, section 7.2). A full Base ENR with it encodes to 194 bytes for
+  `IPv4` and 209 bytes for `IPv6`, within the 300-byte ENR limit. Such an ENR's sequence number starts at
+  the current Unix time in seconds, so after a restart, possibly with a new ephemeral PQ identity, it
+  supersedes the previous run's ENR.
 
 ## Persistent Storage
 

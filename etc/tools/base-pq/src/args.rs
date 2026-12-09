@@ -330,7 +330,8 @@ pub enum Command {
         /// Builder connection.
         #[command(flatten)]
         rpc: RpcArgs,
-        /// Scheme of the activation admin key.
+        /// Scheme of the activation admin key: a post-quantum scheme, since secp256k1 stops
+        /// authenticating once the tripwire is active.
         #[arg(long, default_value = "leansphincs")]
         admin_scheme: Scheme,
         /// 32-byte hex seed of the activation admin key.
@@ -484,6 +485,11 @@ impl Cli {
                 return Ok(None);
             }
             Command::Tripwire { rpc, admin_scheme, admin_seed, funder_key } => {
+                ensure!(
+                    admin_scheme.0 != PlaygroundScheme::Secp256k1,
+                    "--admin-scheme must be post-quantum: a secp256k1 admin cannot act once the \
+                     tripwire is active"
+                );
                 let admin = Self::key(admin_scheme, &admin_seed)?;
                 let funder = Self::key(Scheme(PlaygroundScheme::Secp256k1), &funder_key)?;
                 let rpc = Rpc::connect(&rpc.rpc_url, rpc.allow_chain_id).await?;
@@ -724,5 +730,24 @@ mod tests {
             Cli::try_parse_from(["base-pq", "tripwire", "--rpc-url", "http://localhost:8545"])
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn tripwire_refuses_a_secp256k1_admin_before_connecting() {
+        let cli = Cli::try_parse_from([
+            "base-pq",
+            "tripwire",
+            "--rpc-url",
+            "http://127.0.0.1:9",
+            "--admin-scheme",
+            "secp256k1",
+            "--admin-seed",
+            &"53".repeat(32),
+            "--funder-key",
+            &"42".repeat(32),
+        ])
+        .unwrap();
+        let error = cli.run().await.unwrap_err().to_string();
+        assert!(error.contains("--admin-scheme must be post-quantum"), "{error}");
     }
 }

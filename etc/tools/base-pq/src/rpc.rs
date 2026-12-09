@@ -115,6 +115,33 @@ impl Rpc {
         }
     }
 
+    /// Requires a method-level JSON-RPC error whose revert data starts with the custom error
+    /// `selector`, so an unrelated revert does not count.
+    pub async fn expect_revert(
+        &self,
+        method: &'static str,
+        params: Value,
+        selector: [u8; 4],
+    ) -> Result<String> {
+        let result =
+            timeout(Self::REQUEST_TIMEOUT, self.client.request::<_, Value>(method, params))
+                .await
+                .wrap_err_with(|| format!("{method} timed out"))?;
+        let error = match result {
+            Ok(value) => return Err(eyre!("{method} unexpectedly succeeded: {value}")),
+            Err(error) => error,
+        };
+        let rejection = error.as_error_resp().ok_or_else(|| eyre!("{method}: {error}"))?;
+        let data: Option<Bytes> =
+            rejection.data.as_ref().and_then(|data| serde_json::from_str(data.get()).ok());
+        ensure!(
+            data.as_ref().is_some_and(|data| data.starts_with(&selector)),
+            "{method} expected a revert with selector {}, got {error}",
+            Bytes::copy_from_slice(&selector)
+        );
+        Ok(format!("{method}: {error}"))
+    }
+
     /// Whether a pending value transfer would need to create the recipient account.
     pub async fn is_empty_account(&self, address: Address) -> Result<bool> {
         let (balance, nonce, code) = tokio::try_join!(

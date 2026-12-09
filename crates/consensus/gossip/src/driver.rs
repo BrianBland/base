@@ -18,7 +18,7 @@ use libp2p::{
     Multiaddr, PeerId, Swarm, TransportError,
     gossipsub::{IdentTopic, MessageId},
     swarm::{
-        SwarmEvent,
+        DialError, SwarmEvent,
         dial_opts::{DialOpts, PeerCondition},
     },
 };
@@ -33,7 +33,8 @@ use tokio::{
 
 use crate::{
     Behaviour, BlockHandler, ConnectionGate, ConnectionGater, ConnectionLimitsConfig, Event,
-    GossipDriverBuilder, Handler, HandlerEncodeError, Metrics, PqPeerBook, PublishError,
+    GossipDriverBuilder, Handler, HandlerEncodeError, Metrics, PqExpectation, PqPeerBook,
+    PublishError,
 };
 
 /// Configuration applied when constructing a [`GossipDriver`].
@@ -370,37 +371,47 @@ where
 
     /// Dials the given [`Enr`].
     ///
-    /// With `/base/pq-transport/1`, the `PqNodeId` of the ENR's `"pq"` entry becomes the identity
-    /// the peer must authenticate, and with `pq_required` an ENR without a well-formed entry is not
-    /// dialed.
+    /// With `/base/pq-transport/1`, an ENR with a malformed `"pq"` entry is never dialed, nor is
+    /// one without the entry when PQ is required. Once the dial passes its checks, the `PqNodeId`
+    /// of the entry becomes the identity the peer must authenticate.
     pub fn dial(&mut self, enr: Enr) {
         let validation = EnrValidation::validate(&enr, self.handler.rollup_config.l2_chain_id.id());
         if validation.is_invalid() {
             trace!(target: "gossip", chain_id = %self.handler.rollup_config.l2_chain_id.id(), validation = %validation, "Invalid Base ENR");
             return;
         }
-        if !PqEnrLocator::admits(&enr, self.pq_required) {
-            debug!(target: "gossip", enr = ?enr, "Not dialing ENR without a PQ locator");
-            Metrics::dial_peer_error("missing_pq_locator").increment(1.0);
-            return;
-        }
+        let locator = match (&self.pq_peers, PqEnrLocator::from_enr(&enr)) {
+            (None, _) => None,
+            (Some(_), Err(error)) => {
+                debug!(target: "gossip", enr = ?enr, error = %error, "Not dialing ENR with a malformed PQ locator");
+                Metrics::dial_peer_error("malformed_pq_locator").increment(1.0);
+                return;
+            }
+            (Some(_), Ok(None)) if self.pq_required => {
+                debug!(target: "gossip", enr = ?enr, "Not dialing ENR without a PQ locator");
+                Metrics::dial_peer_error("missing_pq_locator").increment(1.0);
+                return;
+            }
+            (Some(_), Ok(locator)) => locator,
+        };
         let Some(multiaddr) = PeerUtils::enr_to_multiaddr(&enr) else {
             debug!(target: "gossip", enr = ?enr, "Failed to extract tcp socket from enr");
             Metrics::dial_peer_error("invalid_enr").increment(1.0);
             return;
         };
-        if let (Some(pq_peers), Ok(Some(locator)), Some(peer_id)) = (
-            &self.pq_peers,
-            PqEnrLocator::from_enr(&enr),
-            ConnectionGater::peer_id_from_addr(&multiaddr),
-        ) {
-            pq_peers.expect(peer_id, locator.node_id, enr.seq());
-        }
-        self.dial_multiaddr(multiaddr);
+        let expectation =
+            locator.map(|locator| PqExpectation { node_id: locator.node_id, enr_seq: enr.seq() });
+        self.dial_expecting(multiaddr, expectation);
     }
 
     /// Dials the given [`Multiaddr`].
     pub fn dial_multiaddr(&mut self, addr: Multiaddr) {
+        self.dial_expecting(addr, None);
+    }
+
+    /// Dials `addr`, registering `expectation` as the identity the peer must authenticate once
+    /// the dial passes its checks, so a dial that is never attempted leaves no expectation.
+    fn dial_expecting(&mut self, addr: Multiaddr, expectation: Option<PqExpectation>) {
         // Check if we're allowed to dial the address.
         if let Err(connect_error) = self.connection_gate.can_connect_outbound(&addr) {
             debug!(target: "gossip", ?connect_error, "unable to dial peer");
@@ -422,6 +433,9 @@ where
         // Let the gate know we are dialing the address.
         // Note: libp2p-dns will automatically resolve DNS multiaddrs at the transport layer.
         self.connection_gate.dialing(&addr);
+        if let (Some(pq_peers), Some(expectation)) = (&self.pq_peers, expectation) {
+            pq_peers.expect(peer_id, expectation.node_id, expectation.enr_seq);
+        }
 
         let dial_opts = DialOpts::peer_id(peer_id)
             .addresses(vec![addr.clone()])
@@ -440,6 +454,12 @@ where
             }
             Err(e) => {
                 error!(target: "gossip", error = ?e, "Failed to connect to peer");
+                // A dial already in flight settles its pending expectation when it completes.
+                if !matches!(e, DialError::DialPeerConditionFalse(_))
+                    && let Some(pq_peers) = &self.pq_peers
+                {
+                    pq_peers.settle(&peer_id);
+                }
                 self.connection_gate.remove_dial(&peer_id);
                 Metrics::dial_peer_error("connection_error").increment(1.0);
             }
@@ -597,6 +617,9 @@ where
             }
             SwarmEvent::ConnectionEstablished { peer_id, connection_id, endpoint, .. } => {
                 self.connection_gate.remove_dial(&peer_id);
+                if let Some(pq_peers) = &self.pq_peers {
+                    pq_peers.settle(&peer_id);
+                }
 
                 if endpoint.is_listener() {
                     let addr = endpoint.get_remote_address();
@@ -620,6 +643,9 @@ where
                 // Remove the peer from current_dials so it can be dialed again
                 if let Some(peer_id) = _peer_id {
                     self.connection_gate.remove_dial(&peer_id);
+                    if let Some(pq_peers) = &self.pq_peers {
+                        pq_peers.settle(&peer_id);
+                    }
                 }
                 Metrics::gossipsub_connection("outgoing_error").increment(1.0);
             }
@@ -629,12 +655,7 @@ where
                 debug!(target: "gossip", error = ?error, "Incoming connection error");
                 Metrics::gossipsub_connection("incoming_error").increment(1.0);
             }
-            SwarmEvent::ConnectionClosed { peer_id, cause, num_established, .. } => {
-                if num_established == 0
-                    && let Some(pq_peers) = &self.pq_peers
-                {
-                    pq_peers.disconnected(&peer_id);
-                }
+            SwarmEvent::ConnectionClosed { peer_id, cause, .. } => {
                 let peer_count = self.swarm.connected_peers().count();
                 debug!(target: "gossip", ?peer_id, ?cause, peer_count, "Connection closed");
                 Metrics::gossipsub_connection("closed").increment(1.0);
@@ -1459,7 +1480,7 @@ mod tests {
             identity: Arc<PqPeerIdentity>,
             required: bool,
         ) -> GossipDriver<ConnectionGater> {
-            let config = PqTransportConfig { identity, required };
+            let config = PqTransportConfig { identity, required, pins: HashMap::new() };
             driver(Keypair::generate_secp256k1(), Some(config), Address::ZERO)
         }
 
@@ -1478,13 +1499,30 @@ mod tests {
             else {
                 unreachable!("a TCP listen address")
             };
-            let secret = keypair.clone().try_into_secp256k1().unwrap().secret().to_bytes();
-            let key = k256::ecdsa::SigningKey::from_bytes(&secret.into()).unwrap();
             assert_eq!(*listener.local_peer_id(), keypair.public().to_peer_id());
-            LocalNode::new(key, "127.0.0.1".parse().unwrap(), port, port)
+            LocalNode::new(signing_key(keypair), "127.0.0.1".parse().unwrap(), port, port)
                 .with_pq_locator(locator)
                 .build_enr(chain_id())
                 .unwrap()
+        }
+
+        fn signing_key(keypair: &Keypair) -> k256::ecdsa::SigningKey {
+            let secret = keypair.clone().try_into_secp256k1().unwrap().secret().to_bytes();
+            k256::ecdsa::SigningKey::from_bytes(&secret.into()).unwrap()
+        }
+
+        /// [`enr`] with a `"pq"` entry naming P-521, which cannot identify peers.
+        fn malformed_pq_enr(
+            listener: &GossipDriver<ConnectionGater>,
+            keypair: &Keypair,
+            address: &Multiaddr,
+        ) -> Enr {
+            let mut enr = enr(listener, keypair, address, None);
+            let p521 = alloy_primitives::Bytes::from_static(&[0x05; PqEnrLocator::LEN]);
+            let key = discv5::enr::CombinedKey::Secp256k1(signing_key(keypair));
+            enr.insert(PqEnrLocator::PQ_ENR_KEY, &p521, &key).unwrap();
+            assert!(PqEnrLocator::from_enr(&enr).is_err());
+            enr
         }
 
         fn locator(identity: &PqPeerIdentity) -> PqEnrLocator {
@@ -1534,9 +1572,16 @@ mod tests {
             .unwrap();
             let (falcon, lean_sphincs) =
                 (identity(PqScheme::Falcon512, 1), identity(PqScheme::LeanSphincs, 2));
-            let falcon_config = PqTransportConfig { identity: Arc::clone(&falcon), required: true };
-            let lean_config =
-                PqTransportConfig { identity: Arc::clone(&lean_sphincs), required: true };
+            let falcon_config = PqTransportConfig {
+                identity: Arc::clone(&falcon),
+                required: true,
+                pins: HashMap::new(),
+            };
+            let lean_config = PqTransportConfig {
+                identity: Arc::clone(&lean_sphincs),
+                required: true,
+                pins: HashMap::new(),
+            };
             let lean_keypair = Keypair::generate_secp256k1();
 
             tokio::time::timeout(Duration::from_secs(60), async {
@@ -1645,7 +1690,11 @@ mod tests {
                 let mut dialer = pq_driver(identity(PqScheme::Falcon512, 1), true);
                 let listener_keypair = Keypair::generate_secp256k1();
                 let listener_identity = identity(PqScheme::Falcon512, 2);
-                let config = PqTransportConfig { identity: listener_identity, required: true };
+                let config = PqTransportConfig {
+                    identity: listener_identity,
+                    required: true,
+                    pins: HashMap::new(),
+                };
                 let mut listener = driver(listener_keypair.clone(), Some(config), Address::ZERO);
                 let address = listener.start().await.unwrap();
                 dialer.start().await.unwrap();
@@ -1686,13 +1735,74 @@ mod tests {
                 driver.swarm.network_info().connection_counters().num_pending_outgoing()
             };
 
+            let malformed_enr = malformed_pq_enr(&listener, &listener_keypair, &address);
+
             let mut required = pq_driver(identity(PqScheme::Falcon512, 1), true);
             required.dial(classical_enr.clone());
+            required.dial(malformed_enr.clone());
             assert_eq!(pending(&required), 0);
 
             let mut optional = pq_driver(identity(PqScheme::Falcon512, 1), false);
+            optional.dial(malformed_enr);
+            assert_eq!(pending(&optional), 0);
             optional.dial(classical_enr);
             assert_eq!(pending(&optional), 1);
+        }
+
+        #[tokio::test]
+        async fn an_enr_that_is_not_dialed_registers_no_expectation() {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                let mut dialer = pq_driver(identity(PqScheme::Falcon512, 1), false);
+                let listener_keypair = Keypair::generate_secp256k1();
+                let config = PqTransportConfig {
+                    identity: identity(PqScheme::Falcon512, 2),
+                    required: false,
+                    pins: HashMap::new(),
+                };
+                let mut listener = driver(listener_keypair.clone(), Some(config), Address::ZERO);
+                let address = listener.start().await.unwrap();
+                dialer.start().await.unwrap();
+                dialer.swarm.dial(address.clone()).unwrap();
+                assert!(connection_outcome(&mut dialer, &mut listener).await);
+
+                let impostor = locator(&identity(PqScheme::Falcon512, 3));
+                dialer.dial(enr(&listener, &listener_keypair, &address, Some(impostor)));
+                let book = dialer.pq_peers.as_ref().unwrap();
+                assert_eq!(book.expected(listener.local_peer_id()), None);
+            })
+            .await
+            .expect("the peers must connect");
+        }
+
+        #[tokio::test]
+        async fn a_trusted_peer_must_authenticate_its_pinned_node_id() {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                let listener_identity = identity(PqScheme::Falcon512, 2);
+                let impostor = identity(PqScheme::Falcon512, 3);
+                for (pin, connects) in [(impostor, false), (Arc::clone(&listener_identity), true)] {
+                    let config = PqTransportConfig {
+                        identity: Arc::clone(&listener_identity),
+                        required: true,
+                        pins: HashMap::new(),
+                    };
+                    let mut listener =
+                        driver(Keypair::generate_secp256k1(), Some(config), Address::ZERO);
+                    let address = listener.start().await.unwrap();
+                    let listener_id = *listener.local_peer_id();
+                    let config = PqTransportConfig {
+                        identity: identity(PqScheme::Falcon512, 1),
+                        required: true,
+                        pins: HashMap::from([(listener_id, pin.node_id())]),
+                    };
+                    let mut dialer =
+                        driver(Keypair::generate_secp256k1(), Some(config), Address::ZERO);
+                    dialer.start().await.unwrap();
+                    dialer.dial_multiaddr(address.with(Protocol::P2p(listener_id)));
+                    assert_eq!(connection_outcome(&mut dialer, &mut listener).await, connects);
+                }
+            })
+            .await
+            .expect("the connection attempts must finish");
         }
     }
 }

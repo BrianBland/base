@@ -61,12 +61,6 @@ impl PqEnrLocator {
             .map(|value| Self::decode(&value.map_err(|_| PqEnrLocatorError::NotBytes)?))
             .transpose()
     }
-
-    /// Whether a node with `pq_required` set may dial the ENR's peer: always without
-    /// `pq_required`, and otherwise only with a well-formed locator.
-    pub fn admits(enr: &Enr, pq_required: bool) -> bool {
-        !pq_required || matches!(Self::from_enr(enr), Ok(Some(_)))
-    }
 }
 
 #[cfg(test)]
@@ -106,18 +100,5 @@ mod tests {
             PqEnrLocator::from_enr(&enr_with(Some(&LOCATOR.encode()[..32]))),
             Err(PqEnrLocatorError::InvalidLength(32))
         );
-    }
-
-    #[test]
-    fn pq_required_admits_only_enrs_with_a_well_formed_locator() {
-        let with_locator = enr_with(Some(&LOCATOR.encode()));
-        let without = enr_with(None);
-        let malformed = enr_with(Some(&[0x05; 33]));
-        assert!(PqEnrLocator::admits(&with_locator, true));
-        assert!(!PqEnrLocator::admits(&without, true));
-        assert!(!PqEnrLocator::admits(&malformed, true));
-        for enr in [&with_locator, &without, &malformed] {
-            assert!(PqEnrLocator::admits(enr, false));
-        }
     }
 }

@@ -1,12 +1,15 @@
 //! The `/base/pq-transport/1` connection security upgrade.
 
 use std::{
+    collections::HashMap,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use alloy_primitives::B256;
-use base_common_pq::{EpochSignerError, MlKem768, PqFrameCipher, PqPeerBundle, PqPeerIdentity};
+use base_common_pq::{
+    EpochSignerError, MlKem768, PqFrameCipher, PqLeafRateLimit, PqPeerBundle, PqPeerIdentity,
+};
 use futures::{
     AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt,
     future::{BoxFuture, Either},
@@ -19,7 +22,7 @@ use libp2p::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::{PqPeer, PqPeerBook, PqStream};
+use crate::{PqPeer, PqPeerBook, PqPeerLease, PqStream};
 
 /// How a node secures consensus connections with `/base/pq-transport/1`.
 #[derive(Debug, Clone)]
@@ -29,6 +32,9 @@ pub struct PqTransportConfig {
     /// Whether to refuse peers that do not complete `/base/pq-transport/1`. Otherwise peers that
     /// only offer `/noise` connect over plain Noise, unless their ENR advertised a `"pq"` entry.
     pub required: bool,
+    /// `PqNodeId`s that trusted peers must always authenticate, from the `"pq"` entries of their
+    /// configured ENRs. Discovery never replaces or evicts them.
+    pub pins: HashMap<PeerId, B256>,
 }
 
 /// Why `/base/pq-transport/1` or its `/noise` fallback refused a connection.
@@ -63,6 +69,10 @@ pub enum PqTransportError {
     /// The peer negotiated plain `/noise` although its ENR advertised a post-quantum identity.
     #[error("peer {0} advertised a PQ identity but negotiated plain noise")]
     Downgrade(PeerId),
+    /// Inbound handshakes are arriving faster than [`PqLeafRateLimit`] lets the epoch-signed
+    /// identity spend leaves.
+    #[error("inbound handshake rate limit exceeded")]
+    RateLimited,
 }
 
 /// A side of the `/base/pq-transport/1` handshake.
@@ -148,7 +158,10 @@ impl PqTranscript<'_> {
 /// Each message is `len(2 BE) || body`. Then both sides derive [`PqFrameCipher`]s from the ML-KEM
 /// shared secret and `th`, and the connection continues as a [`PqStream`] inside Noise, so it stays
 /// confidential while either X25519 or ML-KEM-768 holds. A peer whose ENR advertised a `PqNodeId`
-/// ([`PqPeerBook::expected`]) must authenticate exactly that identity, on either protocol.
+/// ([`PqPeerBook::expected`]) must authenticate exactly that identity, on either protocol: it is
+/// checked as soon as the peer claims an identity and again, atomically with recording it
+/// ([`PqPeerBook::admit`]), once the handshake completes. An epoch-signed identity answers at most
+/// [`PqLeafRateLimit`] inbound handshakes.
 #[derive(derive_more::Debug, Clone)]
 pub struct PqSecurityUpgrade {
     #[debug(skip)]
@@ -158,6 +171,7 @@ pub struct PqSecurityUpgrade {
     chain_id: u64,
     local_peer_id: PeerId,
     peers: PqPeerBook,
+    responder_leaves: Arc<PqLeafRateLimit>,
 }
 
 impl PqSecurityUpgrade {
@@ -190,11 +204,12 @@ impl PqSecurityUpgrade {
             chain_id,
             local_peer_id: keypair.public().to_peer_id(),
             peers,
+            responder_leaves: Arc::new(PqLeafRateLimit::new(Instant::now())),
         })
     }
 
     /// Runs the dialer's side of the handshake over the established Noise stream `io` and returns
-    /// the encrypted stream with the identity the listener authenticated.
+    /// the encrypted stream, holding the lease of the identity the listener authenticated.
     pub async fn initiate<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         mut io: S,
@@ -236,12 +251,13 @@ impl PqSecurityUpgrade {
             PqTranscript::role_message(&transcript_hash, PqTranscript::INITIATOR);
         Self::write_message(&mut io, &self.identity.sign_bundle(&initiator_message)?).await?;
 
+        let lease = self.admit(remote, responder)?;
         let (send, recv) = PqFrameCipher::derive_pair(&shared_secret, &transcript_hash);
-        Ok((PqStream::new(io, send, recv), responder))
+        Ok((PqStream::new(io, send, recv).with_lease(lease), responder))
     }
 
     /// Runs the listener's side of the handshake over the established Noise stream `io` and
-    /// returns the encrypted stream with the identity the dialer authenticated.
+    /// returns the encrypted stream, holding the lease of the identity the dialer authenticated.
     pub async fn respond<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         mut io: S,
@@ -255,6 +271,11 @@ impl PqSecurityUpgrade {
         let (encapsulation_key, initiator_node_id) = rest.split_at(MlKem768::ENCAPSULATION_KEY_LEN);
         let initiator_node_id = B256::from_slice(initiator_node_id);
         self.check_expected(&remote, &initiator_node_id)?;
+        if matches!(*self.identity, PqPeerIdentity::Epoch(_))
+            && !self.responder_leaves.try_acquire(Instant::now())
+        {
+            return Err(PqTransportError::RateLimited);
+        }
         let (ciphertext, shared_secret) =
             MlKem768::encapsulate(encapsulation_key).ok_or(PqTransportError::Malformed("Init"))?;
         let responder_nonce = B256::random();
@@ -293,8 +314,18 @@ impl PqSecurityUpgrade {
             return Err(PqTransportError::InvalidSignature(remote));
         }
 
+        let lease = self.admit(remote, initiator)?;
         let (recv, send) = PqFrameCipher::derive_pair(&shared_secret, &transcript_hash);
-        Ok((PqStream::new(io, send, recv), initiator))
+        Ok((PqStream::new(io, send, recv).with_lease(lease), initiator))
+    }
+
+    /// Records `identity` for `remote` if it is still what `remote` must authenticate, which may
+    /// have changed while the handshake ran.
+    fn admit(&self, remote: PeerId, identity: PqPeer) -> Result<PqPeerLease, PqTransportError> {
+        self.peers.admit(remote, identity).map_err(|expected| PqTransportError::NodeIdMismatch {
+            expected,
+            actual: identity.node_id,
+        })
     }
 
     fn check_expected(&self, remote: &PeerId, actual: &B256) -> Result<(), PqTransportError> {
@@ -354,7 +385,6 @@ impl PqSecurityUpgrade {
             PqRole::Initiator => self.initiate(io, remote).await?,
             PqRole::Responder => self.respond(io, remote).await?,
         };
-        self.peers.authenticate(remote, identity);
         debug!(target: "gossip", peer_id = %remote, node_id = %identity.node_id, scheme = ?identity.scheme, "Authenticated PQ peer");
         Ok((remote, Either::Left(stream)))
     }
@@ -422,6 +452,7 @@ where
 mod tests {
     use std::io;
 
+    use alloy_primitives::b256;
     use base_common_pq::PqScheme;
     use libp2p::tcp::tokio::TcpStream;
     use tokio::{
@@ -433,16 +464,40 @@ mod tests {
 
     const CHAIN_ID: u64 = 8453;
 
-    fn falcon_upgrade(seed: u8, chain_id: u64) -> PqSecurityUpgrade {
-        let identity =
-            PqPeerIdentity::from_seed(PqScheme::Falcon512, [seed; 32], chain_id).unwrap();
+    fn upgrade(identity: PqPeerIdentity, chain_id: u64) -> PqSecurityUpgrade {
         PqSecurityUpgrade::new(
             &Keypair::generate_secp256k1(),
-            PqTransportConfig { identity: Arc::new(identity), required: true },
+            PqTransportConfig {
+                identity: Arc::new(identity),
+                required: true,
+                pins: HashMap::new(),
+            },
             chain_id,
             PqPeerBook::default(),
         )
         .unwrap()
+    }
+
+    fn falcon_upgrade(seed: u8, chain_id: u64) -> PqSecurityUpgrade {
+        upgrade(
+            PqPeerIdentity::from_seed(PqScheme::Falcon512, [seed; 32], chain_id).unwrap(),
+            chain_id,
+        )
+    }
+
+    /// Runs one handshake between `initiator` and `responder` over `(initiator_io, responder_io)`.
+    async fn handshake(
+        initiator: &PqSecurityUpgrade,
+        responder: &PqSecurityUpgrade,
+        (initiator_io, responder_io): (TcpStream, TcpStream),
+    ) -> (
+        Result<(PqStream<TcpStream>, PqPeer), PqTransportError>,
+        Result<(PqStream<TcpStream>, PqPeer), PqTransportError>,
+    ) {
+        tokio::join!(
+            initiator.initiate(initiator_io, responder.local_peer_id),
+            responder.respond(responder_io, initiator.local_peer_id),
+        )
     }
 
     async fn tcp_pair() -> (tokio::net::TcpStream, tokio::net::TcpStream) {
@@ -456,6 +511,15 @@ mod tests {
     /// Connects an initiator and a responder through a relay that flips the byte at
     /// `flip_at` of the responder-to-initiator stream, if set.
     async fn relayed_pair(flip_at: Option<usize>) -> (TcpStream, TcpStream) {
+        relayed_pair_with_hook(flip_at, || {}).await
+    }
+
+    /// Like [`relayed_pair`], running `on_resp` when the responder's first bytes reach the relay,
+    /// before they are forwarded to the initiator.
+    async fn relayed_pair_with_hook(
+        flip_at: Option<usize>,
+        on_resp: impl FnOnce() + Send + 'static,
+    ) -> (TcpStream, TcpStream) {
         let (initiator, mut initiator_relay) = tcp_pair().await;
         let (mut responder_relay, responder) = tcp_pair().await;
         tokio::spawn(async move {
@@ -469,6 +533,7 @@ mod tests {
                 copied
             };
             let backward = async {
+                let mut on_resp = Some(on_resp);
                 let mut offset = 0;
                 let mut chunk = [0; 4_096];
                 loop {
@@ -476,6 +541,9 @@ mod tests {
                     if read == 0 {
                         let _ = to_initiator.shutdown().await;
                         return io::Result::Ok(());
+                    }
+                    if let Some(on_resp) = on_resp.take() {
+                        on_resp();
                     }
                     if let Some(index) = flip_at.and_then(|at| at.checked_sub(offset))
                         && index < read
@@ -585,30 +653,185 @@ mod tests {
         assert!(matches!(responded, Err(PqTransportError::Malformed("Init"))));
     }
 
-    #[test]
-    fn the_transcript_binds_every_input() {
-        let (initiator, responder) = (PeerId::random(), PeerId::random());
-        let (nonce, key, node) = (B256::repeat_byte(1), [2; 4], B256::repeat_byte(3));
-        let transcript = PqTranscript {
-            chain_id: CHAIN_ID,
-            initiator: &initiator,
-            responder: &responder,
-            initiator_nonce: &nonce,
-            responder_nonce: &nonce,
-            encapsulation_key: &key,
-            ciphertext: &key,
-            initiator_node_id: &node,
-            responder_node_id: &node,
+    #[tokio::test]
+    async fn an_expectation_registered_mid_handshake_is_enforced_when_it_completes() {
+        let (initiator, responder) = (falcon_upgrade(1, CHAIN_ID), falcon_upgrade(2, CHAIN_ID));
+        let (book, initiator_id) = (responder.peers.clone(), initiator.local_peer_id);
+        let io = relayed_pair_with_hook(None, move || {
+            book.expect(initiator_id, B256::repeat_byte(0xee), 1);
+        })
+        .await;
+        let (_, responded) = handshake(&initiator, &responder, io).await;
+        assert!(matches!(
+            responded,
+            Err(PqTransportError::NodeIdMismatch { expected, .. }) if expected == B256::repeat_byte(0xee)
+        ));
+        assert_eq!(responder.peers.authenticated(&initiator.local_peer_id), None);
+    }
+
+    #[tokio::test]
+    async fn a_peer_stays_authenticated_exactly_while_one_of_its_streams_lives() {
+        let (initiator, responder) = (falcon_upgrade(1, CHAIN_ID), falcon_upgrade(2, CHAIN_ID));
+        let authenticated = || {
+            (
+                initiator.peers.authenticated(&responder.local_peer_id).is_some(),
+                responder.peers.authenticated(&initiator.local_peer_id).is_some(),
+            )
         };
+        let (first_initiated, first_responded) =
+            handshake(&initiator, &responder, relayed_pair(None).await).await;
+        let first = (first_initiated.unwrap().0, first_responded.unwrap().0);
+        assert_eq!(authenticated(), (true, true));
+
+        // A second connection whose streams are dropped before Yamux takes them over, as when
+        // Yamux negotiation fails, leaves the first connection's identity in place.
+        let (second_initiated, second_responded) =
+            handshake(&initiator, &responder, relayed_pair(None).await).await;
+        drop((second_initiated.unwrap(), second_responded.unwrap()));
+        assert_eq!(authenticated(), (true, true));
+
+        drop(first);
+        assert_eq!(authenticated(), (false, false));
+    }
+
+    #[tokio::test]
+    async fn an_epoch_signed_responder_refuses_handshakes_beyond_its_leaf_rate() {
+        let identity = PqPeerIdentity::from_seed(PqScheme::LeanSphincs, [2; 32], CHAIN_ID).unwrap();
+        let (initiator, responder) = (falcon_upgrade(1, CHAIN_ID), upgrade(identity, CHAIN_ID));
+        let leaves_claimed = || match &*responder.identity {
+            PqPeerIdentity::Epoch(signer) => signer.current().leaves_claimed(),
+            PqPeerIdentity::Direct(_) => unreachable!("a leanSPHINCS identity signs epochs"),
+        };
+        while responder.responder_leaves.try_acquire(Instant::now()) {}
+
+        let (_, responded) = handshake(&initiator, &responder, relayed_pair(None).await).await;
+        assert!(matches!(responded, Err(PqTransportError::RateLimited)));
+        assert_eq!(leaves_claimed(), 0);
+    }
+
+    /// The transcript hash of distinct, independently chosen inputs: peer ids of different lengths
+    /// (a 34-byte SHA-256 multihash and a 38-byte inline Ed25519 key), and patterned nonces, KEM
+    /// bytes and `PqNodeId`s.
+    struct TranscriptVector {
+        initiator: PeerId,
+        responder: PeerId,
+        initiator_nonce: B256,
+        responder_nonce: B256,
+        encapsulation_key: Vec<u8>,
+        ciphertext: Vec<u8>,
+        initiator_node_id: B256,
+        responder_node_id: B256,
+    }
+
+    impl TranscriptVector {
+        const CHAIN_ID: u64 = 84_538_453;
+
+        fn new() -> Self {
+            let pattern = |len: usize, f: fn(usize) -> u8| (0..len).map(f).collect::<Vec<u8>>();
+            let sha256_peer = [&[0x12, 0x20][..], &pattern(32, |i| i as u8)].concat();
+            let ed25519_peer =
+                [&[0x00, 0x24, 0x08, 0x01, 0x12, 0x20][..], &pattern(32, |i| 0x40 + i as u8)]
+                    .concat();
+            Self {
+                initiator: PeerId::from_bytes(&sha256_peer).unwrap(),
+                responder: PeerId::from_bytes(&ed25519_peer).unwrap(),
+                initiator_nonce: B256::from_slice(&pattern(32, |i| i as u8 ^ 0x11)),
+                responder_nonce: B256::from_slice(&pattern(32, |i| (i * 7 + 3) as u8)),
+                encapsulation_key: pattern(MlKem768::ENCAPSULATION_KEY_LEN, |i| (i * 13 + 5) as u8),
+                ciphertext: pattern(MlKem768::CIPHERTEXT_LEN, |i| (i * 29 + 11) as u8),
+                initiator_node_id: B256::from_slice(&pattern(32, |i| 0xc0u8.wrapping_add(i as u8))),
+                responder_node_id: B256::from_slice(&pattern(32, |i| 0xe0u8.wrapping_sub(i as u8))),
+            }
+        }
+
+        fn transcript(&self) -> PqTranscript<'_> {
+            PqTranscript {
+                chain_id: Self::CHAIN_ID,
+                initiator: &self.initiator,
+                responder: &self.responder,
+                initiator_nonce: &self.initiator_nonce,
+                responder_nonce: &self.responder_nonce,
+                encapsulation_key: &self.encapsulation_key,
+                ciphertext: &self.ciphertext,
+                initiator_node_id: &self.initiator_node_id,
+                responder_node_id: &self.responder_node_id,
+            }
+        }
+    }
+
+    /// `PeerId` with one bit of its last multihash byte flipped.
+    fn flip_peer_bit(peer: &PeerId) -> PeerId {
+        let mut bytes = peer.to_bytes();
+        *bytes.last_mut().unwrap() ^= 1;
+        PeerId::from_bytes(&bytes).unwrap()
+    }
+
+    fn flip_bit(bytes: &[u8]) -> Vec<u8> {
+        let mut flipped = bytes.to_vec();
+        flipped[bytes.len() / 2] ^= 0x80;
+        flipped
+    }
+
+    /// Known-answer vector computed independently with Python's `hashlib`:
+    ///
+    /// ```python
+    /// h = hashlib.sha256(b"base:pq-transport:v1" + struct.pack(">Q", chain_id))
+    /// for p in (initiator, responder): h.update(struct.pack(">H", len(p)) + p)
+    /// for x in (nonce_i, nonce_r, ek, ct, node_id_i, node_id_r): h.update(x)
+    /// th = h.digest(); sha256(th + b"responder"); sha256(th + b"initiator")
+    /// ```
+    #[test]
+    fn the_transcript_matches_its_known_answer_and_binds_every_bit_of_every_input() {
+        let vector = TranscriptVector::new();
+        let transcript = vector.transcript();
         let hash = transcript.hash();
-        assert_ne!(hash, PqTranscript { chain_id: CHAIN_ID + 1, ..transcript }.hash());
-        assert_ne!(
+        assert_eq!(
             hash,
-            PqTranscript { initiator: &responder, responder: &initiator, ..transcript }.hash()
+            b256!("0x127f7fa4ac21df78427f66bd7947e3653cedfdb22b08e932aac8b26f4292985c")
         );
-        assert_ne!(
+        assert_eq!(
             PqTranscript::role_message(&hash, PqTranscript::RESPONDER),
-            PqTranscript::role_message(&hash, PqTranscript::INITIATOR)
+            b256!("0xb06d3a48dd0b375f6d8ae6821f60125401504de4c117be8c0f77ff434e874539")
         );
+        assert_eq!(
+            PqTranscript::role_message(&hash, PqTranscript::INITIATOR),
+            b256!("0xc386378701e46c88884eb1a2524dca7212eb11c1a63b583cb831c536c6a9aafb")
+        );
+
+        let (initiator, responder) =
+            (flip_peer_bit(&vector.initiator), flip_peer_bit(&vector.responder));
+        let nonces = (
+            B256::from_slice(&flip_bit(vector.initiator_nonce.as_slice())),
+            B256::from_slice(&flip_bit(vector.responder_nonce.as_slice())),
+        );
+        let (encapsulation_key, ciphertext) =
+            (flip_bit(&vector.encapsulation_key), flip_bit(&vector.ciphertext));
+        let node_ids = (
+            B256::from_slice(&flip_bit(vector.initiator_node_id.as_slice())),
+            B256::from_slice(&flip_bit(vector.responder_node_id.as_slice())),
+        );
+        let mutated = [
+            PqTranscript { chain_id: TranscriptVector::CHAIN_ID ^ 1, ..transcript },
+            PqTranscript { initiator: &initiator, ..transcript },
+            PqTranscript { responder: &responder, ..transcript },
+            PqTranscript { initiator_nonce: &nonces.0, ..transcript },
+            PqTranscript { responder_nonce: &nonces.1, ..transcript },
+            PqTranscript { encapsulation_key: &encapsulation_key, ..transcript },
+            PqTranscript { ciphertext: &ciphertext, ..transcript },
+            PqTranscript { initiator_node_id: &node_ids.0, ..transcript },
+            PqTranscript { responder_node_id: &node_ids.1, ..transcript },
+            PqTranscript {
+                initiator: &vector.responder,
+                responder: &vector.initiator,
+                ..transcript
+            },
+        ];
+        for (field, mutated) in mutated.iter().enumerate() {
+            assert_ne!(
+                mutated.hash(),
+                hash,
+                "mutating field {field} left the transcript unchanged"
+            );
+        }
     }
 }

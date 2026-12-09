@@ -1,6 +1,9 @@
 //! Contains a builder for the discovery service.
 
-use std::net::IpAddr;
+use std::{
+    net::IpAddr,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use alloy_rlp::Encodable;
 use base_consensus_peers::{BaseEnr, BootNodes, BootStoreFile, PqEnrLocator};
@@ -59,6 +62,10 @@ impl LocalNode {
     /// broadcast to the other nodes in the network. See
     /// [the op-node implementation](https://github.com/ethereum-optimism/optimism/blob/174e55f0a1e73b49b80a561fd3fedd4fea5770c6/op-node/p2p/discovery.go#L61-L97)
     /// for the go equivalent.
+    ///
+    /// With a `"pq"` entry the sequence number is the current Unix time in seconds, so an ENR built
+    /// after a restart, possibly with a new ephemeral PQ identity, always supersedes the previous
+    /// run's: peers refuse an equal-sequence ENR that changes a peer's `PqNodeId`.
     pub fn build_enr(self, chain_id: u64) -> Result<Enr, discv5::enr::Error> {
         let base_enr = BaseEnr::from_chain_id(chain_id);
         let mut base_enr_data = Vec::new();
@@ -68,6 +75,7 @@ impl LocalNode {
         enr_builder.add_value_rlp(BaseEnr::OPSTACK_ENR_KEY, base_enr_data.into());
         if let Some(locator) = self.pq_locator {
             enr_builder.add_value(PqEnrLocator::PQ_ENR_KEY, &locator.encode().as_slice());
+            enr_builder.seq(Self::wall_clock_seq());
         }
         match self.ip {
             IpAddr::V4(addr) => {
@@ -79,6 +87,10 @@ impl LocalNode {
         }
 
         enr_builder.build(&self.signing_key.into())
+    }
+
+    fn wall_clock_seq() -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(1, |elapsed| elapsed.as_secs())
     }
 }
 
@@ -219,6 +231,7 @@ mod tests {
     fn enr_with_pq_locator_round_trips_within_the_size_cap() {
         const ENR_MAX_BYTES: usize = 300;
         let locator = PqEnrLocator::decode(&[[0x03].as_slice(), &[0xcd; 32]].concat()).unwrap();
+        let built_after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
         for ip in [IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7)), IpAddr::V6(Ipv6Addr::LOCALHOST)] {
             let CombinedKey::Secp256k1(key) = CombinedKey::generate_secp256k1() else {
                 unreachable!()
@@ -229,6 +242,7 @@ mod tests {
                 .unwrap();
             assert!(EnrValidation::validate(&enr, 8453).is_valid());
             assert_eq!(PqEnrLocator::from_enr(&enr), Ok(Some(locator)));
+            assert!(enr.seq() >= built_after, "a restarted node's ENR must supersede the last");
             let encoded_len = alloy_rlp::encode(&enr).len();
             assert!(encoded_len <= ENR_MAX_BYTES, "{ip}: {encoded_len} bytes");
         }

@@ -1,9 +1,10 @@
 use alloy_primitives::{Address, B256, Bytes, U64, U256, keccak256};
+use alloy_sol_types::{SolCall, SolError};
 use base_common_pq::PqScheme;
 use base_pq_playground_wasm::{
     BaseTxSigner, Eip1559Request, PlaygroundCall, PlaygroundKey, PlaygroundScheme,
 };
-use base_precompile_abi::{ACTIVATION_REGISTRY_ADDRESS, ActivationFeature};
+use base_precompile_abi::{ACTIVATION_REGISTRY_ADDRESS, ActivationFeature, IActivationRegistry};
 use eyre::{Result, ensure, eyre};
 use serde_json::{Value, json};
 use tokio::time::{Duration, sleep, timeout};
@@ -55,17 +56,33 @@ impl Tripwire {
         [hash.as_slice(), B256::with_last_byte(v[0]).as_slice(), rs].concat().into()
     }
 
-    /// Runs every step, emitting one JSON line each, and fails if any step failed.
+    /// Runs every step, emitting one JSON line each, and fails if any step failed. Before the
+    /// latch is tripped, a failed preflight step (reading the latch, matching the registry's
+    /// admin, or `ecrecover` still recovering) stops the run before anything is funded or sent.
     pub async fn run(&self) -> Result<()> {
         let mut report = Report::default();
         let ecrecover_input = Self::ecrecover_input(&self.funder, B256::repeat_byte(0x84));
 
         let mut step = Step::new("Read tripwire latch");
         let active = self.is_active().await;
-        let already_active = matches!(active, Ok(true));
+        let already_active = match &active {
+            Ok(active) => *active,
+            Err(_) => {
+                report.push(step, active.map(|active| json!({"activated": active})));
+                return report.complete(None);
+            }
+        };
         report.push(step, active.map(|active| json!({"activated": active})));
 
         if !already_active {
+            step = Step::new("Admin key is the activation admin");
+            let result = self.check_admin().await;
+            let failed = result.is_err();
+            report.push(step, result);
+            if failed {
+                return report.complete(None);
+            }
+
             step = Step::new("ecrecover recovers before the tripwire");
             let result = self.ecrecover(&ecrecover_input).await.and_then(|output| {
                 ensure!(
@@ -74,7 +91,11 @@ impl Tripwire {
                 );
                 Ok(json!({"recovered": self.funder.address()}))
             });
+            let failed = result.is_err();
             report.push(step, result);
+            if failed {
+                return report.complete(None);
+            }
 
             step = Step::new("Fund activation admin");
             let result = self.fund_admin(&mut step).await;
@@ -100,7 +121,11 @@ impl Tripwire {
         });
         let result = self
             .rpc
-            .expect_error("eth_call", json!([call, "latest"]), "revert")
+            .expect_revert(
+                "eth_call",
+                json!([call, "latest"]),
+                IActivationRegistry::IrreversibleFeature::SELECTOR,
+            )
             .await
             .map(|error| json!({"rpc_error": error}));
         report.push(step, result);
@@ -124,6 +149,24 @@ impl Tripwire {
         let output: Bytes = self.rpc.request("eth_call", json!([call, "latest"])).await?;
         ensure!(output.len() == 32, "isActivated returned {output}");
         Ok(output[31] == 1)
+    }
+
+    /// Requires the registry's `admin()` to be the admin key's address, so a wrong seed fails
+    /// before it is funded.
+    async fn check_admin(&self) -> Result<Value> {
+        let call = json!({
+            "to": ACTIVATION_REGISTRY_ADDRESS,
+            "data": Bytes::from(IActivationRegistry::adminCall {}.abi_encode()),
+        });
+        let output: Bytes = self.rpc.request("eth_call", json!([call, "latest"])).await?;
+        let admin = IActivationRegistry::adminCall::abi_decode_returns(&output)
+            .map_err(|error| eyre!("admin() returned {output}: {error}"))?;
+        ensure!(
+            admin == self.admin.address(),
+            "the activation admin is {admin}, not the admin key's address {}",
+            self.admin.address()
+        );
+        Ok(json!({"admin": admin}))
     }
 
     async fn ecrecover(&self, input: &Bytes) -> Result<Bytes> {
@@ -206,7 +249,102 @@ impl Tripwire {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use axum::{Json, Router, routing::post};
+    use base_pq_playground_wasm::PlaygroundScheme;
+    use tokio::net::TcpListener;
+
     use super::*;
+
+    /// A devnet RPC answering the registry's `isActivated` with `latch` (an RPC error if `None`)
+    /// and `admin` with `admin`, reverting `deactivate` with `IrreversibleFeature` and every other
+    /// registry call with `0xdeadbeef`. The returned counter counts requests beyond the read-only
+    /// preflight (`eth_chainId` and `eth_call`), such as the balance read that starts funding.
+    async fn devnet(latch: Option<bool>, admin: Address) -> (Rpc, Arc<AtomicUsize>) {
+        let beyond_preflight = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&beyond_preflight);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
+        let app = Router::new().route("/", post(move |Json(request): Json<Value>| {
+            let counter = Arc::clone(&counter);
+            async move {
+                let mut response = json!({"jsonrpc": "2.0", "id": request["id"]});
+                let data: Bytes =
+                    serde_json::from_value(request["params"][0]["data"].clone()).unwrap_or_default();
+                let selector = data.get(..4).unwrap_or_default();
+                let revert = |data: Bytes| json!({"code": 3, "message": "execution reverted", "data": data});
+                match request["method"].as_str().unwrap() {
+                    "eth_chainId" => response["result"] = json!(U64::from(Rpc::DEVNET)),
+                    "eth_call" if selector == IActivationRegistry::isActivatedCall::SELECTOR => {
+                        match latch {
+                            Some(active) => response["result"] = json!(B256::with_last_byte(active.into())),
+                            None => response["error"] = json!({"code": -32000, "message": "header not found"}),
+                        }
+                    }
+                    "eth_call" if selector == IActivationRegistry::adminCall::SELECTOR => {
+                        response["result"] = json!(admin.into_word());
+                    }
+                    "eth_call" if selector == IActivationRegistry::deactivateCall::SELECTOR => {
+                        let error = IActivationRegistry::IrreversibleFeature {
+                            feature: ActivationFeature::Secp256k1Tripwire.id(),
+                        };
+                        response["error"] = revert(error.abi_encode().into());
+                    }
+                    "eth_call" => response["error"] = revert(Bytes::from_static(&[0xde, 0xad, 0xbe, 0xef])),
+                    _ => {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        response["error"] = json!({"code": -32601, "message": "unsupported"});
+                    }
+                }
+                Json(response)
+            }
+        }));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (Rpc::connect(&url, None).await.unwrap(), beyond_preflight)
+    }
+
+    fn keys() -> (PlaygroundKey, PlaygroundKey) {
+        (
+            PlaygroundKey::from_seed(PlaygroundScheme::Pq(PqScheme::Falcon512), [5; 32]).unwrap(),
+            PlaygroundKey::from_seed(PlaygroundScheme::Secp256k1, [6; 32]).unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_latch_stops_the_run_before_funding() {
+        let (admin, funder) = keys();
+        let (rpc, beyond_preflight) = devnet(None, admin.address()).await;
+        assert!(Tripwire::new(rpc, admin, funder).unwrap().run().await.is_err());
+        assert_eq!(beyond_preflight.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_key_that_is_not_the_activation_admin_stops_the_run_before_funding() {
+        let (admin, funder) = keys();
+        let (rpc, beyond_preflight) = devnet(Some(false), Address::repeat_byte(0xad)).await;
+        let tripwire = Tripwire::new(rpc, admin, funder).unwrap();
+        let error = tripwire.check_admin().await.unwrap_err().to_string();
+        assert!(error.contains("not the admin key's address"), "{error}");
+        assert!(tripwire.run().await.is_err());
+        assert_eq!(beyond_preflight.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn only_an_irreversible_feature_revert_counts_as_deactivate_reverting() {
+        let (admin, _) = keys();
+        let (rpc, _) = devnet(Some(true), admin.address()).await;
+        let call =
+            |data: Bytes| json!([{"to": ACTIVATION_REGISTRY_ADDRESS, "data": data}, "latest"]);
+        let selector = IActivationRegistry::IrreversibleFeature::SELECTOR;
+        let deactivate = Tripwire::feature_call("deactivate(bytes32)");
+        assert!(rpc.expect_revert("eth_call", call(deactivate), selector).await.is_ok());
+        let other = Tripwire::feature_call("checkActivated(bytes32)");
+        assert!(rpc.expect_revert("eth_call", call(other), selector).await.is_err());
+    }
 
     #[test]
     fn feature_calls_carry_the_registry_selector_and_the_tripwire_id() {

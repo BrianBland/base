@@ -76,11 +76,14 @@ account needs at least 1.1 ETH plus fees for the eleven funding transactions.
 `tripwire` trips the optional, irreversible `secp256k1` and `ecrecover` tripwire (spec section 8.3) and checks
 its effects live, emitting one JSON line per step. It needs `PqSecp256k1Tripwire` active, the activation admin
 key (`--admin-seed`, `BASE_PQ_ADMIN_SEED`; `--admin-scheme` defaults to `leansphincs`, the devnet's
-`PQ_ACTIVATION_ADMIN_SEED` after `L2_PQ_SYSTEM_ADDRESSES=1`) and a funded secp256k1 key (`--funder-key`,
-`BASE_PQ_FUNDER_KEY`). If `ActivationFeature::Secp256k1Tripwire` is not yet set in the activation registry
-(`0x8453000000000000000000000000000000000001`), it checks that `ecrecover` (`0x01`) still recovers, tops the
-admin up to 0.1 ETH, sends `activate(Secp256k1Tripwire)` as a Base transaction from the admin and waits for the
-next block, the first the latch applies to. Then it checks that `ecrecover` returns empty output, that
-`deactivate(Secp256k1Tripwire)` from the admin reverts, that the pool refuses a secp256k1 EIP-1559 transfer
+`PQ_ACTIVATION_ADMIN_SEED` after `L2_PQ_SYSTEM_ADDRESSES=1`, and refuses `secp256k1`, which could not act after
+the tripwire) and a funded secp256k1 key (`--funder-key`, `BASE_PQ_FUNDER_KEY`). If
+`ActivationFeature::Secp256k1Tripwire` is not yet set in the activation registry
+(`0x8453000000000000000000000000000000000001`), it checks that the registry's `admin()` is the admin key's
+address and that `ecrecover` (`0x01`) still recovers, then tops the admin up to 0.1 ETH, sends
+`activate(Secp256k1Tripwire)` as a Base transaction from the admin and waits for the next block, the first the
+latch applies to. Any failure up to that point, including an RPC error reading the latch, stops the run before
+anything is funded or sent. Then it checks that `ecrecover` returns empty output, that
+`deactivate(Secp256k1Tripwire)` from the admin reverts with `IrreversibleFeature(bytes32)`, that the pool refuses a secp256k1 EIP-1559 transfer
 with `secp256k1 authentication is disabled`, and that a fresh Falcon-512 key's Base transaction, paid by the
 admin, is included. Activation cannot be undone on that chain; a second run skips straight to the checks.

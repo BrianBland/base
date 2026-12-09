@@ -2,7 +2,7 @@ use std::{
     fmt,
     panic::{self, AssertUnwindSafe},
     sync::{
-        Arc, RwLock,
+        Arc, Mutex, RwLock,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -33,7 +33,8 @@ pub type EpochBuilder = fn(&PqSigner, &[u8], u64, u64, u64) -> Result<CertifiedE
 /// thread builds and certifies the next epoch and swaps it in. Signing fails closed instead of
 /// reusing a leaf, or signing outside the certificate's validity window, when the current epoch
 /// runs out first. A failed or panicking build is retried on the next signature or
-/// [`Self::refresh`].
+/// [`Self::refresh`]. [`Self::sign_renewing`] instead replaces an expired epoch synchronously, for
+/// signers that may sit idle past the validity window.
 #[derive(Debug)]
 pub struct RotatingEpochSigner {
     root: Arc<PqSigner>,
@@ -41,6 +42,8 @@ pub struct RotatingEpochSigner {
     chain_id: u64,
     current: Arc<RwLock<Arc<CertifiedEpoch>>>,
     prebuilding: Arc<AtomicBool>,
+    /// Serializes [`Self::sign_renewing`]'s synchronous rebuilds, so concurrent callers build once.
+    renewing: Arc<Mutex<()>>,
     /// Builds each replacement epoch; [`CertifiedEpoch::generate`] except in tests that simulate
     /// a failing build.
     build_epoch: EpochBuilder,
@@ -138,6 +141,7 @@ impl RotatingEpochSigner {
             chain_id,
             current: Arc::new(RwLock::new(Arc::new(first))),
             prebuilding: Arc::new(AtomicBool::new(false)),
+            renewing: Arc::new(Mutex::new(())),
             build_epoch,
         }
     }
@@ -182,6 +186,34 @@ impl RotatingEpochSigner {
     /// idle is replaced before the next signature is needed.
     pub fn refresh(&self, timestamp: u64) {
         self.rotate_if_due(&self.current(), timestamp);
+    }
+
+    /// Like [`Self::sign`], but when the current epoch has expired, for example because nothing
+    /// was signed for longer than its validity window, builds and certifies a replacement on the
+    /// calling thread and signs with that. A leaf shortage still fails closed with
+    /// [`EpochSignerError::Exhausted`].
+    pub fn sign_renewing(&self, message: &B256) -> Result<EpochSignature, EpochSignerError> {
+        let now = Self::now();
+        match self.sign_for_timestamp(message, now) {
+            Err(EpochSignerError::Expired) => {
+                self.renew_expired(now)?;
+                self.sign_for_timestamp(message, now)
+            }
+            signed => signed,
+        }
+    }
+
+    /// Replaces the current epoch with a freshly built one unless it, or a replacement another
+    /// caller built meanwhile, covers `timestamp`.
+    fn renew_expired(&self, timestamp: u64) -> Result<(), EpochSignerError> {
+        let _renewing = self.renewing.lock().expect("the renew lock is never poisoned");
+        if self.current().certificate.covers(timestamp) {
+            return Ok(());
+        }
+        let next = Self::build_current(self.build_epoch, &self.root, self.domain, self.chain_id)
+            .map_err(|_| EpochSignerError::Expired)?;
+        *self.current.write().expect("the epoch lock is never poisoned") = Arc::new(next);
+        Ok(())
     }
 
     fn rotate_if_due(&self, epoch: &Arc<CertifiedEpoch>, timestamp: u64) {
@@ -386,5 +418,29 @@ mod tests {
         });
         assert!(BUILDS.load(Ordering::SeqCst) >= 3);
         assert!(signer.sign(&message(0)).is_ok());
+    }
+
+    #[test]
+    fn sign_renewing_replaces_an_epoch_that_expired_while_idle() {
+        let signer = block_signer();
+        let expired = CertifiedEpoch::generate(
+            signer.root(),
+            EpochCertificate::BLOCK_DOMAIN,
+            CHAIN_ID,
+            0,
+            EpochCertificate::MAX_VALIDITY_SECS,
+        )
+        .unwrap();
+        let expired_root = expired.certificate().epoch_root;
+        *signer.current.write().unwrap() = Arc::new(expired);
+
+        let signature = signer.sign_renewing(&message(0)).unwrap();
+        assert_ne!(signature.certificate.epoch_root, expired_root);
+        assert!(signature.verify(
+            EpochCertificate::BLOCK_DOMAIN,
+            CHAIN_ID,
+            RotatingEpochSigner::now(),
+            &message(0)
+        ));
     }
 }
