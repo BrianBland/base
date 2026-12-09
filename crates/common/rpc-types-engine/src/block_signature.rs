@@ -106,8 +106,8 @@ impl BlockSignature {
     ///
     /// Rejects empty input, an unknown `scheme_id` or one of a scheme that does not sign blocks, and
     /// input shorter than the scheme's exact key and signature lengths. An epoch signature is likewise
-    /// rejected for an unknown root scheme or a prefix shorter than its exact length. Performs no
-    /// signature verification.
+    /// rejected for an unknown root scheme, a prefix shorter than its exact length, or a leaf or
+    /// validity window out of bounds at every timestamp. Performs no signature verification.
     pub fn decode_tagged(data: &[u8]) -> Result<(Self, &[u8]), PayloadEnvelopeError> {
         let (&scheme_id, rest) = data.split_first().ok_or(PayloadEnvelopeError::InvalidLength)?;
         if scheme_id == Self::SECP256K1_ID {
@@ -122,6 +122,7 @@ impl BlockSignature {
                     PayloadEnvelopeError::UnknownEpochRootScheme(id)
                 }
                 EpochDecodeError::Truncated => PayloadEnvelopeError::InvalidLength,
+                EpochDecodeError::OutOfBounds => PayloadEnvelopeError::EpochOutOfBounds,
             })?;
             return Ok((Self::Epoch(Box::new(epoch)), rest));
         }

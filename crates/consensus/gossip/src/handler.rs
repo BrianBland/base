@@ -54,6 +54,9 @@ pub struct BlockHandler {
     /// their [fingerprint](base_common_pq::EpochCertificate::fingerprint), so each epoch costs one
     /// root signature verification.
     pub epoch_certificates: LruCache<(Address, B256), ()>,
+    /// Root signature verifications run, to observe [`Self::epoch_certificates`] hits in tests.
+    #[cfg(test)]
+    pub certificate_verifications: usize,
 }
 
 impl Handler for BlockHandler {
@@ -201,6 +204,8 @@ impl BlockHandler {
             blocks_v5_topic: IdentTopic::new(format!("/optimism/{chain_id}/4/blocks")),
             seen_hashes: BTreeMap::new(),
             epoch_certificates: LruCache::new(Self::EPOCH_CERTIFICATE_CACHE_SIZE),
+            #[cfg(test)]
+            certificate_verifications: 0,
         }
     }
 
@@ -477,13 +482,18 @@ mod tests {
 
     /// A Falcon-512-certified block epoch valid for the next hour.
     fn current_epoch(root: &PqSigner) -> CertifiedEpoch {
+        epoch_valid_for(root, now() - 60, now() + 3_600)
+    }
+
+    fn epoch_valid_for(root: &PqSigner, valid_from: u64, valid_until: u64) -> CertifiedEpoch {
         CertifiedEpoch::generate(
             root,
             EpochCertificate::BLOCK_DOMAIN,
             Chain::base_mainnet().id(),
-            now() - 60,
-            now() + 3_600,
+            valid_from,
+            valid_until,
         )
+        .unwrap()
     }
 
     fn epoch_signed_envelope(epoch: &CertifiedEpoch) -> NetworkPayloadEnvelope {
@@ -509,7 +519,7 @@ mod tests {
         let mut handler = BlockHandler::new(zenith_config(0), signer_recv);
 
         let epoch = current_epoch(&root);
-        let cache_key = (root.address(), epoch.certificate.fingerprint());
+        let cache_key = (root.address(), epoch.certificate().fingerprint());
         for _ in 0..3 {
             let block = epoch_signed_envelope(&epoch);
             let (acceptance, forwarded) = handler.handle(v5_message(&handler, block.clone()));
@@ -517,6 +527,8 @@ mod tests {
             assert_eq!(forwarded, Some(block));
             assert_eq!(handler.epoch_certificates.len(), 1);
             assert!(handler.epoch_certificates.contains(&cache_key));
+            // Verified on the first block only; later blocks of the epoch hit the cache.
+            assert_eq!(handler.certificate_verifications, 1);
         }
 
         // A cached certificate does not vouch for a forged leaf signature.
@@ -531,6 +543,46 @@ mod tests {
         assert!(matches!(acceptance, MessageAcceptance::Accept));
         assert_eq!(forwarded, Some(block));
         assert_eq!(handler.epoch_certificates.len(), 2);
+        assert_eq!(handler.certificate_verifications, 2);
+    }
+
+    /// A cached certificate vouches only for its signer and validity window: a warmed handler
+    /// still rejects blocks outside the window and, once the unsafe block signer changes, every
+    /// block of the cached epoch.
+    #[test]
+    fn a_cached_epoch_certificate_still_checks_the_window_and_the_current_signer() {
+        let root = PqSigner::from_seed(PqScheme::Falcon512, [1; 32]);
+        let other = PqSigner::from_seed(PqScheme::Falcon512, [2; 32]);
+        let (signer_send, signer_recv) = tokio::sync::watch::channel(root.address());
+        let mut handler = BlockHandler::new(zenith_config(0), signer_recv);
+
+        let template = signed_v4_envelope(|_| Signature::test_signature().into());
+        let timestamp = template.payload.timestamp();
+        let epoch = epoch_valid_for(&root, timestamp - 60, timestamp);
+        let cache_key = (root.address(), epoch.certificate().fingerprint());
+        let message = template.payload_hash.signature_message(Chain::base_mainnet().id());
+        let warm = NetworkPayloadEnvelope {
+            signature: BlockSignature::Epoch(Box::new(epoch.sign(&message).unwrap())),
+            ..template
+        };
+        assert!(handler.block_valid(&warm).is_ok());
+        assert!(handler.epoch_certificates.contains(&cache_key));
+
+        let mut late = warm.clone();
+        late.payload.as_v1_mut().timestamp = timestamp + 1;
+        assert!(matches!(
+            handler.block_valid(&late),
+            Err(BlockInvalidError::EpochBounds { timestamp: received }) if received == timestamp + 1
+        ));
+        assert!(handler.epoch_certificates.contains(&cache_key));
+
+        signer_send.send(other.address()).unwrap();
+        assert!(matches!(
+            handler.block_valid(&warm),
+            Err(BlockInvalidError::Signer { expected, received })
+                if expected == other.address() && received == root.address()
+        ));
+        assert_eq!(handler.certificate_verifications, 1);
     }
 
     #[test]

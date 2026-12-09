@@ -240,6 +240,10 @@ impl BlockHandler {
                 }
                 let cache_key = (block_signer, certificate.fingerprint());
                 if self.epoch_certificates.get(&cache_key).is_none() {
+                    #[cfg(test)]
+                    {
+                        self.certificate_verifications += 1;
+                    }
                     if !certificate
                         .verify(EpochCertificate::BLOCK_DOMAIN, self.rollup_config.l2_chain_id.id())
                     {

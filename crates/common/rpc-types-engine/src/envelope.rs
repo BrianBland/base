@@ -474,7 +474,8 @@ impl NetworkPayloadEnvelope {
     ///
     /// Version v5 is the post-quantum block signing topic: the v4 payload behind a tagged
     /// [`BlockSignature`] instead of a fixed 65-byte secp256k1 signature. The signature prefix is
-    /// validated before the payload is decoded.
+    /// validated before the payload is decoded, and an epoch signature whose certificate does not
+    /// cover the payload's timestamp is rejected before the payload is hashed.
     #[cfg(feature = "std")]
     pub fn decode_v5(data: &[u8]) -> Result<Self, PayloadEnvelopeError> {
         let decompressed = Self::decompress_bounded(data)?;
@@ -505,9 +506,13 @@ impl NetworkPayloadEnvelope {
 
         let parent_beacon_block_root = B256::from_slice(&body[..32]);
         let block_data = &body[32..];
-        let hash = PayloadHash::from(body);
-
         let payload = BaseExecutionPayload::V4(BaseExecutionPayloadV4::from_ssz_bytes(block_data)?);
+        if let BlockSignature::Epoch(epoch) = &signature
+            && !epoch.certificate.covers(payload.timestamp())
+        {
+            return Err(PayloadEnvelopeError::EpochOutOfBounds);
+        }
+        let hash = PayloadHash::from(body);
 
         Ok(Self {
             payload,
@@ -579,6 +584,10 @@ pub enum PayloadEnvelopeError {
     /// The epoch signature names a root scheme that cannot certify epochs.
     #[error("Unknown epoch root scheme {0:#04x}")]
     UnknownEpochRootScheme(u8),
+    /// The epoch signature's leaf is outside the tree, or its certificate's validity window is
+    /// malformed or does not cover the payload's timestamp.
+    #[error("Epoch signature out of bounds")]
+    EpochOutOfBounds,
     /// The declared decompressed size exceeds [`MAX_DECOMPRESSED_ENVELOPE_BYTES`].
     #[error("Decoded payload too large: {given} > {max}")]
     DecodedTooLarge {
@@ -801,8 +810,9 @@ mod tests {
                 root_scheme,
                 root_public_key: vec![1; root_scheme.public_key_len()].into(),
                 signature: vec![2; root_scheme.signature_len()].into(),
-                valid_from: 3,
-                valid_until: 4,
+                // Covers the timestamp of `v4_fixture`.
+                valid_from: 1_741_842_000,
+                valid_until: 1_741_842_060,
                 pub_seed: B256::repeat_byte(5),
                 epoch_root: B256::repeat_byte(6),
             },
@@ -854,6 +864,53 @@ mod tests {
         // An extra byte shifts the parent beacon block root and payload, so the payload fails.
         let oversized = [valid, vec![0], body.to_vec()].concat();
         assert!(NetworkPayloadEnvelope::decode_v5(&compress(&oversized)).is_err());
+    }
+
+    /// Bounds invalid at every timestamp fail on the prefix alone, so a malformed signature costs
+    /// no payload decoding or hashing; a window missing the payload's timestamp fails right after
+    /// the payload is decoded.
+    #[test]
+    #[cfg(feature = "std")]
+    fn test_v5_epoch_bounds_are_rejected_before_the_payload_is_hashed() {
+        let BlockSignature::Epoch(valid) = epoch_signature(PqScheme::Falcon512) else {
+            unreachable!("an epoch signature")
+        };
+        let unparseable_body = [0xffu8; 64];
+        let out_of_bounds: [fn(&mut EpochSignature); 3] = [
+            |epoch| epoch.leaf_index = 1_024,
+            |epoch| epoch.certificate.valid_until = epoch.certificate.valid_from - 1,
+            |epoch| {
+                epoch.certificate.valid_until =
+                    epoch.certificate.valid_from + EpochCertificate::MAX_VALIDITY_SECS + 1;
+            },
+        ];
+        for tamper in out_of_bounds {
+            let mut epoch = valid.clone();
+            tamper(&mut epoch);
+            let mut prefix = Vec::new();
+            BlockSignature::Epoch(epoch).encode_tagged(&mut prefix).unwrap();
+            assert_eq!(
+                NetworkPayloadEnvelope::decode_v5(&compress(
+                    &[prefix, unparseable_body.to_vec()].concat()
+                )),
+                Err(PayloadEnvelopeError::EpochOutOfBounds)
+            );
+        }
+
+        let mut envelope = v4_fixture();
+        let timestamp = envelope.payload.timestamp();
+        for (valid_from, valid_until) in
+            [(timestamp + 1, timestamp + 2), (timestamp - 2, timestamp - 1)]
+        {
+            let mut epoch = valid.clone();
+            (epoch.certificate.valid_from, epoch.certificate.valid_until) =
+                (valid_from, valid_until);
+            envelope.signature = BlockSignature::Epoch(epoch);
+            assert_eq!(
+                NetworkPayloadEnvelope::decode_v5(&envelope.encode_v5().unwrap()),
+                Err(PayloadEnvelopeError::EpochOutOfBounds)
+            );
+        }
     }
 
     #[test]

@@ -1530,7 +1530,8 @@ mod tests {
                 chain_id(),
                 now - 60,
                 now + 3_600,
-            );
+            )
+            .unwrap();
             let (falcon, lean_sphincs) =
                 (identity(PqScheme::Falcon512, 1), identity(PqScheme::LeanSphincs, 2));
             let falcon_config = PqTransportConfig { identity: Arc::clone(&falcon), required: true };

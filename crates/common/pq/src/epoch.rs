@@ -61,6 +61,9 @@ pub enum EpochDecodeError {
     UnknownRootScheme(u8),
     /// The input ends before the last field for its root scheme.
     Truncated,
+    /// The leaf is outside the tree, or the validity window is inverted or longer than
+    /// [`EpochCertificate::MAX_VALIDITY_SECS`]: invalid at every timestamp.
+    OutOfBounds,
 }
 
 impl EpochXmss {
@@ -282,10 +285,14 @@ impl EpochCertificate {
         hasher.finalize()
     }
 
-    /// Whether `timestamp` is inside a validity window of at most [`Self::MAX_VALIDITY_SECS`].
+    /// Whether `timestamp` is inside a [valid](Self::has_valid_window) validity window.
     pub const fn covers(&self, timestamp: u64) -> bool {
-        self.valid_from <= timestamp
-            && timestamp <= self.valid_until
+        self.has_valid_window() && self.valid_from <= timestamp && timestamp <= self.valid_until
+    }
+
+    /// Whether the validity window is not inverted and at most [`Self::MAX_VALIDITY_SECS`] long.
+    pub const fn has_valid_window(&self) -> bool {
+        self.valid_from <= self.valid_until
             && self.valid_until - self.valid_from <= Self::MAX_VALIDITY_SECS
     }
 
@@ -308,8 +315,8 @@ impl EpochCertificate {
         keccak256(encoded)
     }
 
-    /// Whether [`Self::encode`] produces bytes [`EpochSignature::decode`] reads back: the root scheme
-    /// certifies epochs and the root key and signature have its exact lengths.
+    /// Whether [`EpochSignature::encode`] produces bytes [`EpochSignature::decode`] reads back: the
+    /// root scheme certifies epochs and the root key and signature have its exact lengths.
     pub fn is_encodable(&self) -> bool {
         self.root_scheme.certifies_epochs()
             && self.root_public_key.len() == self.root_scheme.public_key_len()
@@ -361,7 +368,8 @@ impl EpochSignature {
     }
 
     /// Decodes [`Self::encode`] from the start of `data`, returning the signature and the remaining
-    /// bytes. Splits at the root scheme's exact lengths and performs no verification.
+    /// bytes. Splits at the root scheme's exact lengths and rejects a leaf or validity window that
+    /// is out of bounds at every timestamp, but performs no hashing or verification.
     pub fn decode(data: &[u8]) -> Result<(Self, &[u8]), EpochDecodeError> {
         let (&scheme_id, _) = data.split_first().ok_or(EpochDecodeError::Truncated)?;
         let root_scheme = PqScheme::from_id(scheme_id)
@@ -383,24 +391,25 @@ impl EpochSignature {
         let randomizer = B256::from(Self::take_array(&mut reader));
         let wots = core::array::from_fn(|_| B256::from(Self::take_array(&mut reader)));
         let auth_path = core::array::from_fn(|_| B256::from(Self::take_array(&mut reader)));
-        Ok((
-            Self {
-                certificate: EpochCertificate {
-                    root_scheme,
-                    root_public_key,
-                    signature,
-                    valid_from,
-                    valid_until,
-                    pub_seed,
-                    epoch_root,
-                },
-                leaf_index,
-                randomizer,
-                wots,
-                auth_path,
+        let signature = Self {
+            certificate: EpochCertificate {
+                root_scheme,
+                root_public_key,
+                signature,
+                valid_from,
+                valid_until,
+                pub_seed,
+                epoch_root,
             },
-            rest,
-        ))
+            leaf_index,
+            randomizer,
+            wots,
+            auth_path,
+        };
+        if signature.leaf_index >= EpochXmss::LEAVES || !signature.certificate.has_valid_window() {
+            return Err(EpochDecodeError::OutOfBounds);
+        }
+        Ok((signature, rest))
     }
 
     const fn take<'a>(reader: &mut &'a [u8], len: usize) -> &'a [u8] {
@@ -609,6 +618,71 @@ mod tests {
                 Err(EpochDecodeError::UnknownRootScheme(scheme_id))
             );
         }
+    }
+
+    #[test]
+    fn decode_rejects_bounds_invalid_at_every_timestamp() {
+        let valid = falcon_signature(0);
+        let (from, until) = (valid.certificate.valid_from, valid.certificate.valid_until);
+        type Tamper = fn(&mut EpochSignature, u64, u64);
+        let out_of_bounds: [Tamper; 3] = [
+            |s, _, _| s.leaf_index = EpochXmss::LEAVES,
+            |s, from, until| (s.certificate.valid_from, s.certificate.valid_until) = (until, from),
+            |s, from, _| s.certificate.valid_until = from + EpochCertificate::MAX_VALIDITY_SECS + 1,
+        ];
+        for tamper in out_of_bounds {
+            let mut signature = valid.clone();
+            tamper(&mut signature, from, until);
+            let mut encoded = Vec::new();
+            signature.encode(&mut encoded);
+            assert_eq!(EpochSignature::decode(&encoded), Err(EpochDecodeError::OutOfBounds));
+        }
+    }
+
+    /// Known answer derived independently from the section 7.1 formulas by
+    /// `testdata/epoch_kat.py`, with synthetic root key and signature bytes.
+    #[test]
+    fn signing_matches_the_independently_derived_known_answer() {
+        let hex = |value: &str| B256::from_slice(&alloy_primitives::hex::decode(value).unwrap());
+        let certificate = EpochCertificate {
+            root_scheme: PqScheme::Falcon512,
+            root_public_key: vec![0x11; PqScheme::Falcon512.public_key_len()].into(),
+            signature: vec![0x22; PqScheme::Falcon512.signature_len()].into(),
+            valid_from: TIMESTAMP - 60,
+            valid_until: TIMESTAMP - 60 + EpochCertificate::MAX_VALIDITY_SECS,
+            pub_seed: tree().pub_seed(),
+            epoch_root: tree().root(),
+        };
+        assert_eq!(
+            certificate.epoch_root,
+            hex("a54691a12b15b885639d306c944e72f55ee070cb42589099458f21acbdf5b8d5")
+        );
+        assert_eq!(
+            certificate.digest(EpochCertificate::BLOCK_DOMAIN, CHAIN_ID),
+            hex("ce7d6cc0c8e18e240bd253ed6e3910669b0af9b6fc886a1813111a81c7d9b211")
+        );
+
+        let signature = tree().sign(&certificate, 5, &MESSAGE).unwrap();
+        assert_eq!(
+            signature.randomizer,
+            hex("beddc0251eb34baab16d87ac9ad4aee5ccd46161336f90b6646d16acedf45e52")
+        );
+        assert_eq!(
+            signature.wots[0],
+            hex("4aa69d8c557157d9afbeb891f7d7a9f2ecf309d8491b1de21f6d64d39f8fac10")
+        );
+        assert_eq!(
+            signature.auth_path[9],
+            hex("0c25853609ede2701ee9e17a85cd0b6e5c796c64e6e02939777f333769a5d224")
+        );
+        let mut encoded = Vec::new();
+        signature.encode(&mut encoded);
+        assert_eq!(encoded.len(), 4_144);
+        assert_eq!(
+            EpochXmss::sha256(&[&encoded]),
+            hex("0931c994718e0aef761fb732dc442f606b705f9070dd0c721a653f957afe110e")
+        );
+        assert!(signature.verify_leaf(&MESSAGE));
     }
 
     #[test]

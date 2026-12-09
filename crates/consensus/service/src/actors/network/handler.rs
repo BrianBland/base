@@ -140,10 +140,10 @@ impl GossipTransport for NetworkHandler {
             .rollup_config
             .is_feature_active_cascading(BaseFeature::PqBlockSigning, timestamp);
         let Some(signature) = signer
-            .sign_block(payload_hash, chain_id, sender_address, pq_block_signing_active)
+            .sign_block(payload_hash, chain_id, sender_address, timestamp, pq_block_signing_active)
             .await?
         else {
-            warn!(target: "net", timestamp, "Not publishing: a PQ block signer cannot sign before PQ block signing is active");
+            warn!(target: "net", timestamp, pq_block_signing_active, "Not publishing: the block signer has no publishable signature for this block");
             return Ok(());
         };
 

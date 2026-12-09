@@ -11,9 +11,10 @@ use std::{fmt::Debug, sync::Arc};
 
 use alloy_primitives::{Address, ChainId};
 use alloy_signer::SignerSync;
-use base_common_pq::{EpochSignerError, PqSigner, RotatingEpochSigner};
+use base_common_pq::{PqSigner, RotatingEpochSigner};
 use base_common_rpc_types_engine::{BlockSignature, PayloadHash};
 use derive_more::From;
+use tracing::warn;
 
 mod remote;
 pub use remote::{
@@ -62,9 +63,6 @@ pub enum BlockSignerError {
     /// An error that can occur when signing a block with a local signer.
     #[error(transparent)]
     Local(#[from] alloy_signer::Error),
-    /// The epoch signer has no usable leaf until its next epoch is ready.
-    #[error(transparent)]
-    Epoch(#[from] EpochSignerError),
     /// An error that can occur when signing a block with a remote signer.
     #[error(transparent)]
     Remote(#[from] RemoteSignerError),
@@ -86,13 +84,17 @@ impl BlockSignerHandler {
     /// Signs a payload with the signer.
     ///
     /// Returns `None` without signing when the signature could not be gossiped: a post-quantum
-    /// signature is publishable only once PQ block signing is active at the block's timestamp,
-    /// and producing one is expensive.
+    /// signature is publishable only once PQ block signing is active at the block's `timestamp`,
+    /// and producing one is expensive. An epoch signer also returns `None` while its next epoch is
+    /// not ready (the current one is exhausted or does not cover `timestamp`): skipping one block
+    /// is recoverable, and the replacement epoch is already building. Before activation it keeps
+    /// its epoch fresh, so the first block after activation is signed.
     pub async fn sign_block(
         &self,
         payload_hash: PayloadHash,
         chain_id: ChainId,
         sender_address: Address,
+        timestamp: u64,
         pq_block_signing_active: bool,
     ) -> Result<Option<BlockSignature>, BlockSignerError> {
         let message = payload_hash.signature_message(chain_id);
@@ -108,8 +110,17 @@ impl BlockSignerHandler {
                 public_key: signer.public_key().to_vec().into(),
                 signature: signer.sign(&message).into(),
             },
-            Self::LocalPqEpoch(_) if !pq_block_signing_active => return Ok(None),
-            Self::LocalPqEpoch(signer) => BlockSignature::Epoch(Box::new(signer.sign(&message)?)),
+            Self::LocalPqEpoch(signer) if !pq_block_signing_active => {
+                signer.refresh(timestamp);
+                return Ok(None);
+            }
+            Self::LocalPqEpoch(signer) => match signer.sign_for_timestamp(&message, timestamp) {
+                Ok(signature) => BlockSignature::Epoch(Box::new(signature)),
+                Err(error) => {
+                    warn!(target: "block_signer", %error, timestamp, "Skipping block until the next signing epoch is ready");
+                    return Ok(None);
+                }
+            },
             Self::Remote(signer) => {
                 signer.sign_block_v1(payload_hash, chain_id, sender_address).await?.into()
             }
@@ -119,20 +130,29 @@ impl BlockSignerHandler {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
     use alloy_primitives::B256;
-    use base_common_pq::{EpochCertificate, PqScheme};
+    use base_common_pq::{EpochCertificate, EpochXmss, PqScheme};
 
     use super::*;
 
+    const CHAIN_ID: ChainId = 8453;
+
+    fn now() -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()
+    }
+
     #[tokio::test]
     async fn local_pq_signer_signs_the_block_signature_message() {
-        const CHAIN_ID: ChainId = 8453;
         let signer = Arc::new(PqSigner::from_seed(PqScheme::Falcon512, [3; 32]));
         let payload_hash = PayloadHash(B256::repeat_byte(9));
         let handler = BlockSigner::from(Arc::clone(&signer)).start().await.unwrap();
 
-        let signature =
-            handler.sign_block(payload_hash, CHAIN_ID, signer.address(), true).await.unwrap();
+        let signature = handler
+            .sign_block(payload_hash, CHAIN_ID, signer.address(), now(), true)
+            .await
+            .unwrap();
 
         let Some(BlockSignature::Pq { scheme, public_key, signature }) = signature else {
             panic!("a PQ signer produces a PQ signature, got {signature:?}");
@@ -143,7 +163,6 @@ mod tests {
 
     #[tokio::test]
     async fn local_epoch_signer_signs_the_block_signature_message_only_once_active() {
-        const CHAIN_ID: ChainId = 8453;
         let root = Arc::new(PqSigner::from_seed(PqScheme::Falcon512, [3; 32]));
         let signer = Arc::new(RotatingEpochSigner::new(
             Arc::clone(&root),
@@ -153,10 +172,12 @@ mod tests {
         let payload_hash = PayloadHash(B256::repeat_byte(9));
         let handler = BlockSigner::from(signer).start().await.unwrap();
 
-        let inactive = handler.sign_block(payload_hash, CHAIN_ID, root.address(), false).await;
+        let inactive =
+            handler.sign_block(payload_hash, CHAIN_ID, root.address(), now(), false).await;
         assert_eq!(inactive.unwrap(), None);
 
-        let signature = handler.sign_block(payload_hash, CHAIN_ID, root.address(), true).await;
+        let signature =
+            handler.sign_block(payload_hash, CHAIN_ID, root.address(), now(), true).await;
         let Some(BlockSignature::Epoch(epoch)) = signature.unwrap() else {
             panic!("an epoch signer produces an epoch signature");
         };
@@ -165,7 +186,7 @@ mod tests {
         assert!(epoch.verify(
             EpochCertificate::BLOCK_DOMAIN,
             CHAIN_ID,
-            certificate.valid_from + 60,
+            now(),
             &payload_hash.signature_message(CHAIN_ID)
         ));
     }
@@ -176,10 +197,55 @@ mod tests {
         let handler = BlockSigner::from(Arc::clone(&signer)).start().await.unwrap();
 
         let signature = handler
-            .sign_block(PayloadHash(B256::repeat_byte(9)), 8453, signer.address(), false)
+            .sign_block(PayloadHash(B256::repeat_byte(9)), CHAIN_ID, signer.address(), now(), false)
             .await
             .unwrap();
 
         assert_eq!(signature, None);
+    }
+
+    /// Each way the current epoch becomes unusable skips blocks without failing, starts the next
+    /// epoch, and the same handler then signs again: idle past expiry before activation, a block
+    /// timestamp past expiry, and every leaf claimed.
+    #[tokio::test]
+    async fn local_epoch_signer_skips_blocks_until_its_next_epoch_then_signs_again() {
+        let root = Arc::new(PqSigner::from_seed(PqScheme::Falcon512, [3; 32]));
+        let signer = Arc::new(RotatingEpochSigner::new(
+            Arc::clone(&root),
+            EpochCertificate::BLOCK_DOMAIN,
+            CHAIN_ID,
+        ));
+        let handler = BlockSigner::from(Arc::clone(&signer)).start().await.unwrap();
+        let payload_hash = PayloadHash(B256::repeat_byte(9));
+        let message = payload_hash.signature_message(CHAIN_ID);
+
+        for unusable in ["idle past expiry", "expired at the block timestamp", "exhausted"] {
+            let epoch = signer.current();
+            let past_expiry = epoch.certificate().valid_until + 1;
+            let (timestamp, active) = match unusable {
+                "idle past expiry" => (past_expiry, false),
+                "expired at the block timestamp" => (past_expiry, true),
+                _ => {
+                    while epoch.sign(&B256::ZERO).is_ok() {}
+                    assert_eq!(epoch.leaves_claimed(), EpochXmss::LEAVES);
+                    (now(), true)
+                }
+            };
+            let skipped =
+                handler.sign_block(payload_hash, CHAIN_ID, root.address(), timestamp, active).await;
+            assert_eq!(skipped.unwrap(), None, "{unusable}");
+
+            let deadline = Instant::now() + Duration::from_secs(120);
+            while Arc::ptr_eq(&signer.current(), &epoch) {
+                assert!(Instant::now() < deadline, "{unusable}: the next epoch never arrived");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let signed = handler.sign_block(payload_hash, CHAIN_ID, root.address(), now(), true);
+            let Some(BlockSignature::Epoch(signature)) = signed.await.unwrap() else {
+                panic!("{unusable}: the next epoch signs");
+            };
+            assert_ne!(signature.certificate.epoch_root, epoch.certificate().epoch_root);
+            assert!(signature.verify(EpochCertificate::BLOCK_DOMAIN, CHAIN_ID, now(), &message));
+        }
     }
 }

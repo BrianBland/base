@@ -17,7 +17,7 @@ pub use epoch::{EpochCertificate, EpochDecodeError, EpochSignature, EpochXmss};
 #[cfg(all(feature = "std", not(target_family = "wasm")))]
 mod epoch_signer;
 #[cfg(all(feature = "std", not(target_family = "wasm")))]
-pub use epoch_signer::{CertifiedEpoch, EpochSignerError, RotatingEpochSigner};
+pub use epoch_signer::{CertifiedEpoch, EpochBuilder, EpochSignerError, RotatingEpochSigner};
 
 #[cfg(all(feature = "std", not(target_family = "wasm")))]
 mod peer_identity;
