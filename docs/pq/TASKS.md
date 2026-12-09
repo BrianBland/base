@@ -75,12 +75,13 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 
 | ID | Task | Owner | Status | Notes |
 |---|---|---|---|---|
-| P4-C | Design council for the next phase | orchestrator | complete | Specified in SPEC (`0648038f5c`): epoch-tree block signing, PQ p2p transport, secp256k1 tripwire |
-| P4-1 | `EpochXmss` block signing: a hash-based epoch tree certified once by the sequencer's long-term PQ key | builder | running | |
-| P4-2 | PQ `libp2p` / `discv5` transport `/base/pq-transport/1` with `ML-KEM-768` | builder | planned | |
-| P4-3 | `secp256k1` and `ECRECOVER` tripwire | builder | running | |
-| P4-4 | Markdown cleanup: one current table per measurement in MEASUREMENTS, REPORT and TASKS | builder | complete | Superseded revisions and interim scratch tables removed; local paths scrubbed from the raw aggregation logs |
-| P4-5 | Devnet run and final measurements for phase 4 | orchestrator | planned | |
+| P4-C | Two-pass design council (`council-architect` + `council-skeptic`) on fast hash-based signing, PQ P2P, and `secp256k1` tripwire | orchestrator | complete | Specified in [SPEC.md](SPEC.md) (`0648038f5c`, refined in `04c5903275`): §7.1 `EpochXmss`, §7.2 `/base/pq-transport/1`, §8.3 `PqSecp256k1Tripwire` |
+| P4-1 | `EpochXmss` block signing (`0x10` on `v5`): 1,024-leaf SHA-256 WOTS+ tree certified once per epoch by Falcon-512, leanSPHINCS or SLH-DSA-SHA2-128s | builder (Opus 5.5) | complete | `ad3c42dccf`, review fixes `03762a02a7`; cross-family re-review (`GPT-6.2 Astra`): `PASS` (`OK with notes`). Devbox Criterion: **46.4 µs** sign, **55.4 µs** cached verify, 89 ms background tree build |
+| P4-2 | PQ `libp2p` / `discv5` transport `/base/pq-transport/1` (`X25519 + ML-KEM-768` + pluggable `PqPeerIdentity` + 33-byte `"pq"` ENR locator) | builder (Opus 5.5) | complete | `5c0e0ea412`, review fixes `2b572f0204` and `02bb20efbf`. IPv4 ENR 194 B / IPv6 209 B (`<= 300 B`); `ML-KEM-768` ~11 µs on devbox |
+| P4-3 | Optional `secp256k1` and `ECRECOVER` tripwire (`PqSecp256k1Tripwire` schedule + irreversible `ActivationRegistry` latch + `base-pq tripwire`) | builder (Opus 5.5) | complete | `feb06389e8`, review fixes `6f890f88fc` (`.stateful()` `0x01` against cross-block cache split) and `77e43a9f1c` (`eth_call` simulation fix) |
+| P4-4 | Markdown cleanup: single current table per topic in `MEASUREMENTS.md`, `REPORT.md` and `TASKS.md`, plus path scrubbing of raw logs | builder (Opus 5.5) | complete | `1e7fc6a56b`; superseded revision tables and interim scratch notes removed |
+| P4-5 | Benchmark `leanXMSS` vs. `leanSPHINCS` leaf aggregation and `2→1`..`16→1` recursion on the 32-core devbox; survey PQ schemes, `pq-devnet-2` and Commonware P2P | orchestrator | complete | `leanXMSS` reaches **7,536 sigs/s** (6.2× less RAM); `16→1` folds 65,536 `leanXMSS` in `0.823 s` and 16,384 `leanSPHINCS` in `0.482 s` ([MEASUREMENTS.md §7](MEASUREMENTS.md#7-signature-aggregation-leansphincs-leanxmss-and-k-ary-recursion), [REPORT.md §2](REPORT.md#2-recommendations)) |
+| P4-6 | Full Phase 4 devnet run (`leanSPHINCS` `EpochXmss` sequencer + required `/base/pq-transport/1` `leanSPHINCS` P2P + PQ system roles + 69-step `e2e` + live `tripwire`), docs, teardown | orchestrator | complete | [Report](reports/devnet-e2e-phase4.md): 69/69 `e2e` steps + 9/9 `tripwire` checks at `939646d3b9`, builder and follower synced at block 245 post-tripwire; devnet down and `perf lock` released |
 
 ## Decisions
 
@@ -101,12 +102,13 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 | 2026-12-07 | Accept that PQ-owned roles cannot act before Zenith (block 100 in `zenith` mode) on the devnet | orchestrator |
 | 2026-12-07 | Fund PQ accounts in addition to the Anvil accounts, so existing tests and tools keep working | orchestrator |
 | 2026-12-07 | Leave the validity-predicate sidecar secp256k1-only and document it | orchestrator |
+| 2026-12-08 | Fast hash-based block and P2P signing uses disposable in-memory `EpochXmss` trees certified by the stateless root key (zero disk state, no leaf-counter persistence hazard) | council, orchestrator |
+| 2026-12-08 | Consensus P2P uses `/base/pq-transport/1` (`Noise_XX_25519 + ML-KEM-768` + `PqPeerIdentity`) + 33 B `"pq"` ENR commitment for the prototype, with a recommended production migration to Commonware behind `GossipTransport` (~10k net LoC reduction) and `ERC-8517`/`ERC-8519` key derivation | owner, council, orchestrator |
+| 2026-12-08 | `secp256k1` tripwire evaluates `scheduled || parent_state.latch` once per block at block start (so `activate` in `N` takes effect at `N+1`), registers `0x01` `.stateful()` under Zenith, and keeps `0x…aa04` recovery open | council, orchestrator |
 
 ## Closed out
 
-The devnet was taken down and the devbox's experiment lock released after the last run (`fd2643507e`).
-Nothing of this work is running on the devbox or on the Mac: no containers, tunnels, playground server or
-headless browser. The mainnet node, L1 clients and other containers on the devbox were not touched.
+The devnet was taken down (`just --justfile etc/docker/Justfile down`) and the devbox's experiment lock released (`unlocked`) after the Phase 4 full-stack devnet and tripwire run (`939646d3b9`). Nothing of this work is running on the devbox or on the Mac: no devnet containers, tunnels, playground server or headless browser. The mainnet node, L1 clients and other containers on the devbox (`base`, `lighthouse`, `reth`, `homeassistant`) were not touched.
 
 Left on the devbox, under `~/work/pq-base` (160 GB, of which 152 GB is the validation clone's build
 directory): the clones, scripts, logs and load-test results. Also left: the devnet container images

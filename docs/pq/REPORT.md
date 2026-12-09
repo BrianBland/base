@@ -1,6 +1,6 @@
 # Post-quantum Base prototype: findings and recommendations
 
-This is the summary of a one-day prototype. The design is in [SPEC.md](SPEC.md), the numbers in
+This is the summary of the post-quantum Base prototype. The design is in [SPEC.md](SPEC.md), the numbers in
 [MEASUREMENTS.md](MEASUREMENTS.md), and the task history, including every review finding, in
 [TASKS.md](TASKS.md). Nothing here has been audited. Section 6 lists what is unfinished or unverified.
 
@@ -12,30 +12,28 @@ This is the summary of a one-day prototype. The design is in [SPEC.md](SPEC.md),
 | Falcon-512 public key registry: register a key once, then send the signature alone | Works on a devnet, from the runner, the load test and the playground | Runner steps, load runs to 10,000 TPS offered, browser drive; independent review, findings fixed |
 | SHRINCS | **Not implemented** | No Rust implementation matched the specification's test vectors |
 | Verify precompiles at `0x…0201`, `0x…0202`, `0x…0203` and `0x…0205` | Works on a devnet | Same runs; independent reviews, findings fixed |
-| Sequencer signing unsafe blocks with a PQ key (gossip envelope `v5`) | Works on a devnet with either scheme | Followers import every block; load tests under both |
+| Sequencer signing unsafe blocks with a PQ key (`v5` direct or certified ephemeral `EpochXmss` tag `0x10`) | Works on a devnet across Falcon-512, leanSPHINCS and SLH-DSA-SHA2-128s roots | [Phase 4 devnet run, 69/69 steps](reports/devnet-e2e-phase4.md); 46.4 µs block signing under `leanSPHINCS` `EpochXmss`; independent review + re-review `PASS` |
+| Post-quantum consensus P2P (`/base/pq-transport/1`: pluggable PQ peer identity, hybrid `X25519 + ML-KEM-768`, 33-byte `"pq"` ENR locator) | Works on a devnet (`L2_PQ_P2P_REQUIRED=1`) | Builder and follower authenticate `leanSPHINCS` epoch-delegated identities and stay synced at 200 ms blocks; two review rounds, P1s fixed |
+| Optional `secp256k1` and `ECRECOVER` tripwire (`PqSecp256k1Tripwire`: scheduled timestamp or one-way `ActivationRegistry` latch) | Works on a devnet (`base-pq tripwire`, 9/9 checks) | Rejects classical txs, `secp256k1` Base auth and `ECRECOVER` (`0x` return, `.stateful()` against cross-block cache splits) from block `N+1` while keeping `0x…aa04` seed recovery and PQ txs live |
 | Privileged L2 addresses held by PQ keys | Works on a devnet as an opt-in mode | Former secp256k1 owner rejected, leanSPHINCS owner accepted |
 | M-of-N accounts over any mix of schemes, with weights and owner rotation (configuration hash onchain); 2-of-2 also as a Solidity contract | Work on a devnet | Same runs, and the playground in a browser. **Pool-level review findings open (section 6)** |
-| Aggregating leanSPHINCS signatures into a STARK | Measured, and run as a service against real devnet blocks. **Not part of consensus** | Scaling report; `base-pq-aggregator` |
+| Aggregating `leanSPHINCS` and `leanXMSS` signatures into a STARK, including `16→1` recursive folding | Measured on the 32-core devbox (`leanXMSS` 7,536 sigs/s; `16→1` over 65,536 `leanXMSS` in 0.82 s), and `leanSPHINCS` run as a service against devnet blocks. **Not part of consensus** | [MEASUREMENTS.md section 7](MEASUREMENTS.md#7-signature-aggregation-leansphincs-leanxmss-and-k-ary-recursion); `base-pq-aggregator` |
 | Recovering a secp256k1 account with a proof of seed ownership | Works on a devnet, driven from the playground. **Pool and payer-RPC review findings open (section 6)** | [Devnet run](reports/devnet-recovery.md): proof in 87 s, old key rejected afterwards |
 | Playground website | Works in headless Chrome against the devnet: every scheme, M-of-N with rotation, and generating and submitting a recovery proof | Driven through every tab; the owner also used it by hand and found two defects, both fixed |
 | Load-test workloads, CLI, devnet modes | Work | Used for everything above |
 
 ## 2. Recommendations
 
-### Sequencer p2p signing key: Falcon-512
+### Sequencer p2p signing key: Falcon-512 or certified `EpochXmss` (`0x10`) under a hash-based root
 
-| | Falcon-512 | leanSPHINCS |
-|---|---|---|
-| Signing one block | 0.13 ms | 127 ms, 64% of a 200 ms slot on one thread |
-| Extra bytes per gossiped block | about 1.5 KB | about 7.7 KB |
-| When followers see a block | unchanged from secp256k1 | about 130 ms later |
-| Under CPU contention on the sequencer | follower delay p99 0.56 s | follower delay p50 1.1 s, p99 7.0 s |
+| | Falcon-512 (`v5` direct) | leanSPHINCS (`v5` direct) | `EpochXmss` (`0x10`, leanSPHINCS or SLH-DSA root) |
+|---|---|---|---|
+| Signing one block (devbox) | 131.5 µs | 123.8 ms (62% of a 200 ms slot) | **46.4 to 46.6 µs** (89 ms background tree rebuild every ~100 s) |
+| Verifying one block (devbox) | 7.5 µs | 128.8 µs | **55.4 µs** cached (171–231 µs once per 1,024-block epoch) |
+| Extra bytes per gossiped block | ~1.5 KB | ~7.7 KB | ~10.3 to 10.4 KB (~4.1 KB with Falcon root) |
+| Assumptions & crash safety | NTRU lattice + float FFT | Hash-only, stateless | **Hash-only (SHA-256 + root)**; ephemeral RAM seed never persists, so restarts cannot reuse leaves |
 
-Both keep the chain at 200 ms blocks when the sequencer has the CPU to itself. leanSPHINCS has no slack:
-once signing takes longer than the block interval the backlog only grows. Its advantage is that it rests on
-hash security alone, where Falcon-512 rests on lattice assumptions and needs careful floating-point
-signing. That trade favours leanSPHINCS only where signing is rare. If leanSPHINCS were ever required here,
-signing would first have to move off the network event loop.
+Direct `Falcon-512` is smallest on the wire, while certified ephemeral `EpochXmss` (`--p2p.sequencer.pq-epoch`) delivers **hash-only block signing nearly 3× faster than Falcon-512** with zero persistent leaf-counter state: each 1,024-leaf SHA-256 WOTS+ Merkle tree is built from OS randomness in RAM, pre-rotated at leaf 512 on a background worker, and certified once off the critical path by the cold `leanSPHINCS` or `SLH-DSA-SHA2-128s` root key. Direct per-block `leanSPHINCS` has no slack at 200 ms blocks and is superseded by `EpochXmss`.
 
 ### User accounts: offer both, default to Falcon-512
 
@@ -50,9 +48,7 @@ having. Move them to 2-of-2 configurable accounts once that code has cleared rev
 
 ### 2-of-2 accounts: native, not a contract
 
-The native account cost 60,128 gas for a Falcon-512 2-of-2 transfer against 116,184 for the Solidity
-contract, and 162,472 against 410,304 for leanSPHINCS (both recorded with leanSPHINCS verification at
-6,000). Keep the contract as the reference for what the precompiles cost to use from Solidity.
+The native account cost 60,128 gas for a Falcon-512 2-of-2 transfer against 116,271 for the Solidity contract, and 173,472 against 409,760 for leanSPHINCS (at the adopted 17,000 verification gas). Keep the contract as the reference for what the precompiles cost to use from Solidity.
 
 ### Gas
 
@@ -71,18 +67,12 @@ contract, and 162,472 against 410,304 for leanSPHINCS (both recorded with leanSP
 Verification is priced by time against `ECRECOVER`. Data is the larger cost for both schemes: the per-byte
 charge is 83% of Falcon-512's authentication gas and 87% of leanSPHINCS's.
 
-### Aggregation: off the block path, leanSPHINCS only, and not yet
+### Aggregation: off the block path, streaming $k$-ary recursion, and `leanXMSS` for session keys
 
-- Keep signatures in unsafe blocks. Followers verify them natively in about 0.13 ms each, and nothing
-  waits for a prover. Use a proof only where bytes are expensive: the L1 batch and stored history.
-- It pays for leanSPHINCS above about 38 signatures per proof. At 1,000 per proof a transaction costs about
-  420 bytes of L1 data instead of 7,876.
-- One 16-core machine proved up to about 970 signatures per second, and a block's worth of up to 128
-  signatures in 200 ms. Memory, about 11 MB per signature, limits batch size before time does.
-- It cannot be switched on without a consensus change: the transaction hash covers the signature today.
-  That change (signatures as a sidecar, as blobs are) was designed but not attempted.
-- Falcon-512 cannot be aggregated with leanVM. Registering its public key onchain once cuts its L1 data
-  by more than half and needs no prover (next section).
+- Keep signatures in unsafe blocks. Followers verify them natively in 7.5 to 131 µs each, and nothing waits for a prover. Use a proof only where bytes are expensive: the L1 batch and stored history.
+- **Chunked `16→1` recursion removes the RAM ceiling.** Monolithic `leanSPHINCS` hit 46.4 GiB at 4,096 signatures; proving 1,024-signature leaves (7.53 GiB) continuously as L2 blocks arrive and folding 16 leaves in `0.482 s` (4.16 GiB, 2.0% extra CPU) produces one 277.7 KiB proof for 16,384 signatures with **~2.0 s** end-of-batch lag (`~2.4 s` at depth 2 for 262,144 signatures).
+- **`leanXMSS` aggregates 7.6× faster at 6.2× lower RAM than `leanSPHINCS`:** ~523 VM cycles/sig vs. ~5,481, reaching **7,290 sigs/s** on 16 threads (**7,536/s** on 32 threads, 7.47 GiB at 4,096 sigs) and folding **65,536 signatures (`16 × 4,096`) in 0.823 s** into one 298.8 KiB proof (`5,473 sigs/s` end-to-end). Pair stateless `leanSPHINCS` for cold/retail keys with `leanXMSS` session keys inside `0x…aa03` configurable accounts when L1 STARK aggregation is enabled.
+- Switching aggregation on requires moving signatures out of the transaction hash ([SPEC section 8.1](SPEC.md#81-segregated-signatures-and-aggregate-proofs), not implemented here). Falcon-512 is not aggregated in `leanVM`; registering its public key once cuts L1 data by more than half with no prover (next section).
 
 ### Falcon public keys: register once (built)
 
@@ -141,6 +131,19 @@ recoveries into one proof cuts bytes per user by an order of magnitude; it does 
 
 The witness must be the wallet seed, not a derived key: wallets export account-level extended public keys,
 and a quantum attacker turns those into valid witnesses for any statement that starts lower.
+
+### Consensus P2P: `/base/pq-transport/1` now; migrate to Commonware (`GossipTransport` dual-stack) for production
+
+- **Encryption answer:** symmetric `ChaCha20-Poly1305` (256-bit key, ~128-bit Grover security) does **not** need replacing, whereas `Noise_XX_25519` ECDH **must** add a PQ KEM (`ML-KEM-768`, 11 µs per operation) against harvest-now-decrypt-later recording of peer handshakes and future private streams. `/base/pq-transport/1` layers `ML-KEM-768` + directional `ChaCha20-Poly1305` + `PqPeerIdentity` (direct Falcon-512 or `EpochXmss`-delegated `leanSPHINCS`/`SLH-DSA`) inside Noise, advertising a 33-byte `"pq"` commitment in the 300-byte `discv5` ENR (194 B IPv4 / 209 B IPv6) — matching the architecture of Ethereum's `PQ-Eth` networking roadmap (Dec 2026 – May 2027).
+- **Takeaways from Ethereum `pq-devnet-2` & `PQAI #2` (Dec 8, 2026):** `pq-devnet-2` keeps `libp2p`/`discv5` classical while standardizing **`ERC-8517`** mnemonic derivation (`m/5326/3600/<chain_id>/<role>/<i>`, `role = 1` for builders) and **`ERC-8519`** v5 PQ keystores, testing `EIP-8529` (`WOOF over waggle`) for ~280 KiB proof gossip, and freezing `leanSPHINCS`/`leanXMSS` parameters ahead of `Hegotá` (Q1 2027). Base should adopt `ERC-8517` (`role = 1`) + `ERC-8519` for sequencer/builder keys in place of raw hex seeds.
+- **Why move Base consensus P2P to Commonware:** because `base/base` is the single canonical Base implementation, OP-Stack `libp2p` wire compatibility is only a temporary migration constraint. Replacing `base-consensus-{gossip,disc,peers,peer-types}` (~12,500 LoC across `libp2p` + `discv5`) behind the existing 3-method `GossipTransport` trait (`DualGossipTransport<Libp2p, Commonware>` during cutover, then deleting legacy P2P) removes **~10,000+ net lines of code**, eliminates 8× `gossipsub` mesh amplification and `Yamux` window stalls on multi-MB 200 ms PQ blocks, and drops the 300-byte UDP ENR ceiling. Because `commonware_p2p::authenticated` is a full mesh over known peer keys, run a two-tier layout: `authenticated` PQ full mesh across core sequencers/validators/edge relays, with bounded edge streaming to permissionless RPC followers.
+
+### Signature scheme selection across workloads
+
+| Workload | Recommended schemes | Why |
+|---|---|---|
+| **Sequencers, market makers, MEV searchers, P2P** (controlled infra, `<200 µs` sign) | **Registered `Falcon-512`** (`666 B`, `7.5 µs` verify), **`EpochXmss` / `LMS` session trees** (`46 µs` sign, hash-only), **`leanXMSS` session keys** (when L1-aggregated), **`ML-DSA-44` reg** (FIPS-204 HSMs); watch **`MAYO-2` reg** (`186 B` sig, younger MQ assumptions) | Controlled actors can register keys once or rotate ephemeral session trees under a `0x…aa03` account, getting microsecond signing and small per-tx calldata without persistent wallet-sync risk |
+| **Cold custody, governance, `ProxyAdmin`, infrequent backups** (stateless mandatory) | **`SLH-DSA-SHA2-128s`** (`32 B` pk, FIPS-205 SHA-256), **`leanSPHINCS`** (`32 B` pk, STARK-aggregatable); watch **`SHRINCS`** (`~3.6 KB`) and **`SQIsign-I`** (`242 B` `pk+sig`, ~150 ms isogeny sign) | Seed-phrase restore across air-gapped devices forbids stateful counters; 0.1–0.6 s signing is immaterial when signing rarely |
 
 ## 3. Scaling against classical cryptography
 
@@ -238,14 +241,11 @@ Found while building and running this, beyond the features themselves.
   single-sequencer devnet was run; the conductor path is untested with a PQ key.
 - **Peer scoring is off by default**, so a peer replaying the sequencer's public key with a bad signature
   costs a verification and pays no penalty.
-- **Node identity and transport** (libp2p, discv5 and devp2p keys, Noise and RLPx key exchange) are
-  classical and were not touched.
+- **Discovery UDP and execution P2P.** Consensus TCP connections now support `/base/pq-transport/1` (`X25519 + ML-KEM-768` + PQ peer identity), while `discv5` UDP packet signatures (`enr` v4) and execution-layer `RLPx` (`devp2p`) remain `secp256k1`.
 
 **Accounts and transactions**
 
-- **secp256k1 remains valid everywhere.** Legacy, EIP-1559 and EIP-7702 transactions, the bare
-  Base-transaction paths, and the validity-predicate sidecar accept only secp256k1. There is no chain-wide
-  switch to retire it, which Buterin's recovery proposal also calls for.
+- **Optional `secp256k1` tripwire leaves L1 deposits and validity predicates untouched.** Once `PqSecp256k1Tripwire` is triggered (by `pq_secp256k1_tripwire_time` or the irreversible `ActivationRegistry` latch), classical transactions, `secp256k1` Base auth, `ECRECOVER`, and native B20 `permit` are disabled from the next block while `0x…aa04` seed-ownership recovery remains open. Unrecovered L1 `0x7e` deposits (indistinguishable on L2 from aliased L1 contracts) and the `secp256k1`-only validity-predicate sidecar remain outside this L2 switch.
 - **Gas-limit billing** charges the declared limit, and PQ authentication gas is large, so wallets must
   estimate tightly or overpay several times over.
 - **Wallet support.** No hardware wallet path; Falcon-512 signing needs side-channel care; deriving PQ keys
@@ -303,12 +303,11 @@ Found while building and running this, beyond the features themselves.
   in the RustCrypto crate, derived by the reviewer and not run). An honest key hits this with probability
   about 2^-460. A proof program built with `std` would select `aws-lc-rs`, which may not build for a zkVM.
 - **The M-of-N demo tooling was not reviewed.**
-- **The second round of block-signing fixes has not been re-reviewed.**
+- **Phase 4 reviews (`EpochXmss`, `/base/pq-transport/1`, `secp256k1` tripwire).** Cross-family review and re-review passed `EpochXmss` (`03762a02a7`, `OK with notes`) and verified all consensus/precompile-cache/EVM-builder fixes on the tripwire (`6f890f88fc`, `77e43a9f1c`), including marking `0x01` `.stateful()` from Zenith so Reth's cross-block `PrecompileCache` cannot serve a pre-tripwire `ecrecover` hit, and allowing unsigned `eth_call` (`disable_fee_charge`) simulations after activation. Remaining open notes: `BaseZkvmPrecompiles` in out-of-scope ZK proof crates does not wire the tripwire switch; a txpool admission validated right as the head flips can linger until block building rejects it, and a transient head-latch DB read failure evicts pooled classical transactions; and restarting an ephemeral-key P2P node twice within the same Unix second reuses the wall-clock ENR `seq`.
 - **The recovery prover's zero-knowledge claim** rests on the builder's reading of RISC Zero's source and
   documentation; it was not checked independently, and RISC Zero itself calls the property unproven. The
   program identifier pinned in the node comes from a non-reproducible macOS build.
-- **Signature aggregation is not in consensus.** Recursive merging of proofs was measured only under heavy
-  machine load.
+- **Signature aggregation is not in consensus.** Leaf and `16→1` recursive merging for both `leanXMSS` and `leanSPHINCS` were re-measured on the quiet devbox (load average 3.1 to 8.5, [MEASUREMENTS.md section 7](MEASUREMENTS.md#7-signature-aggregation-leansphincs-leanxmss-and-k-ary-recursion)).
 - **Load tests ran with the load generator, another benchmark and a mainnet node on the same machine.**
   Latencies are indicative. The devnet's L1 posts one blob per block, far less than mainnet.
 - **No cryptographic review** of `fn-dsa`, `lean_sphincs`, leanVM or RISC Zero was done; Falcon-512 signing

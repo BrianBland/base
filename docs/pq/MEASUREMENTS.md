@@ -20,16 +20,16 @@ Recommendations that follow from them are in [REPORT.md](REPORT.md).
 ## 1. Signature operations
 
 Criterion, release builds, two runs per machine where a range is shown. Sources:
-`crates/common/pq/benches/pq_signatures.rs` (secp256k1, Falcon-512, leanSPHINCS) and
-`crates/common/precompiles/benches/pq_verify.rs` (SLH-DSA-SHA2-128s and P-521 verification, see section 2).
+`crates/common/pq/benches/pq_signatures.rs` (all schemes, `EpochXmss` and `ML-KEM-768`) and
+`crates/common/precompiles/benches/pq_verify.rs` (precompile entry-point verification, see section 2).
 
 | Operation | secp256k1 | Falcon-512 | leanSPHINCS | SLH-DSA-SHA2-128s | P-521 (classical) |
 |---|---|---|---|---|---|
-| Verify, devbox (secp256k1: recover) | 22.3 to 23.1 µs | 7.5 to 7.7 µs | 130.5 to 134.9 µs | 198 to 200 µs | 251 µs (`aws-lc-rs`); 828 µs (RustCrypto `p521`) |
+| Verify, devbox (secp256k1: recover) | 21.8 to 23.1 µs | 7.5 to 7.7 µs | 128.8 to 134.9 µs | 195.2 to 200 µs | 251 to 278 µs (`aws-lc-rs`); 828 µs (RustCrypto `p521`) |
 | Verify, Mac | 17.1 µs | 13.3 µs | 119.4 µs | 524 µs | 218 µs (`aws-lc-rs`); 676 µs (RustCrypto `p521`) |
-| Sign, devbox | 15.0 to 15.3 µs | 129.7 to 135.1 µs | 126.6 to 126.8 ms | n/a (about 0.6 s, [SPEC section 9](SPEC.md#9-security-notes)) | n/a |
-| Key generation, devbox | n/a | 2.54 to 2.56 ms | 65.8 to 66.8 ms | n/a | n/a |
-| Address from public key, devbox | n/a | 1.6 µs | 0.24 µs | n/a | n/a |
+| Sign, devbox | 14.6 to 15.3 µs | 129.7 to 135.1 µs | 123.8 to 126.8 ms | 221.1 ms | 886.7 µs (`p521`) |
+| Key generation, devbox | n/a | 2.51 to 2.56 ms | 65.8 to 67.7 ms | 24.8 ms | 399.1 µs (`p521`) |
+| Address from public key, devbox | n/a | 1.6 µs | 0.24 µs | 0.24 µs | 0.24 µs |
 | Signature bytes | 65 | 666 | 7,740 | 7,856 | 132 |
 | Public key bytes in the transaction | 0 (recovered) | 897 (0 once registered) | 32 | 32 | 67 (compressed) |
 
@@ -38,6 +38,16 @@ Criterion, release builds, two runs per machine where a range is shown. Sources:
 - SLH-DSA-SHA2-128s verification is one fixed signature; its time depends on the signature (section 2).
 - Native builds verify P-521 with `aws-lc-rs` 1.17.3; browser and `no_std` builds use RustCrypto `p521`
   0.13.3. Both columns are standalone verification of a compressed key.
+
+Consensus epoch-tree signing (`EpochXmss`, 1,024 SHA-256 WOTS+ leaves certified by a stateless root key, [SPEC section 7.1](SPEC.md#71-certified-ephemeral-xmss-epoch-trees-scheme_id--0x10)) and `ML-KEM-768` (`aws-lc-rs`, [SPEC section 7.2](SPEC.md#72-post-quantum-consensus-p2p-basepq-transport1-and-enr-locator)):
+
+| Primitive / operation | devbox | Mac | Wire bytes |
+|---|---|---|---|
+| `EpochXmss` build 1,024-leaf tree (off critical path) | 89.2 ms | 251 ms | 32 B `epoch_root` + 32 B `pub_seed` |
+| `EpochXmss` sign (Falcon-512 / leanSPHINCS / SLH-DSA root) | 46.4 / 46.4 / 46.6 µs | 129 / 129 / 135 µs | 4,144 / 10,353 / 10,469 B (incl. cert) |
+| `EpochXmss` verify, certificate cached in LRU | 45.5 / 55.4 / 55.2 µs | 125 / 131 / 139 µs | — |
+| `EpochXmss` verify, uncached (first block of epoch) | 50.9 / 170.5 / 231.3 µs | 136 / 209 / 663 µs | — |
+| `ML-KEM-768` keygen / encapsulate / decapsulate | 11.3 / 11.1 / 12.8 µs | 10.5 / 10.4 / 9.0 µs | 1,184 B `ek`, 1,088 B `ct`, 32 B secret |
 
 In a browser (WebAssembly build of the same crates, headless Chrome on the Mac, one sample each):
 
@@ -119,14 +129,7 @@ Stateful and proof operations:
 
 ## 3. Transactions on the devnet
 
-Receipts from `base-pq e2e` on the Docker devnet (release build, 200 ms blocks, Falcon-512 sequencer).
-Sources: [all-schemes run](reports/devnet-e2e-all-schemes.md) (63 steps at `4548be9e17`; key registry steps
-of the 69-step run at `fd2643507e`), [Falcon-512 sequencer run](reports/devnet-e2e-falcon-sequencer.md)
-for the system-owner row.
-
-Base bills the declared gas limit, so gas used depends on the limit the runner declares. Rows marked † were
-recorded before repricing, when verification was priced at 6,000 (leanSPHINCS), 103,000 (SLH-DSA-SHA2-128s)
-and 101,000 (P-521); section 2 has the adopted authentication gas.
+Receipts from `base-pq e2e` and `base-pq tripwire` on the Docker devnet (release build, 200 ms blocks, `leanSPHINCS` `EpochXmss` sequencer and required `/base/pq-transport/1` P2P at `0f13ce435d`, after final gas repricing). The system-owner row (†) is from the earlier [Falcon-512 sequencer run](reports/devnet-e2e-falcon-sequencer.md) before repricing (`leanSPHINCS` verify at 6,000). Base bills the declared gas limit, so `gas_used` reflects the runner's Tightly estimated gas limit.
 
 | Operation | Gas used | Transaction bytes | Auth bytes |
 |---|---|---|---|
@@ -134,27 +137,28 @@ and 101,000 (P-521); section 2 has the adopted authentication gas.
 | Base transaction, bare secp256k1 | 26,820 | 122 | 65 |
 | Falcon-512 transfer, full form | 52,148 | 1,662 | 1,583 |
 | Falcon-512 transfer, registered key | 40,496 | 765 | 686 |
-| Falcon-512 key registration | 265,124 | 2,699 | n/a |
-| leanSPHINCS transfer † | 154,492 | 7,872 | 7,792 |
-| SLH-DSA-SHA2-128s transfer † | 253,348 | 7,988 | 7,908 |
-| P-521 transfer † | 128,324 | 298 | 219 |
+| Falcon-512 key registration | 265,172 | 2,699 | 1,583 |
+| leanSPHINCS transfer | 165,492 | 7,872 | 7,792 |
+| SLH-DSA-SHA2-128s transfer | 325,348 | 7,988 | 7,908 |
+| P-521 transfer | 67,324 | 298 | 219 |
 | secp256k1 sender, Falcon-512 payer | 59,848 | 1,728 | 65 + 1,583 |
 | secp256k1 sender, Falcon-512 payer, registered key | 48,196 | 831 | 65 + 686 |
-| secp256k1 sender, leanSPHINCS payer † | 162,192 | 7,937 | 65 + 7,792 |
-| secp256k1 sender, SLH-DSA-SHA2-128s payer † | 261,048 | 8,053 | 65 + 7,908 |
-| secp256k1 sender, P-521 payer † | 136,024 | 363 | 65 + 219 |
+| secp256k1 sender, leanSPHINCS payer | 173,192 | 7,937 | 65 + 7,792 |
+| secp256k1 sender, SLH-DSA-SHA2-128s payer | 333,048 | 8,053 | 65 + 7,908 |
+| secp256k1 sender, P-521 payer | 75,024 | 363 | 65 + 219 |
 | Native 2-of-2 transfer, secp256k1 + Falcon-512 | 60,128 | 1,842 | 1,763 |
 | Native 2-of-2 transfer, secp256k1 + Falcon-512, first (stores the configuration hash) | 80,128 | 1,843 | 1,763 |
 | Native 2-of-2 `updateConfig`, secp256k1 + Falcon-512 | 126,564 | 2,239 | 1,763 |
-| Native 2-of-2 transfer, secp256k1 + leanSPHINCS † | 162,472 | 8,052 | 7,972 |
-| Native 2-of-2 `updateConfig`, secp256k1 + leanSPHINCS † | 228,908 | 8,448 | 7,972 |
-| 2-of-3 (Falcon-512, SLH-DSA, P-521), Falcon-512 + P-521 † | 180,976 | 2,021 | 1,941 |
-| 2-of-3, Falcon-512 + SLH-DSA-SHA2-128s † | 306,016 | 9,711 | 9,631 |
-| 2-of-3, SLH-DSA-SHA2-128s + P-521 † | 382,176 | 8,346 | 8,266 |
+| Native 2-of-2 transfer, secp256k1 + leanSPHINCS (first / subsequent) | 193,472 / 173,472 | 8,052 | 7,972 |
+| Native 2-of-2 `updateConfig`, secp256k1 + leanSPHINCS | 239,908 | 8,448 | 7,972 |
+| 2-of-3 (Falcon-512, SLH-DSA, P-521), Falcon-512 + P-521 | 119,976 | 2,021 | 1941 |
+| 2-of-3, Falcon-512 + SLH-DSA-SHA2-128s | 378,016 | 9,711 | 9,631 |
+| 2-of-3, SLH-DSA-SHA2-128s + P-521 | 393,176 | 8,346 | 8,266 |
 | Weighted 2-1-1 account, heavy owner alone | 52,104 | 277 | 199 |
 | Solidity 2-of-2 deployment | 946,088 | 4,249 | n/a |
-| Solidity 2-of-2 `execute`, Falcon-512 | 116,184 | 2,136 | n/a |
-| Solidity 2-of-2 `execute`, leanSPHINCS † | 410,304 | 8,312 | n/a |
+| Solidity 2-of-2 `execute`, Falcon-512 | 116,271 | 2,136 | n/a |
+| Solidity 2-of-2 `execute`, leanSPHINCS | 409,760 | 8,312 | n/a |
+| `ActivationRegistry.activate(Secp256k1Tripwire)`, leanSPHINCS admin | 259,228 | 7,911 | 7,792 |
 | leanSPHINCS system owner calling `SequencerFeeVault.setRecipient` † | 348,084 | 7,911 | 7,792 |
 
 The pool rejected, as it should: a corrupted signature of every scheme; a signature-only Falcon-512
@@ -163,9 +167,7 @@ a 2-of-3 with all three and a weighted account's heavy plus light owner ("superf
 old configuration after `updateConfig`.
 
 The native 2-of-2 costs about half the gas of the contract for Falcon-512 and about 40% for leanSPHINCS.
-`eth_estimateGas` for a bare call to each verify precompile returned 84,334 (Falcon-512, 1,595 bytes of
-calldata), 334,945 (leanSPHINCS, 7,804 bytes) †, 339,713 (SLH-DSA-SHA2-128s, 7,920 bytes) † and 126,344
-(P-521, 231 bytes) †: for the PQ schemes calldata, not verification, is the cost.
+`eth_estimateGas` for a bare call to each verify precompile returned 84,244 (Falcon-512, 1,595 bytes of calldata), 334,794 (leanSPHINCS, 7,804 bytes), 339,622 (SLH-DSA-SHA2-128s, 7,920 bytes) and 65,126 (P-521, 231 bytes): for the PQ schemes calldata, not verification, is the cost.
 
 ## 4. L1 data
 
@@ -188,15 +190,18 @@ from these figures and the proof sizes in section 7, with one 290 KB proof per b
 
 PQ keys and signatures do not compress at all.
 
-## 5. Unsafe block signing
+## 5. Unsafe block signing and consensus P2P
 
 Envelope sizes are from the builder's unit measurements; timings from section 1; propagation from the devnet.
 
 | Sequencer key | Extra bytes per gossiped block against today's envelope (after snappy) | Sign | Verify |
 |---|---|---|---|
 | secp256k1 on the new envelope | 1 (0) | 15 µs | 23 µs |
-| Falcon-512 | 1,499 (1,567) | 0.13 ms | 7.6 µs |
-| leanSPHINCS | 7,708 (8,243) | 127 ms | 131 µs |
+| Falcon-512 (`v5` direct) | 1,499 (1,567) | 131.5 µs | 7.5 µs |
+| leanSPHINCS (`v5` direct) | 7,708 (8,243) | 123.8 ms | 128.8 µs |
+| `EpochXmss` (`v5` tag `0x10`), Falcon-512 root | 4,079 (raw) | **46.4 µs** | 45.5 µs (cached) / 50.9 µs (uncached) |
+| `EpochXmss` (`v5` tag `0x10`), leanSPHINCS root | 10,288 (raw) | **46.4 µs** | 55.4 µs (cached) / 170.5 µs (uncached) |
+| `EpochXmss` (`v5` tag `0x10`), SLH-DSA-SHA2-128s root | 10,404 (raw) | **46.6 µs** | 55.2 µs (cached) / 231.3 µs (uncached) |
 
 When the follower saw each block, relative to the block's own timestamp (a negative number means before
 it; blocks are sealed about 185 ms ahead). Source: follower logs on the devnet, 150 to 220 blocks per row.
@@ -213,6 +218,8 @@ time, and signing uses about 64% of each 200 ms slot on one thread. When somethi
 thread, signing fell behind the block rate and the delay grew to seconds. The competing load was this
 test's own load generator on the same machine, so the size of the effect is specific to this setup; the
 thin margin is not.
+
+Certified ephemeral `EpochXmss` signing (`--p2p.sequencer.pq-epoch`) removes that bottleneck for hash-only roots: each 1,024-leaf tree builds in 89 ms on a background thread at 50% usage while per-block signing drops from 124–221 ms to **46 µs** (faster than direct Falcon-512). On the Phase 4 devnet (`L2_PQ_SEQUENCER_SCHEME=leansphincs L2_PQ_SEQUENCER_EPOCH=1 L2_PQ_P2P_SCHEME=leansphincs L2_PQ_P2P_REQUIRED=1`), consensus peers authenticated over `/base/pq-transport/1` (`Noise_XX_25519 + ML-KEM-768 + ChaCha20-Poly1305`, 194-byte IPv4 / 209-byte IPv6 ENR with the 33-byte `"pq"` locator, well under the 300-byte ENR v4 limit) and held 0.20 s block intervals with zero follower lag across all 334 blocks of the 69-step end-to-end suite.
 
 ## 6. Load on the devnet
 
@@ -305,7 +312,7 @@ falling from 19,999 bytes to about 1,110 and the per-block limit from 129,997 by
 transaction fits under 1,110 bytes, so PQ transactions stopped while 112-byte secp256k1 transactions
 still flowed.
 
-## 7. Aggregation of leanSPHINCS signatures
+## 7. Signature aggregation (`leanSPHINCS`, `leanXMSS`, and $k$-ary recursion)
 
 leanVM at `b813e679`, experimental prover, on the devbox. Sources:
 [reports/leanvm-aggregation-devbox.md](reports/leanvm-aggregation-devbox.md) (scaling),
@@ -327,10 +334,26 @@ leanVM at `b813e679`, experimental prover, on the devbox. Sources:
 - Throughput on this machine: 584 to 973 signatures per second however 32 threads were split over 1 to 16
   processes; best was four 8-thread processes (973). One thread alone proves 86 to 111 per second.
 - Break-even on bytes: one proof replaces about 38 signatures.
-- Recursive merging (measured at very high machine load, so indicative): merging 2 proofs of 128
-  signatures took 132 ms and 16 took 723 ms; the merged proof is 262 to 310 KB and verifies in about 12 ms.
-  One large proof was faster than proving leaves and merging them for the same signatures (about 28% faster
-  at 4,096, by a model built from separately measured parts, not an end-to-end run).
+- **Head-to-head `leanXMSS` vs. `leanSPHINCS` and $k$-ary recursion** (`leanvm-bench --prover experimental`, quiet devbox at load average 3.1 to 8.5, `b813e679`): `leanXMSS` costs ~523 VM cycles per signature against ~5,481 for `leanSPHINCS` (10.5× fewer cycles; 1,556 B signature, 32 B public key, 12.2 µs native verify on Mac), reaching **7,290 signatures/s** on 16 threads (**7,536/s** on 32 threads) at **6.2× lower memory**. In-circuit recursion (`guests/lean_ethereum.py`, `MAX_RECURSIONS = 16`) folds up to 16 child proofs into one ~248–299 KiB proof in under 0.83 s, removing the monolithic RAM ceiling at 2.0% (`leanSPHINCS`) to 6.9% (`leanXMSS`) extra prover CPU:
+
+| Workload (`leanvm-bench`, experimental prover) | Threads | VM cycles | Prove | Peak memory | Proof size | Verify | Throughput |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Leaf: `256` `leanXMSS` (rate 1/2) | 16 | 149,866 | 0.065 s | 0.94 GiB | 245.1 KiB | 6.8 ms | 3,953 sig/s |
+| Leaf: `1,024` `leanXMSS` (rate 1/2) | 16 | 549,751 | 0.166 s | 2.20 GiB | 274.4 KiB | 10.2 ms | 6,162 sig/s |
+| Leaf: `4,096` `leanXMSS` (rate 1/2) | 16 | 2,149,779 | 0.583 s | 7.47 GiB | 295.1 KiB | 7.9 ms | 7,031 sig/s |
+| Leaf: `4,096` `leanXMSS` (rate 1/4) | 16 | 2,149,779 | 0.697 s | 9.06 GiB | 211.2 KiB | 7.5 ms | 5,874 sig/s |
+| Leaf: `4,096` `leanXMSS` (rate 1/2) | 32 | 2,149,779 | 0.544 s | 7.59 GiB | 295.1 KiB | 8.3 ms | **7,536 sig/s** |
+| Leaf: `8,192` `leanXMSS` (rate 1/2) | 16 | 4,283,532 | 1.124 s | 14.05 GiB | 315.2 KiB | 8.3 ms | 7,290 sig/s |
+| Leaf: `16,384` `leanXMSS` (rate 1/2) | 16 | 8,550,276 | 2.452 s | 28.01 GiB | 326.8 KiB | 10.2 ms | 6,683 sig/s |
+| Leaf ref: `1,024` `leanSPHINCS` (rate 1/2) | 16 | 5,612,934 | 1.064 s | 11.25 GiB | 326.9 KiB | 7.7 ms | 962 sig/s |
+| Leaf ref: `1,024` `leanSPHINCS` (rate 1/4) | 16 | 5,612,934 | 1.475 s | 7.53 GiB | 234.9 KiB | 7.7 ms | 694 sig/s |
+| Recursion `2→1` × `1,024 leanSPHINCS` (2,048 sigs, merge step only) | 16 | 393,613 | 0.085 s | 0.81 GiB (7.53 GiB leaf) | 247.6 KiB | 10.2 ms | 674 sig/s e2e |
+| Recursion `4→1` × `1,024 leanSPHINCS` (4,096 sigs, merge step only) | 16 | 770,353 | 0.143 s | 1.26 GiB (7.53 GiB leaf) | 257.4 KiB | 12.6 ms | 678 sig/s e2e |
+| Recursion `8→1` × `1,024 leanSPHINCS` (8,192 sigs, merge step only) | 16 | 1,524,038 | 0.252 s | 2.24 GiB (7.53 GiB leaf) | 266.0 KiB | 10.4 ms | 680 sig/s e2e |
+| Recursion `16→1` × `1,024 leanSPHINCS` (16,384 sigs, merge step only) | 16 | 3,031,236 | 0.482 s | 4.16 GiB (7.53 GiB leaf) | 277.7 KiB | 12.9 ms | 680 sig/s e2e |
+| Recursion `16→1` × `4,096 leanXMSS` (**65,536 sigs**, merge step only) | 16 | 4,091,359 | 0.823 s | 7.58 GiB (9.06 GiB leaf) | 298.8 KiB | 17.1 ms | **5,473 sig/s e2e** |
+
+- **Streaming L1 batch closing lag (computed from the measured leaf and merge times):** when leaves are proved continuously as L2 blocks arrive and internal `16→1` nodes fold eagerly, the end-of-batch lag after the final L2 block is `T_last_leaf + depth × T_merge`: **~1.5 to 2.0 s** at depth 1 (up to 16,384 `leanSPHINCS` or 65,536 `leanXMSS` signatures) and **~2.35 to 2.45 s** at depth 2 ($16^2 = 256$ leaves: up to 262,144 `leanSPHINCS` or 1,048,576 `leanXMSS` signatures in one ~280–300 KiB root proof). A 1-minute or multi-minute L1 DA window therefore absorbs traffic spikes and scales linearly across stateless leaf-prover workers without raising peak memory per worker above 7.5–9.1 GiB.
 - Against native verification (105 µs per signature on one thread): a warm proof wins on one thread from at
   least 128 signatures (1.9 times) and by 53 times at 4,096. Against native verification on all 32 threads
   it loses at 128 and wins by 3.7 times at 4,096; the crossover was not located.
