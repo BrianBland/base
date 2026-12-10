@@ -59,18 +59,21 @@ AVX-512 + SHA-NI), load 1.8–4.1, `THREADS=16`. "default" is how Base release b
 21.8 µs); it is a time ratio, not the worst-case-chain price adopted for `0x…0203`. Before timing, every
 implementation of a standard verified every other's signatures; PQClean/liboqs SPHINCS+ r3.1 and Falcon
 round 3 are not wire-compatible with FIPS 205 / `fn-dsa` and are omitted here (they are in the raw rows).
+`mach205` `ada2cd4` rows come from a later run: devbox `THREADS=28`, load 1.2–3.7; Mac `THREADS=14`, load 4.7–11.5.
 
 | Scheme | Implementation | Sign p50, devbox default / native | Verify p50, devbox default / native | Sign / verify p50, Mac | Gas by time |
 |---|---|---|---|---|---:|
-| SLH-DSA-SHA2-128s | `fips205` 0.5.0 (Base today) | 198 / 192 ms | 186 / 193 µs | 122 ms / 121 µs (533 ms / 528 µs without `sha2/asm`) | 25,564 |
-| SLH-DSA-SHA2-128s | `slh-dsa` 0.2.0 | **111** / 120 ms | **106** / 116 µs | 81 ms / 78 µs | 14,542 |
-| SLH-DSA-SHA2-128s | `mach205` `5afbfa0`, 1 thread | **77** / 79 ms | **78** / 77 µs | 36 ms / 52 µs | 10,743 |
-| SLH-DSA-SHA2-128s | `mach205`, 16 threads (Mac 14) / + `CachedTopTree` | 5.08 / 4.43 ms | 75 µs | 4.2 / 3.2 ms | — |
-| SLH-DSA-SHA2-128s | `mach205`, Metal GPU + 6 threads / + cache / batch 16 per sig | — | — | 1.47 / 1.20 / 1.02 ms | — |
-| SLH-DSA-SHA2-128f | `fips205` / `slh-dsa` / `mach205` 1 thread | 9.41 / 5.24 / 3.91 ms | 546 / 338 / 227 µs | 5.80 / 4.18 / 1.89 ms; 360 / 248 / 156 µs | 75,233 / 46,551 / 31,213 |
-| SLH-DSA-SHA2-128f | `mach205`, 16 threads / Metal batch 16 per sig | 0.29 ms | 228 µs | 0.76 / 0.23 ms | — |
+| SLH-DSA-SHA2-128s | `fips205` 0.5.0 (Base before `651c902323`) | 198 / 192 ms | 186 / 193 µs | 122 ms / 121 µs (533 ms / 528 µs without `sha2/asm`) | 25,564 |
+| SLH-DSA-SHA2-128s | `slh-dsa` 0.2.0 (Base verify and default signing) | **111** / 120 ms | **106** / 116 µs | 81 ms / 78 µs | 14,542 |
+| SLH-DSA-SHA2-128s | `mach205` `ada2cd4`, 1 thread | **22.0** / 20.8 ms | **33.8** / 30.4 µs | 34.2 ms / 36.6 µs | 4,494 |
+| SLH-DSA-SHA2-128s | `mach205`, 28 threads (Mac 14) / + top tree / + depth-2 cache | 1.16 / 1.03 / **0.91** ms | 33.5 µs | 3.43 / 3.66 / 2.84 ms | — |
+| SLH-DSA-SHA2-128s | `mach205`, Metal GPU + 10 threads / + depth-2 cache / batch 16 per sig | — | — | 1.23 / **0.83** / 0.82 ms | — |
+| SLH-DSA-SHA2-128f | `fips205` / `slh-dsa` / `mach205` 1 thread | 9.41 / 5.24 / 1.12 ms | 546 / 338 / 88.9 µs | 5.80 / 4.18 / 1.66 ms; 360 / 248 / 110 µs | 75,233 / 46,551 / 11,825 |
+| SLH-DSA-SHA2-128f | `mach205`, 28 threads / + depth-5 cache | 85 / 75 µs | 90 µs | 388 / 342 µs | — |
 | SLH-DSA-SHAKE-128s | `fips205` / `slh-dsa` | 990 / 555 ms (native 1,322 / 896) | 1,008 / 536 µs | 652 / 322 ms; 735 / 303 µs | 138,884 / 73,794 |
+| SLH-DSA-SHAKE-128s | `mach205` 1 thread / 28 threads + depth-2 cache / Metal GPU + top tree | 65.3 ms / 2.71 ms / — | 113 µs | 118 ms / 12.7 ms / 2.16 ms; 132 µs | 15,022 |
 | SLH-DSA-SHAKE-128f | `fips205` / `slh-dsa` | 47.0 / 26.8 ms | 2,738 / 1,585 µs | 30.8 / 15.4 ms; 1,770 / 884 µs | 377,155 / 218,240 |
+| SLH-DSA-SHAKE-128f | `mach205` 1 thread / 28 threads + depth-5 cache | 3.36 ms / 210 µs | 237 µs | 5.79 ms / 796 µs; 365 µs | 31,453 |
 | ML-DSA-44 | `aws-lc-rs` 1.19.0 | 48.5 / 48.4 µs | 17.3 / 16.9 µs | 34.9 / 12.3 µs | 2,386 |
 | ML-DSA-44 | `libcrux-ml-dsa` 0.0.13 (`simd256` / `simd128`) | 48.9 / **30.8** µs | 23.7 / **13.6** µs | 65.2 / 22.0 µs | 3,258 |
 | ML-DSA-44 | `pqcrypto-mldsa` 0.1.2 (PQClean AVX2 / NEON) | **31.6** / 31.8 µs | **14.9** / 15.2 µs | 42.3 / 16.1 µs | 2,057 |
@@ -81,9 +84,11 @@ round 3 are not wire-compatible with FIPS 205 / `fn-dsa` and are omitted here (t
 | leanSPHINCS | `lean_sphincs` leanVM `b813e67` | 128 / **101** ms | 125 / **103** µs | 88 ms / 86.5 µs | 17,273 |
 
 - **SLH-DSA-SHA2-128s:** `slh-dsa` 0.2 signs and verifies **1.76–1.78× faster** than `fips205` on the devbox and
-  1.5× on the Mac, and produces byte-identical keys and deterministic signatures. `mach205` is 2.4–2.6× faster
-  than `fips205` single-threaded even on x86 (scalar SHA-NI, `PK.seed` midstate caching; its 4-way SIMD path is
-  ARMv8-only) and reaches 4.4 ms on 16 devbox cores and 1.0–1.5 ms with the M4 Max GPU.
+  1.5× on the Mac, and produces byte-identical keys and deterministic signatures. `mach205` `ada2cd4` (runtime
+  AVX-512 + SHA-NI on x86, ARMv8 SHA-2/SHA-3 + Metal on Apple) is **5.0× faster than `slh-dsa` single-threaded on
+  the devbox** (22.0 ms sign, 33.8 µs verify, 4,494 gas by time), signs in 0.91 ms on 28 devbox threads and
+  0.83 ms with the M4 Max GPU, and verifies within 1.6× of `ECRECOVER`. Every `mach205` mode interoperates with
+  `fips205` and `slh-dsa`. The `5afbfa0` release measured earlier ran 77 ms / 78 µs on the devbox.
 - **`fips205` needs `sha2/asm` on aarch64**: without it, `sha2` 0.10 uses software SHA-256 there (4.3× slower). On
   x86 `sha2` detects SHA-NI at runtime, so the `asm` feature changes nothing.
 - **`-C target-cpu=native` is not a free win on Zen 5.** It speeds up compile-time-SIMD code (`fips204` 2.4×,
@@ -284,6 +289,7 @@ builder's own metrics. Every transaction offered was eventually confirmed in eve
 | Falcon-512, registered key | 7,947 TPS at 8,000 offered | 8,176 TPS at 10,000 offered | 1,644 | data-availability footprint |
 | native 2-of-2, secp256k1 + Falcon-512 | 499 TPS (only rate run) | not measured | not measured | not measured |
 | leanSPHINCS | 99 TPS at 100 offered | not measured | 148 (computed from the footprint) | the load generator's signing, 127 ms per transaction |
+| SLH-DSA-SHA2-128s, signed with `mach205` | 690 TPS at 700 offered | 699 TPS at 1,000 offered; 762–769 TPS at 1,200–2,400 offered with the footprint scalar lowered to 100 | about 147 (computed from the footprint) | the load generator's signing on the same machine, 760–840 transactions per second |
 
 All runs. Achieved rate with the offered rate in brackets where they differ; build is p50 / p99, with
 execution p50 in brackets where recorded.
@@ -330,6 +336,37 @@ execution p50 in brackets where recorded.
 - Run "matrix" is the first load matrix, under both sequencer keys; `c90fe07a83` and `fd2643507e` are the
   ceiling runs, at load average 3 to 14. L1 fell far behind in every run (for example 693 of 3,725 blocks
   safe), because this devnet posts one blob per L1 block.
+
+### SLH-DSA-SHA2-128s with `mach205` signing
+
+`651c902323`, Falcon-512 sequencer, batcher data throttle disabled, 400M gas limit, 30-second runs, every
+transfer carrying its 32-byte key and 7,856-byte signature (360,000 gas declared, 303,628 of it authentication).
+The node verifies with `slh-dsa` 0.2; the load generator signs with `mach205` `ada2cd4` on all 32 threads of the
+same machine, which also ran a Base mainnet node (load average 5 to 250 during the runs).
+
+| Footprint scalar | Offered | Achieved | Load generator signing | Latency p50 / p99 | Confirmed |
+|---|---|---|---|---|---|
+| 400 (default) | 200 TPS | 199.9 TPS | 844 tx/s | 132 / 232 ms | 5,997 / 5,997 |
+| 400 | 400 TPS | 399.2 TPS | 833 tx/s | 150 / 268 ms | 11,418 / 11,418 |
+| 400 | 700 TPS | 690.3 TPS | 771 tx/s | 200 / 617 ms | 17,534 / 17,583 |
+| 400 | 1,000 TPS | 699.4 TPS | 761 tx/s | 283 ms / 11.5 s | 21,402 / 21,717 |
+| 100 | 1,200 TPS | 762.0 TPS | 763 tx/s | 343 / 427 ms | 22,860 / 22,860 |
+| 100 | 1,600 TPS | 762.7 TPS | 766 tx/s | 377 / 515 ms | 22,880 / 22,880 |
+| 100 | 2,400 TPS | 769.1 TPS | 774 tx/s | 481 / 637 ms | 22,920 / 22,920 |
+
+- **The chain kept up with everything the load generator could sign.** At the default scalar the footprint
+  allows about 147 of these transfers per block (735 TPS), and the 1,000 TPS run queued at that limit. With the
+  scalar at 100 the builder reported no capacity shortfall, and achieved throughput equalled the signing rate.
+- **Signing, not verification, is the limit.** `mach205` signs at 45 transactions per second per core when
+  idle; sharing 32 threads with the node it sustained 760–840 per second, 7.7 times the 99 leanSPHINCS
+  transactions per second measured earlier on the same harness. Node-side verification at 105 µs (`slh-dsa`) is about 80 ms of CPU per second at
+  770 TPS, spread across sender-recovery threads.
+- **Higher rates need signing elsewhere.** The gas limit allows about 1,100 such transfers per block and the
+  scalar-100 footprint about 590 (about 2,900 TPS). Reaching that needs presigning before the run or a second
+  signing machine (the M4 Max GPU signs a 16-batch at 0.82 ms per signature, about 1,200 per second).
+- Some runs logged rejected submissions ("insufficient funds", 584 to 1,972 per run, resubmitted later) because
+  each sender was funded with 0.05 ETH; every offered transfer that was not left in the buffer at the end was
+  confirmed.
 
 ### Data-availability footprint per transaction
 

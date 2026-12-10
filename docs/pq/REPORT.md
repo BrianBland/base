@@ -143,7 +143,7 @@ and a quantum attacker turns those into valid witnesses for any statement that s
 | Workload | Recommended schemes | Why |
 |---|---|---|
 | **Sequencers, market makers, MEV searchers, P2P** (controlled infra, `<200 µs` sign) | **Registered `Falcon-512`** (`666 B`, `7.5 µs` verify), **`EpochXmss` / `LMS` session trees** (`46 µs` sign, hash-only), **`ML-DSA-44` (`aws-lc-rs`) reg** (`2,420 B`, `58 µs` sign, `21.2 µs` verify = **3,000 gas**, FIPS-204 HSMs), **`leanXMSS` session keys** (when L1-aggregated); watch **`MAYO-2` reg** (`186 B` sig) | Controlled actors can register keys once or rotate ephemeral session trees under a `0x…aa03` account. With `aws-lc-rs`, `ML-DSA-44` hits `ECRECOVER` verify parity (`3,000` gas; `ML-DSA-65` Level 3 = `5,000` gas) and is a strong stateless alternative for P2P (`PQ-Eth`) and FIPS-regulated actors despite 3.6× larger signatures than Falcon |
-| **Cold custody, governance, `ProxyAdmin`, infrequent backups** (stateless mandatory) | **`SLH-DSA-SHA2-128s`** (`32 B` pk, `7,856 B` sig, `111 ms` sign with `slh-dsa` 0.2 or `77 ms` / `4.4 ms` (16 cores) / `~1 ms` (Apple GPU) with experimental `mach205`, `175k` gas), **`leanSPHINCS`** (`32 B` pk, STARK-aggregatable); avoid `SLH-DSA-128f` onchain (`9.2 ms` sign costs `17,088 B` sig and `~490k` verify gas) and `SHAKE` (`6–7×` slower than `SHA2` on SHA-NI); watch **`SHRINCS`** (`~3.6 KB`) and **`SQIsign-I`** (`242 B` `pk+sig`) | Seed-phrase restore across air-gapped devices forbids stateful counters; `128s` strictly beats `128f` on verification gas and calldata whenever sub-200 ms cold signing is tolerable |
+| **Cold custody, governance, `ProxyAdmin`, infrequent backups** (stateless mandatory) | **`SLH-DSA-SHA2-128s`** (`32 B` pk, `7,856 B` sig, `111 ms` sign with `slh-dsa` 0.2 or `22 ms` / `0.91 ms` (28 threads) / `0.83 ms` (Apple GPU) with experimental `mach205`, `175k` gas), **`leanSPHINCS`** (`32 B` pk, STARK-aggregatable); avoid `SLH-DSA-128f` onchain (`9.2 ms` sign costs `17,088 B` sig and `~490k` verify gas) and `SHAKE` (`6–7×` slower than `SHA2` on SHA-NI); watch **`SHRINCS`** (`~3.6 KB`) and **`SQIsign-I`** (`242 B` `pk+sig`) | Seed-phrase restore across air-gapped devices forbids stateful counters; `128s` strictly beats `128f` on verification gas and calldata whenever sub-200 ms cold signing is tolerable |
 
 ## 3. Scaling against classical cryptography
 
@@ -164,6 +164,7 @@ at 47 ms.
 | History storage | 15.9 GB per day (Falcon-512), 8.1 GB with registered keys, or 71 GB (leanSPHINCS) per 100 TPS, measured on disk | against 2.7 GB for named secp256k1 Base transactions |
 | Follower catching up | no problem seen | 246 blocks of 2,000 Falcon-512 TPS (100 MB) caught up in 2.85 s after a restart |
 | Client signing | leanSPHINCS 127 ms | the load generator, not the chain, capped leanSPHINCS at about 95 TPS |
+| SLH-DSA-SHA2-128s transfers | 769 TPS, chain not saturated | signed with `mach205` (22 ms per signature); the load generator's signing on the same machine was the limit |
 
 **New bottlenecks, in the order they bite:**
 
