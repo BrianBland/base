@@ -49,22 +49,53 @@ Consensus epoch-tree signing (`EpochXmss`, 1,024 SHA-256 WOTS+ leaves certified 
 | `EpochXmss` verify, uncached (first block of epoch) | 50.9 / 170.5 / 231.3 µs | 136 / 209 / 663 µs | — |
 | `ML-KEM-768` keygen / encapsulate / decapsulate | 11.3 / 11.1 / 12.8 µs | 10.5 / 10.4 / 9.0 µs | 1,184 B `ek`, 1,088 B `ct`, 32 B secret |
 
-Additional NIST FIPS 204 (`ML-DSA` / Dilithium, comparing C/SIMD `aws-lc-rs` 1.17.3 against pure-Rust `fips204` 0.5.0) and FIPS 205 (`SLH-DSA` `128f` fast vs. `128s` small, `SHA2` vs. `SHAKE`, `fips205` 0.5.0) candidates, measured in the same harness against `secp256k1` recover (`21.6 µs` devbox at load 1.29, `17.0 µs` Mac at load 19; implied gas `3,000 × t_verify / t_ECRECOVER`, worst-case `1.84×` chain factor applied to `128f` as `1.78×` is to `128s`):
+### Signature crate matrix
 
-| Candidate scheme | PK / Sig bytes | Keygen (devbox / Mac) | Sign p50 / p99, devbox | Verify p50, devbox / Mac | Implied verify gas | Implied Base auth gas (full / reg) |
-|---|---:|---|---|---|---|---|
-| `ML-DSA-44` (`aws-lc-rs`, Level 2) | 1,312 / 2,420 | 22.1 / 14.3 µs | 58.0 / 240.3 µs | **21.2 / 12.8 µs** | **3,000** | 65,132 / 47,040 |
-| `ML-DSA-44` (`fips204`, pure Rust) | 1,312 / 2,420 | 61.8 / 59.5 µs | 126.2 / 384.5 µs | 53.0 / 51.0 µs | ~9,000 | — |
-| `ML-DSA-65` (`aws-lc-rs`, Level 3) | 1,952 / 3,309 | 48.9 / 23.7 µs | 92.0 / 357.9 µs | **33.9 / 21.2 µs** | **5,000** | 91,596 / 63,464 |
-| `ML-DSA-65` (`fips204`, pure Rust) | 1,952 / 3,309 | 115.1 / 103.6 µs | 174.8 / 724.5 µs | 86.2 / 80.8 µs | ~14,500 | — |
-| `ML-DSA-87` (`aws-lc-rs`, Level 5) | 2,592 / 4,627 | 59.3 / 37.8 µs | 123.6 / 444.5 µs | **54.2 / 34.4 µs** | **8,000** | 125,924 / 87,752 |
-| `SLH-DSA-SHA2-128s` (`fips205`, adopted `0x…0203`) | 32 / 7,856 | 25.0 / 71.4 ms | 192.0 / 192.1 ms | 197.4 / 537.5 µs | **175,000** (1.78× wc) | 303,628 / — |
-| `SLH-DSA-SHA2-128f` (`fips205`, fast) | 32 / 17,088 | **0.39 / 1.06 ms** | **9.23 / 9.27 ms** | 533.1 / 1,496.0 µs | **~490,000** (1.84× wc) | ~766,528 / — |
-| `SLH-DSA-SHAKE-128s` (`fips205`) | 32 / 7,856 | 173.4 / 90.8 ms | 1,331 / 1,373 ms | 1,190 / 607.9 µs | ~295,000 (1.78× wc) | — |
-| `SLH-DSA-SHAKE-128f` (`fips205`) | 32 / 17,088 | 2.72 / 1.39 ms | 63.9 / 67.9 ms | 3,763 / 1,954 µs | ~960,000 (1.84× wc) | — |
+Every Rust implementation of each scheme, single-threaded unless noted, in the `pqsig-matrix` harness
+(raw rows: [`reports/pqsig-matrix/`](reports/pqsig-matrix/)). Devbox: 32-thread Ryzen AI MAX+ 395 (Zen 5,
+AVX-512 + SHA-NI), load 1.8–4.1, `THREADS=16`. "default" is how Base release binaries are built today (no
+`target-cpu`); "native" adds `-C target-cpu=native`. Mac: Apple M4 Max, `-C target-cpu=native` plus the `sha2`/`sha3`
+`asm` features, load 7.5–15. Gas is `3,000 × t_verify / t_ECRECOVER` on the devbox default build (`ECRECOVER`
+21.8 µs); it is a time ratio, not the worst-case-chain price adopted for `0x…0203`. Before timing, every
+implementation of a standard verified every other's signatures; PQClean/liboqs SPHINCS+ r3.1 and Falcon
+round 3 are not wire-compatible with FIPS 205 / `fn-dsa` and are omitted here (they are in the raw rows).
 
-- **`ML-DSA-44` via `aws-lc-rs` reaches `ECRECOVER` parity (`21.2 µs` vs. `21.6 µs` on devbox, `12.8 µs` vs. `17.0 µs` on Mac = 3,000 gas)** and signs 2.3–4.4× faster than `Falcon-512` at the median (`58 µs` devbox, `35 µs` Mac; `240 µs` p99 from Fiat-Shamir rejection restarts), at the cost of a 3.6× larger signature (`2,420` B vs. `666` B). Pure-Rust `fips204` is 2.5–4.0× slower than `aws-lc-rs`.
-- **`SLH-DSA-SHA2-128f` trades 20.8× faster signing (`9.23 ms` vs. `192 ms` on devbox) for 2.7× slower verification and 2.18× larger signatures (`17,088` B)**, pushing worst-case verify gas to ~490,000 and auth gas to ~766,500; on x86_64 SHA-NI hardware `SHA2` is also 6.0–7.1× faster than `SHAKE`.
+| Scheme | Implementation | Sign p50, devbox default / native | Verify p50, devbox default / native | Sign / verify p50, Mac | Gas by time |
+|---|---|---|---|---|---:|
+| SLH-DSA-SHA2-128s | `fips205` 0.5.0 (Base today) | 198 / 192 ms | 186 / 193 µs | 122 ms / 121 µs (533 ms / 528 µs without `sha2/asm`) | 25,564 |
+| SLH-DSA-SHA2-128s | `slh-dsa` 0.2.0 | **111** / 120 ms | **106** / 116 µs | 81 ms / 78 µs | 14,542 |
+| SLH-DSA-SHA2-128s | `mach205` `5afbfa0`, 1 thread | **77** / 79 ms | **78** / 77 µs | 36 ms / 52 µs | 10,743 |
+| SLH-DSA-SHA2-128s | `mach205`, 16 threads (Mac 14) / + `CachedTopTree` | 5.08 / 4.43 ms | 75 µs | 4.2 / 3.2 ms | — |
+| SLH-DSA-SHA2-128s | `mach205`, Metal GPU + 6 threads / + cache / batch 16 per sig | — | — | 1.47 / 1.20 / 1.02 ms | — |
+| SLH-DSA-SHA2-128f | `fips205` / `slh-dsa` / `mach205` 1 thread | 9.41 / 5.24 / 3.91 ms | 546 / 338 / 227 µs | 5.80 / 4.18 / 1.89 ms; 360 / 248 / 156 µs | 75,233 / 46,551 / 31,213 |
+| SLH-DSA-SHA2-128f | `mach205`, 16 threads / Metal batch 16 per sig | 0.29 ms | 228 µs | 0.76 / 0.23 ms | — |
+| SLH-DSA-SHAKE-128s | `fips205` / `slh-dsa` | 990 / 555 ms (native 1,322 / 896) | 1,008 / 536 µs | 652 / 322 ms; 735 / 303 µs | 138,884 / 73,794 |
+| SLH-DSA-SHAKE-128f | `fips205` / `slh-dsa` | 47.0 / 26.8 ms | 2,738 / 1,585 µs | 30.8 / 15.4 ms; 1,770 / 884 µs | 377,155 / 218,240 |
+| ML-DSA-44 | `aws-lc-rs` 1.19.0 | 48.5 / 48.4 µs | 17.3 / 16.9 µs | 34.9 / 12.3 µs | 2,386 |
+| ML-DSA-44 | `libcrux-ml-dsa` 0.0.13 (`simd256` / `simd128`) | 48.9 / **30.8** µs | 23.7 / **13.6** µs | 65.2 / 22.0 µs | 3,258 |
+| ML-DSA-44 | `pqcrypto-mldsa` 0.1.2 (PQClean AVX2 / NEON) | **31.6** / 31.8 µs | **14.9** / 15.2 µs | 42.3 / 16.1 µs | 2,057 |
+| ML-DSA-44 | `fips204` 0.5.0 / `ml-dsa` 0.1.3 | 245 / 224 µs (native 103 / 126) | 72.5 / 65.8 µs (native 51.7 / 62.3) | 117 / 117 µs; 45.4 / 37.7 µs | 9,991 / 9,057 |
+| ML-DSA-65 | `aws-lc-rs` / `libcrux` / `pqcrypto` | 74.9 / 84.8 / 54.4 µs (native libcrux 55.1) | 27.7 / 40.1 / 24.3 µs (native libcrux 20.5) | 54.5 / 113 / 71.0 µs; 20.4 / 36.3 / 26.7 µs | 3,813 / 5,524 / 3,342 |
+| ML-DSA-87 | `aws-lc-rs` / `libcrux` / `pqcrypto` | 96.6 / 110 / 66.6 µs (native libcrux 72.4) | 44.1 / 65.1 / 37.8 µs (native libcrux 31.4) | 73.7 / 143 / 88.8 µs; 34.2 / 59.0 / 43.5 µs | 6,077 / 8,961 / 5,212 |
+| Falcon-512 | `fn-dsa` 0.4.0 (Base; runtime AVX2) | 127 / 119 µs | 10.1 / 9.6 µs | 110 µs / 14.0 µs | 1,391 |
+| leanSPHINCS | `lean_sphincs` leanVM `b813e67` | 128 / **101** ms | 125 / **103** µs | 88 ms / 86.5 µs | 17,273 |
+
+- **SLH-DSA-SHA2-128s:** `slh-dsa` 0.2 signs and verifies **1.76–1.78× faster** than `fips205` on the devbox and
+  1.5× on the Mac, and produces byte-identical keys and deterministic signatures. `mach205` is 2.4–2.6× faster
+  than `fips205` single-threaded even on x86 (scalar SHA-NI, `PK.seed` midstate caching; its 4-way SIMD path is
+  ARMv8-only) and reaches 4.4 ms on 16 devbox cores and 1.0–1.5 ms with the M4 Max GPU.
+- **`fips205` needs `sha2/asm` on aarch64**: without it, `sha2` 0.10 uses software SHA-256 there (4.3× slower). On
+  x86 `sha2` detects SHA-NI at runtime, so the `asm` feature changes nothing.
+- **`-C target-cpu=native` is not a free win on Zen 5.** It speeds up compile-time-SIMD code (`fips204` 2.4×,
+  `libcrux-ml-dsa` 1.6× because `simd256` only engages when AVX2 is enabled at compile time, leanSPHINCS 1.27×)
+  but slows hash-bound SLH-DSA (`slh-dsa` SHA2 8%, SHAKE 61%; `fips205` SHAKE 34%). Runtime-dispatching crates
+  (`aws-lc-rs`, `pqcrypto-*`, `fn-dsa`, `sha2`) are unaffected. On the Mac the default target already enables NEON,
+  SHA-2 and SHA-3, so it has no effect.
+- **ML-DSA:** `pqcrypto-mldsa` (PQClean AVX2) and `aws-lc-rs` are fastest in a default build (≤ 17.3 µs verify for
+  ML-DSA-44, under `ECRECOVER`); `libcrux-ml-dsa` leads only with `target-cpu=native`. `aws-lc-rs` is the one
+  backed by a FIPS 140-3 validated module.
+- **Falcon-512:** no faster implementation exists in Base's format; `fn-dsa` 0.4 is the only crate implementing the
+  pre-standard FN-DSA encoding (FIPS 206 is unpublished), and PQClean/liboqs Falcon round 3 sign at the same speed.
 
 In a browser (WebAssembly build of the same crates, headless Chrome on the Mac, one sample each):
 
