@@ -1,10 +1,6 @@
 use std::fmt;
 
 use alloy_primitives::{Address, B256};
-use fips205::{
-    slh_dsa_sha2_128s,
-    traits::{KeyGen, SerDes, Signer},
-};
 use fn_dsa::{
     CryptoRng, DOMAIN_NONE, FN_DSA_LOGN_512, HASH_ID_RAW, KeyPairGenerator, KeyPairGenerator512,
     RngCore, RngError, SHAKE256, SigningKey, SigningKey512, sign_key_size,
@@ -12,6 +8,7 @@ use fn_dsa::{
 use p521::ecdsa::{
     SigningKey as P521SigningKey, VerifyingKey as P521VerifyingKey, signature::RandomizedSigner,
 };
+use slh_dsa::{Sha2_128s, SigningKey as SlhDsaSigningKey};
 
 use crate::PqScheme;
 
@@ -30,12 +27,16 @@ pub struct PqSigner {
     /// FIPS 205 private key. P-521: the 66-byte secret scalar.
     secret: Vec<u8>,
     public_key: Vec<u8>,
+    /// SLH-DSA only: the same key in `mach205`'s form, which signs several times faster than
+    /// `slh-dsa` with byte-identical output.
+    #[cfg(feature = "mach205")]
+    mach205: Option<Box<mach205::slh::SlhSigningKey<mach205::params::Sha2_128s>>>,
 }
 
 impl PqSigner {
     /// Deterministic: the same scheme and seed always give the same public key.
     pub fn from_seed(scheme: PqScheme, seed: [u8; 32]) -> Self {
-        match scheme {
+        let (secret, public_key) = match scheme {
             PqScheme::Falcon512 => {
                 let mut secret = vec![0; sign_key_size(FN_DSA_LOGN_512)];
                 let mut public_key = vec![0; scheme.public_key_len()];
@@ -45,37 +46,53 @@ impl PqSigner {
                     &mut secret,
                     &mut public_key,
                 );
-                Self { scheme, secret, public_key }
+                (secret, public_key)
             }
-            PqScheme::LeanSphincs => Self {
-                scheme,
-                secret: seed.to_vec(),
-                public_key: lean_sphincs::key_gen(&seed).to_bytes().to_vec(),
-            },
+            PqScheme::LeanSphincs => {
+                (seed.to_vec(), lean_sphincs::key_gen(&seed).to_bytes().to_vec())
+            }
             PqScheme::SlhDsaSha2128s => {
-                let (public_key, secret) =
-                    slh_dsa_sha2_128s::KG::try_keygen_with_rng(&mut ShakeRng::new(&[
-                        SLH_DSA_SHA2_128S_KEYGEN_TAG,
-                        &seed,
-                    ]))
-                    .expect("the SHAKE stream never fails");
-                Self {
-                    scheme,
-                    secret: secret.into_bytes().to_vec(),
-                    public_key: public_key.into_bytes().to_vec(),
+                // FIPS 205 Algorithm 21 draws SK.seed, SK.prf, then PK.seed from the random source.
+                let [mut sk_seed, mut sk_prf, mut pk_seed] = [[0; 16]; 3];
+                let mut rng = ShakeRng::new(&[SLH_DSA_SHA2_128S_KEYGEN_TAG, &seed]);
+                for part in [&mut sk_seed, &mut sk_prf, &mut pk_seed] {
+                    rng.fill_bytes(part);
+                }
+                #[cfg(feature = "mach205")]
+                {
+                    let key =
+                        mach205::slh::SlhSigningKey::keygen_parallel(sk_seed, sk_prf, pk_seed);
+                    return Self {
+                        scheme,
+                        secret: key.sk_bytes().to_vec(),
+                        public_key: key.pk_bytes().to_vec(),
+                        mach205: Some(Box::new(key)),
+                    };
+                }
+                #[cfg(not(feature = "mach205"))]
+                {
+                    use slh_dsa::signature::Keypair as _;
+
+                    let key = SlhDsaSigningKey::<Sha2_128s>::slh_keygen_internal(
+                        &sk_seed, &sk_prf, &pk_seed,
+                    );
+                    (key.to_bytes().to_vec(), key.verifying_key().to_bytes().to_vec())
                 }
             }
             PqScheme::P521 => {
                 let key = P521SigningKey::random(&mut ShakeRng::new(&[P521_KEYGEN_TAG, &seed]));
-                Self {
-                    scheme,
-                    secret: key.to_bytes().to_vec(),
-                    public_key: P521VerifyingKey::from(&key)
-                        .to_encoded_point(true)
-                        .as_bytes()
-                        .to_vec(),
-                }
+                (
+                    key.to_bytes().to_vec(),
+                    P521VerifyingKey::from(&key).to_encoded_point(true).as_bytes().to_vec(),
+                )
             }
+        };
+        Self {
+            scheme,
+            secret,
+            public_key,
+            #[cfg(feature = "mach205")]
+            mach205: None,
         }
     }
 
@@ -118,13 +135,17 @@ impl PqSigner {
                 lean_sphincs::sign(secret, &message.0).to_bytes().to_vec()
             }
             PqScheme::SlhDsaSha2128s => {
-                let secret =
-                    self.secret.as_slice().try_into().expect("an SLH-DSA secret is 64 bytes");
-                slh_dsa_sha2_128s::PrivateKey::try_from_bytes(secret)
+                #[cfg(feature = "mach205")]
+                if let Some(key) = &self.mach205 {
+                    // Pure, deterministic (`opt_rand = PK.seed`) signing with an empty context.
+                    return key.sign_single_thread(&[], message.as_slice(), None);
+                }
+                SlhDsaSigningKey::<Sha2_128s>::try_from(self.secret.as_slice())
                     .expect("the private key was produced by key generation")
-                    // Deterministic (not hedged) signing never draws from the random source.
-                    .try_sign_with_rng(&mut ShakeRng::new(&[]), message.as_slice(), &[], false)
+                    // `None` selects deterministic (not hedged) signing.
+                    .try_sign_with_context(message.as_slice(), &[], None)
                     .expect("an empty context is valid")
+                    .to_bytes()
                     .to_vec()
             }
             PqScheme::P521 => {
@@ -293,6 +314,58 @@ mod tests {
         assert_eq!(signer.public_key(), public_key.as_slice());
         assert_eq!(signer.sign(&message), signature);
         assert!(PqScheme::LeanSphincs.verify(&public_key, &message, &signature));
+    }
+
+    /// The `slh-dsa` key derivation and deterministic signatures are byte-identical to `fips205`,
+    /// which earlier releases used, so existing seeds keep their keys and addresses.
+    #[test]
+    fn slh_dsa_matches_fips205() {
+        use fips205::{
+            slh_dsa_sha2_128s,
+            traits::{KeyGen, SerDes, Signer},
+        };
+
+        let signer = PqSigner::from_seed(PqScheme::SlhDsaSha2128s, SEED);
+        let (public_key, secret) =
+            slh_dsa_sha2_128s::KG::try_keygen_with_rng(&mut ShakeRng::new(&[
+                SLH_DSA_SHA2_128S_KEYGEN_TAG,
+                &SEED,
+            ]))
+            .unwrap();
+        assert_eq!(signer.public_key(), public_key.into_bytes());
+        assert_eq!(signer.secret, secret.clone().into_bytes());
+
+        let message = B256::repeat_byte(0xcd);
+        let reference = secret
+            .try_sign_with_rng(&mut ShakeRng::new(&[]), message.as_slice(), &[], false)
+            .unwrap();
+        assert_eq!(signer.sign(&message), reference);
+    }
+
+    /// `mach205` key generation and signing are byte-identical to `slh-dsa`, and `slh-dsa` (which
+    /// all verification uses) accepts its signatures.
+    #[cfg(feature = "mach205")]
+    #[test]
+    fn mach205_matches_slh_dsa() {
+        use slh_dsa::signature::Keypair as _;
+
+        for seed_byte in [0, 1, 42, 0xff] {
+            let signer = PqSigner::from_seed(PqScheme::SlhDsaSha2128s, [seed_byte; 32]);
+            assert!(signer.mach205.is_some());
+            let reference =
+                SlhDsaSigningKey::<Sha2_128s>::try_from(signer.secret.as_slice()).unwrap();
+            assert_eq!(signer.public_key(), reference.verifying_key().to_bytes().as_slice());
+
+            for message in [B256::ZERO, B256::repeat_byte(0xcd), B256::repeat_byte(seed_byte)] {
+                let signature = signer.sign(&message);
+                let expected = reference
+                    .try_sign_with_context(message.as_slice(), &[], None)
+                    .unwrap()
+                    .to_bytes();
+                assert_eq!(signature, expected.as_slice());
+                assert!(PqScheme::SlhDsaSha2128s.verify(signer.public_key(), &message, &signature));
+            }
+        }
     }
 
     #[test]

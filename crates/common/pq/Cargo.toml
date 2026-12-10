@@ -14,17 +14,19 @@ exclude.workspace = true
 workspace = true
 
 [dependencies]
-fips205 = { workspace = true, features = ["slh-dsa-sha2-128s"] }
+slh-dsa.workspace = true
 p521 = { workspace = true, features = ["ecdsa"] }
 fn-dsa.workspace = true
 sha2.workspace = true
 lean_sphincs.workspace = true
 alloy-primitives.workspace = true
+mach205 = { workspace = true, optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 aws-lc-rs = { version = "=1.17.3", optional = true, default-features = false, features = ["non-fips"] }
 
 [dev-dependencies]
+fips205 = { workspace = true, features = ["slh-dsa-sha2-128s"] }
 criterion.workspace = true
 alloy-consensus = { workspace = true, features = ["secp256k1"] }
 
@@ -35,3 +37,6 @@ harness = false
 [features]
 default = [ "std" ]
 std = [ "alloy-primitives/std", "dep:aws-lc-rs", "lean_sphincs/std", "p521/std", "sha2/std" ]
+# Signs SLH-DSA-SHA2-128s with `mach205` (byte-identical output, several times faster). For test
+# tooling; verification always uses `slh-dsa`.
+mach205 = [ "std", "dep:mach205" ]

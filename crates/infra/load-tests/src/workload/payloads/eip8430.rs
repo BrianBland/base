@@ -42,7 +42,7 @@ impl Payload for Eip8430TransferPayload {
 pub struct Eip8430NamedTransferPayload(pub crate::NamedAuthKind);
 
 impl Eip8430NamedTransferPayload {
-    /// Largest declared ceiling of any named workload.
+    /// Declared ceiling of the leanSPHINCS workload.
     pub const GAS_LIMIT: u64 = 200_000;
 
     /// How much less intrinsic gas a signature-only Falcon-512 auth blob needs than the full form:
@@ -68,6 +68,8 @@ impl Eip8430NamedTransferPayload {
             }
             crate::NamedAuthKind::Config2Of2Falcon512 => 110_000,
             crate::NamedAuthKind::LeanSphincs => Self::GAS_LIMIT,
+            // Its 7,908-byte auth blob prices at 303,628 gas.
+            crate::NamedAuthKind::SlhDsaSha2128s => 360_000,
         }
     }
 }
@@ -112,6 +114,7 @@ mod tests {
     fn named_native_profiles_parse_with_the_expected_mix() {
         use NamedAuthKind::{
             Config2Of2Falcon512, Falcon512, Falcon512Registered, LeanSphincs, NamedK1,
+            SlhDsaSha2128s,
         };
 
         for (yaml, expected) in [
@@ -122,6 +125,10 @@ mod tests {
                 vec![(Falcon512Registered, 100)],
             ),
             (include_str!("../../../examples/eip8430-leansphincs.yaml"), vec![(LeanSphincs, 100)]),
+            (
+                include_str!("../../../examples/eip8430-slhdsa-sha2-128s.yaml"),
+                vec![(SlhDsaSha2128s, 100)],
+            ),
             (
                 include_str!("../../../examples/eip8430-config-2of2-falcon512.yaml"),
                 vec![(Config2Of2Falcon512, 100)],
@@ -149,6 +156,10 @@ mod tests {
             (NamedAuthKind::NamedK1, TxBaseConstants::K1_AUTHENTICATOR),
             (NamedAuthKind::Falcon512, base_common_pq::PqScheme::Falcon512.authenticator()),
             (NamedAuthKind::LeanSphincs, base_common_pq::PqScheme::LeanSphincs.authenticator()),
+            (
+                NamedAuthKind::SlhDsaSha2128s,
+                base_common_pq::PqScheme::SlhDsaSha2128s.authenticator(),
+            ),
             (
                 NamedAuthKind::Config2Of2Falcon512,
                 TxBaseConstants::CONFIGURABLE_ACCOUNT_AUTHENTICATOR,

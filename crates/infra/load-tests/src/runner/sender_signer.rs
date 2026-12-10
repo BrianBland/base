@@ -26,6 +26,8 @@ pub enum NamedAuthKind {
     Falcon512Registered,
     /// leanSPHINCS.
     LeanSphincs,
+    /// SLH-DSA-SHA2-128s.
+    SlhDsaSha2128s,
     /// Configurable account requiring both secp256k1 and Falcon-512.
     Config2Of2Falcon512,
 }
@@ -38,6 +40,7 @@ impl NamedAuthKind {
             Self::Falcon512 => "eip8430_transfer_falcon512",
             Self::Falcon512Registered => "eip8430_transfer_falcon512_registered",
             Self::LeanSphincs => "eip8430_transfer_leansphincs",
+            Self::SlhDsaSha2128s => "eip8430_transfer_slhdsa_sha2_128s",
             Self::Config2Of2Falcon512 => "eip8430_transfer_config_2of2_falcon512",
         }
     }
@@ -100,10 +103,10 @@ impl NamedSenderSigner {
             ]
             .concat(),
         );
-        let scheme = if kind == NamedAuthKind::LeanSphincs {
-            PqScheme::LeanSphincs
-        } else {
-            PqScheme::Falcon512
+        let scheme = match kind {
+            NamedAuthKind::LeanSphincs => PqScheme::LeanSphincs,
+            NamedAuthKind::SlhDsaSha2128s => PqScheme::SlhDsaSha2128s,
+            _ => PqScheme::Falcon512,
         };
         let pq = PqSigner::from_seed(scheme, seed.0);
         let address = pq.address();

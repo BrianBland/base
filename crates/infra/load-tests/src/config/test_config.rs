@@ -279,6 +279,9 @@ pub enum TxTypeConfig {
     Eip8430TransferFalcon512Registered,
     /// Native transfer using leanSPHINCS sender authentication.
     Eip8430TransferLeansphincs,
+    /// Native transfer using SLH-DSA-SHA2-128s sender authentication.
+    #[serde(rename = "eip8430_transfer_slhdsa_sha2_128s")]
+    Eip8430TransferSlhDsaSha2128s,
     /// Native transfer using secp256k1 + Falcon-512 2-of-2 sender authentication.
     #[serde(rename = "eip8430_transfer_config_2of2_falcon512")]
     Eip8430TransferConfig2of2Falcon512,
@@ -501,6 +504,7 @@ impl TxTypeConfig {
             | Self::Eip8430TransferFalcon512
             | Self::Eip8430TransferFalcon512Registered
             | Self::Eip8430TransferLeansphincs
+            | Self::Eip8430TransferSlhDsaSha2128s
             | Self::Eip8430TransferConfig2of2Falcon512
             | Self::Calldata { .. }
             | Self::Erc20 { .. }
@@ -887,6 +891,9 @@ impl TestConfig {
             }
             TxTypeConfig::Eip8430TransferLeansphincs => {
                 TxType::Eip8430NamedTransfer(crate::NamedAuthKind::LeanSphincs)
+            }
+            TxTypeConfig::Eip8430TransferSlhDsaSha2128s => {
+                TxType::Eip8430NamedTransfer(crate::NamedAuthKind::SlhDsaSha2128s)
             }
             TxTypeConfig::Eip8430TransferConfig2of2Falcon512 => {
                 TxType::Eip8430NamedTransfer(crate::NamedAuthKind::Config2Of2Falcon512)

@@ -1,10 +1,6 @@
 use alloy_primitives::{Address, B256, Keccak256, address, hex};
 #[cfg(all(feature = "std", not(target_family = "wasm")))]
 use aws_lc_rs::signature::{ECDSA_P521_SHA512_FIXED, UnparsedPublicKey};
-use fips205::{
-    slh_dsa_sha2_128s,
-    traits::{SerDes, Verifier as _},
-};
 use fn_dsa::{
     DOMAIN_NONE, FN_DSA_LOGN_512, HASH_ID_RAW, VerifyingKey, VerifyingKey512, signature_size,
     vrfy_key_size,
@@ -14,12 +10,14 @@ use lean_sphincs::{LeanSphincsPublicKey, LeanSphincsSignature, PUB_KEY_SIZE, SIG
 use p521::ecdsa::{
     Signature as P521Signature, VerifyingKey as P521VerifyingKey, signature::Verifier as _,
 };
+use slh_dsa::{Sha2_128s, Signature as SlhDsaSignature, VerifyingKey as SlhDsaVerifyingKey};
 
 const FALCON512_PUBLIC_KEY_LEN: usize = vrfy_key_size(FN_DSA_LOGN_512);
 const FALCON512_SIGNATURE_LEN: usize = signature_size(FN_DSA_LOGN_512);
 const _: () = assert!(FALCON512_PUBLIC_KEY_LEN == 897 && FALCON512_SIGNATURE_LEN == 666);
 const _: () = assert!(PUB_KEY_SIZE == 32 && SIG_SIZE == 7740);
-const _: () = assert!(slh_dsa_sha2_128s::PK_LEN == 32 && slh_dsa_sha2_128s::SIG_LEN == 7856);
+const SLH_DSA_SHA2_128S_PUBLIC_KEY_LEN: usize = 32;
+const SLH_DSA_SHA2_128S_SIGNATURE_LEN: usize = 7856;
 /// SEC1 compressed point: a `0x02`/`0x03` tag and the 66-byte x coordinate.
 const P521_PUBLIC_KEY_LEN: usize = 67;
 /// Fixed-size `r || s`, 66 bytes each.
@@ -115,7 +113,7 @@ impl PqScheme {
         match self {
             Self::Falcon512 => FALCON512_PUBLIC_KEY_LEN,
             Self::LeanSphincs => PUB_KEY_SIZE,
-            Self::SlhDsaSha2128s => slh_dsa_sha2_128s::PK_LEN,
+            Self::SlhDsaSha2128s => SLH_DSA_SHA2_128S_PUBLIC_KEY_LEN,
             Self::P521 => P521_PUBLIC_KEY_LEN,
         }
     }
@@ -125,7 +123,7 @@ impl PqScheme {
         match self {
             Self::Falcon512 => FALCON512_SIGNATURE_LEN,
             Self::LeanSphincs => SIG_SIZE,
-            Self::SlhDsaSha2128s => slh_dsa_sha2_128s::SIG_LEN,
+            Self::SlhDsaSha2128s => SLH_DSA_SHA2_128S_SIGNATURE_LEN,
             Self::P521 => P521_SIGNATURE_LEN,
         }
     }
@@ -152,12 +150,13 @@ impl PqScheme {
                 )
             }
             Self::SlhDsaSha2128s => {
-                let (Ok(public_key), Ok(signature)) = (public_key.try_into(), signature.try_into())
-                else {
+                let (Ok(public_key), Ok(signature)) = (
+                    SlhDsaVerifyingKey::<Sha2_128s>::try_from(public_key),
+                    SlhDsaSignature::<Sha2_128s>::try_from(signature),
+                ) else {
                     return false;
                 };
-                slh_dsa_sha2_128s::PublicKey::try_from_bytes(public_key)
-                    .is_ok_and(|key| key.verify(message.as_slice(), signature, &[]))
+                public_key.try_verify_with_context(message.as_slice(), &[], &signature).is_ok()
             }
             Self::P521 => Self::verify_p521(public_key, message.as_slice(), signature),
         }
@@ -209,7 +208,7 @@ impl PqScheme {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::{hex, keccak256};
-    use fips205::traits::KeyGen;
+    use slh_dsa::signature::Keypair;
 
     use super::*;
 
@@ -325,17 +324,19 @@ mod tests {
     /// FIPS 205 known answer: the NIST ACVP `SLH-DSA-keyGen-FIPS205` vector for SLH-DSA-SHA2-128s
     /// (test group 1, case 1) gives the public key of three seeds. The committed signature of
     /// `m[i] = 7 i + 3` under that key is `openssl` 4.0.3's deterministic pure SLH-DSA signature with
-    /// an empty context, an implementation independent of `fips205`.
+    /// an empty context, an implementation independent of `slh-dsa`.
     #[test]
     fn slh_dsa_known_answer() {
         let (message, public_key, signature) =
             known_answer(include_str!("../testdata/slh_dsa_sha2_128s_known_answer.hex"));
-        let (acvp_public_key, _) = slh_dsa_sha2_128s::KG::keygen_from_seed(
+        let acvp_public_key = slh_dsa::SigningKey::<Sha2_128s>::slh_keygen_internal(
             &hex!("1010A04FBDBBE331EF54E52B4E58BCB0"),
             &hex!("0A7334AC5998AF386CD155D989D6246C"),
             &hex!("50DB57E8F03F02B7C670E4611F07C8CF"),
-        );
-        let acvp_public_key = acvp_public_key.into_bytes();
+        )
+        .verifying_key()
+        .to_bytes()
+        .to_vec();
         assert_eq!(
             acvp_public_key,
             hex!("50DB57E8F03F02B7C670E4611F07C8CF3C91E93CD3E8586312337465D64B2056")

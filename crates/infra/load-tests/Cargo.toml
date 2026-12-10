@@ -28,7 +28,8 @@ base-cli-utils.workspace = true
 base-common-network.workspace = true
 base-common-base-tx.workspace = true
 base-execution-txpool.workspace = true
-base-common-pq = { workspace = true, features = ["std"] }
+# `mach205` signs SLH-DSA-SHA2-128s several times faster; verification stays on `slh-dsa`.
+base-common-pq = { workspace = true, features = ["std", "mach205"] }
 base-common-consensus = { workspace = true, features = ["k256"] }
 base-common-precompiles = { workspace = true, default-features = false }
 

@@ -488,6 +488,8 @@ lean_sphincs = { git = "https://github.com/leanEthereum/leanVM", rev = "b813e679
 p384 = "0.13"
 p521 = { version = "0.13", default-features = false }
 fips205 = { version = "0.5", default-features = false }
+slh-dsa = { version = "0.2", default-features = false }
+mach205 = { git = "https://github.com/BrianBland/mach205", rev = "ada2cd4c63fce5b75e781d1cff2d8bb9a5bbf595", default-features = false }
 blake3 = "1.8"
 getrandom = "0.4"
 rustls = "0.23.43"
