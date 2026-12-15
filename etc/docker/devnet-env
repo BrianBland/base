@@ -33,7 +33,8 @@ SEQUENCER_KEY=8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba
 # then signs with this key, and genesis and SystemConfig name its address as the unsafe block signer.
 # Any post-quantum scheme name of `--p2p.sequencer.pq-scheme` works (`ml-dsa-44`, `slh-dsa-shake-128f`,
 # ...). Add `L2_PQ_SEQUENCER_EPOCH=1` to sign each block with an epoch tree the key certifies
-# (section 7.1); `faest-128s` and `faest-128f` are accepted only then.
+# (section 7.1); `faest-128s` and `faest-128f` are accepted only then. `L2_PQ_SEQUENCER_SIGN_THREADS`
+# (default 8; 0 or 1 = one thread) sets the threads that sign each SLH-DSA block with `mach205`.
 SEQUENCER_PQ_SEED=0x5151515151515151515151515151515151515151515151515151515151515151
 SEQUENCER_PQ_FALCON512_ADDR=0xd67796efbe6f9aaa2f7b1e1b54ca964a5574c506
 SEQUENCER_PQ_LEANSPHINCS_ADDR=0x13259c8ec2a87d055b2d0e36cff2f05b822dc27f
@@ -48,6 +49,7 @@ SEQUENCER_PQ_FAEST_128S_ADDR=0xbcc7150ce7a090c2843628f9a0db31fb4d10261f
 SEQUENCER_PQ_FAEST_128F_ADDR=0x73b3c4b270ac41385316d226ef30adfaa34caa45
 # L2_PQ_SEQUENCER_SCHEME=falcon512
 # L2_PQ_SEQUENCER_EPOCH=0
+# L2_PQ_SEQUENCER_SIGN_THREADS=8
 # Post-quantum L2 system roles (docs/pq/SPEC.md section 2; etc/docker/README.md). Each address is
 # `PqSigner::from_seed(leansphincs, <seed>).address()`. Opt in with
 # `L2_PQ_SYSTEM_ADDRESSES=1 just devnet up-single zenith`: right after start the current k1 holders
@@ -62,13 +64,16 @@ PQ_ACTIVATION_ADMIN_ADDR=0x833fd46b7083714823de8be2c200674506ebfe89
 # with `L2_PQ_P2P_SCHEME=falcon512 just devnet up-single` (or any other post-quantum scheme name):
 # each consensus node derives its identity from its seed below, secures consensus connections with
 # `/base/pq-transport/1` and advertises a `"pq"` ENR entry. Add `L2_PQ_P2P_REQUIRED=1` to refuse
-# peers without it. The discovery-only cl-bootnode has no consensus TCP transport and no identity.
+# peers without it, and `L2_PQ_P2P_EPOCH=1` (required for `faest-*`) to sign handshakes with a
+# certified epoch tree instead of the identity key. The discovery-only cl-bootnode has no consensus
+# TCP transport and no identity.
 L2_BUILDER_PQ_P2P_SEED=0x6161616161616161616161616161616161616161616161616161616161616161
 L2_CLIENT_PQ_P2P_SEED=0x6262626262626262626262626262626262626262626262626262626262626262
 L2_RPC_PQ_P2P_SEED=0x6363636363636363636363636363636363636363636363636363636363636363
 L2_SHADOW_VALIDATOR_PQ_P2P_SEED=0x6464646464646464646464646464646464646464646464646464646464646464
 # L2_PQ_P2P_SCHEME=falcon512
 # L2_PQ_P2P_REQUIRED=0
+# L2_PQ_P2P_EPOCH=0
 BATCHER_ADDR=0x976EA74026E726554dB657fA54763abd0C3a0aa9
 BATCHER_KEY=0x92db14e403b83dfe3df233f83dfa3a0d7096f21ca9b0d6d6b8d88b2b4ec1564e
 PROPOSER_ADDR=0x14dC79964da2C08b23698B3D3cc7Ca32193d9955

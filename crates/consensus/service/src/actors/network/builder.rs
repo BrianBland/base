@@ -316,7 +316,7 @@ mod tests {
     #[test]
     fn network_config_with_pq_transport_secures_gossip_and_advertises_the_locator() {
         let identity =
-            Arc::new(PqPeerIdentity::from_seed(PqScheme::Falcon512, [1; 32], 8453).unwrap());
+            Arc::new(PqPeerIdentity::from_seed(PqScheme::Falcon512, [1; 32], 8453, false).unwrap());
         let locator = PqEnrLocator { scheme: identity.scheme(), node_id: identity.node_id() };
         let CombinedKey::Secp256k1(secret_key) = CombinedKey::generate_secp256k1() else {
             unreachable!()

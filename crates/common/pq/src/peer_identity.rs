@@ -11,75 +11,87 @@ use crate::{
 
 /// A node's post-quantum consensus p2p identity (`docs/pq/SPEC.md`, section 7.2).
 ///
-/// Falcon-512 signs each handshake directly. Every other post-quantum root key certifies rotating
-/// [`crate::EpochXmss`] trees under [`EpochCertificate::P2P_DOMAIN`] and a one-time leaf signs each
-/// handshake: the hash-based and FAEST schemes sign too slowly for the handshake path, and the
-/// direct bundle format is Falcon-512's alone.
+/// Like the sequencer's block key (section 7), the root key either signs each handshake directly
+/// (any scheme that [`PqScheme::signs_blocks`]) or certifies rotating [`crate::EpochXmss`] trees
+/// under [`EpochCertificate::P2P_DOMAIN`] whose one-time leaves sign handshakes (any post-quantum
+/// scheme, required for FAEST).
 #[derive(Debug)]
 pub enum PqPeerIdentity {
-    /// Falcon-512 signs each handshake with the root key.
+    /// The root key signs each handshake.
     Direct(Arc<PqSigner>),
-    /// Any other post-quantum root certifies the epoch trees that sign handshakes.
+    /// The root key certifies the epoch trees that sign handshakes.
     Epoch(RotatingEpochSigner),
 }
 
 impl PqPeerIdentity {
     /// Domain prefix of [`Self::node_id_of`].
     pub const NODE_ID_DOMAIN: &'static [u8] = b"base:p2p-node-id:v1";
-    /// Bundle tag of a direct Falcon-512 signature: `0x01 || root_pk(897) || sig(666)`.
-    pub const DIRECT_TAG: u8 = 0x01;
-    /// Bundle tag of an epoch signature: `0x10 || EpochSignature::encode(..)`.
+    /// Bundle tag of an epoch signature: `0x10 || EpochSignature::encode(..)`. A direct bundle's tag
+    /// is its root scheme's id instead, `scheme_id(1) || root_pk || sig`; no scheme that signs
+    /// directly has id `0x10`.
     pub const EPOCH_TAG: u8 = 0x10;
-    /// Length of a direct Falcon-512 bundle.
-    pub const DIRECT_BUNDLE_LEN: usize =
-        1 + PqScheme::Falcon512.public_key_len() + PqScheme::Falcon512.signature_len();
-    /// Longest bundle of any identity scheme: the epoch signature under the root scheme with the
-    /// longest key and signature.
+    /// Longest bundle of any identity: the direct or epoch signature under the root scheme with
+    /// the longest key and signature.
     pub const MAX_BUNDLE_LEN: usize = {
-        let mut max = Self::DIRECT_BUNDLE_LEN;
+        let mut max = 0;
         let mut index = 0;
         while index < PqScheme::ALL.len() {
             let scheme = PqScheme::ALL[index];
             if Self::supports(scheme) && 1 + EpochSignature::encoded_len(scheme) > max {
                 max = 1 + EpochSignature::encoded_len(scheme);
             }
+            if Self::signs_directly(scheme) && Self::direct_bundle_len(scheme) > max {
+                max = Self::direct_bundle_len(scheme);
+            }
             index += 1;
         }
         max
     };
 
-    /// Derives the identity of `scheme` from `seed`, or `None` for a scheme that cannot identify
-    /// peers (P-521, which is not post-quantum). Hash-based identities build and certify their
-    /// first epoch for `chain_id` synchronously.
-    pub fn from_seed(scheme: PqScheme, seed: [u8; 32], chain_id: u64) -> Option<Self> {
-        Self::supports(scheme).then(|| {
-            let root = Arc::new(PqSigner::from_seed(scheme, seed));
-            match scheme {
-                PqScheme::Falcon512 => Self::Direct(root),
-                _ => Self::Epoch(RotatingEpochSigner::new(
-                    root,
-                    EpochCertificate::P2P_DOMAIN,
-                    chain_id,
-                )),
-            }
-        })
+    /// The identity of `root`: signing directly, or certifying epoch trees for `chain_id` when
+    /// `epoch` is set (building and certifying the first one synchronously). `None` for a scheme
+    /// that cannot identify peers (P-521, which is not post-quantum) and for direct signing with
+    /// a scheme that cannot sign directly (FAEST).
+    pub fn new(root: Arc<PqSigner>, chain_id: u64, epoch: bool) -> Option<Self> {
+        let scheme = root.scheme();
+        if epoch {
+            Self::supports(scheme).then(|| {
+                Self::Epoch(RotatingEpochSigner::new(root, EpochCertificate::P2P_DOMAIN, chain_id))
+            })
+        } else {
+            Self::signs_directly(scheme).then(|| Self::Direct(root))
+        }
     }
 
-    /// Like [`Self::from_seed`], with a seed from the OS random source: the identity lasts until
-    /// restart.
+    /// [`Self::new`] with the root key [`PqSigner::from_seed`] derives.
+    pub fn from_seed(scheme: PqScheme, seed: [u8; 32], chain_id: u64, epoch: bool) -> Option<Self> {
+        Self::new(Arc::new(PqSigner::from_seed(scheme, seed)), chain_id, epoch)
+    }
+
+    /// A seed from the OS random source, for an identity that lasts until restart.
     ///
     /// # Panics
     ///
     /// If the OS random source fails.
-    pub fn ephemeral(scheme: PqScheme, chain_id: u64) -> Option<Self> {
+    pub fn random_seed() -> [u8; 32] {
         let mut seed = [0; 32];
         aws_lc_rs::rand::fill(&mut seed).expect("the OS random source is available");
-        Self::from_seed(scheme, seed, chain_id)
+        seed
     }
 
-    /// Whether `scheme` may identify a peer: every post-quantum scheme.
+    /// Whether `scheme` may identify a peer through epoch trees: every post-quantum scheme.
     pub const fn supports(scheme: PqScheme) -> bool {
         scheme.certifies_epochs()
+    }
+
+    /// Whether `scheme` may sign handshakes directly: the schemes that sign blocks directly.
+    pub const fn signs_directly(scheme: PqScheme) -> bool {
+        scheme.signs_blocks()
+    }
+
+    /// Length of a direct bundle under `scheme`: `scheme_id(1) || root_pk || sig`.
+    pub const fn direct_bundle_len(scheme: PqScheme) -> usize {
+        1 + scheme.public_key_len() + scheme.signature_len()
     }
 
     /// The long-term root key.
@@ -116,8 +128,8 @@ impl PqPeerIdentity {
     pub fn sign_bundle(&self, message: &B256) -> Result<Vec<u8>, EpochSignerError> {
         match self {
             Self::Direct(root) => {
-                let mut bundle = Vec::with_capacity(Self::DIRECT_BUNDLE_LEN);
-                bundle.push(Self::DIRECT_TAG);
+                let mut bundle = Vec::with_capacity(Self::direct_bundle_len(root.scheme()));
+                bundle.push(root.scheme().id());
                 bundle.extend_from_slice(root.public_key());
                 bundle.extend_from_slice(&root.sign(message));
                 Ok(bundle)
@@ -176,11 +188,14 @@ impl PqLeafRateLimit {
 /// directly or through an epoch certificate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PqPeerBundle {
-    /// `0x01 || root_pk(897) || sig(666)`: a Falcon-512 signature by the root key.
+    /// `scheme_id(1) || root_pk || sig`: a signature by the root key, under a scheme that
+    /// [`PqPeerIdentity::signs_directly`].
     Direct {
-        /// The Falcon-512 root public key.
+        /// The root key's scheme.
+        scheme: PqScheme,
+        /// The root public key.
         public_key: Bytes,
-        /// The Falcon-512 signature.
+        /// The signature.
         signature: Bytes,
     },
     /// `0x10 || EpochSignature::encode(..)`: a leaf signature of an epoch the root certified.
@@ -189,33 +204,31 @@ pub enum PqPeerBundle {
 
 impl PqPeerBundle {
     /// Splits a bundle at its root scheme's exact lengths without verifying anything. Returns
-    /// `None` for an unknown tag or any other length.
+    /// `None` for an unknown tag, a scheme that cannot sign directly, or any other length.
     pub fn decode(bundle: &[u8]) -> Option<Self> {
         let (&tag, body) = bundle.split_first()?;
-        match tag {
-            PqPeerIdentity::DIRECT_TAG => {
-                let scheme = PqScheme::Falcon512;
-                if body.len() != scheme.public_key_len() + scheme.signature_len() {
-                    return None;
-                }
-                let (public_key, signature) = body.split_at(scheme.public_key_len());
-                Some(Self::Direct {
-                    public_key: Bytes::copy_from_slice(public_key),
-                    signature: Bytes::copy_from_slice(signature),
-                })
-            }
-            PqPeerIdentity::EPOCH_TAG => match EpochSignature::decode(body) {
+        if tag == PqPeerIdentity::EPOCH_TAG {
+            return match EpochSignature::decode(body) {
                 Ok((signature, [])) => Some(Self::Epoch(Box::new(signature))),
                 _ => None,
-            },
-            _ => None,
+            };
         }
+        let scheme = PqScheme::from_id(tag).filter(|&s| PqPeerIdentity::signs_directly(s))?;
+        if bundle.len() != PqPeerIdentity::direct_bundle_len(scheme) {
+            return None;
+        }
+        let (public_key, signature) = body.split_at(scheme.public_key_len());
+        Some(Self::Direct {
+            scheme,
+            public_key: Bytes::copy_from_slice(public_key),
+            signature: Bytes::copy_from_slice(signature),
+        })
     }
 
     /// The root key's scheme.
     pub const fn scheme(&self) -> PqScheme {
         match self {
-            Self::Direct { .. } => PqScheme::Falcon512,
+            Self::Direct { scheme, .. } => *scheme,
             Self::Epoch(signature) => signature.certificate.root_scheme,
         }
     }
@@ -235,8 +248,8 @@ impl PqPeerBundle {
     /// seconds).
     pub fn verify(&self, chain_id: u64, now: u64, message: &B256) -> bool {
         match self {
-            Self::Direct { public_key, signature } => {
-                PqScheme::Falcon512.verify(public_key, message, signature)
+            Self::Direct { scheme, public_key, signature } => {
+                scheme.verify(public_key, message, signature)
             }
             Self::Epoch(signature) => {
                 signature.verify(EpochCertificate::P2P_DOMAIN, chain_id, now, message)
@@ -272,23 +285,47 @@ mod tests {
     fn lean_sphincs() -> &'static PqPeerIdentity {
         static IDENTITY: OnceLock<PqPeerIdentity> = OnceLock::new();
         IDENTITY.get_or_init(|| {
-            PqPeerIdentity::from_seed(PqScheme::LeanSphincs, [3; 32], CHAIN_ID).unwrap()
+            PqPeerIdentity::from_seed(PqScheme::LeanSphincs, [3; 32], CHAIN_ID, true).unwrap()
         })
     }
 
+    fn falcon() -> PqPeerIdentity {
+        PqPeerIdentity::from_seed(PqScheme::Falcon512, [1; 32], CHAIN_ID, false).unwrap()
+    }
+
+    fn direct_schemes() -> impl Iterator<Item = PqScheme> {
+        PqScheme::ALL.into_iter().filter(|&scheme| PqPeerIdentity::signs_directly(scheme))
+    }
+
     #[test]
-    fn only_post_quantum_schemes_identify_peers() {
-        assert!(PqPeerIdentity::from_seed(PqScheme::P521, [1; 32], CHAIN_ID).is_none());
-        assert!(matches!(
-            PqPeerIdentity::from_seed(PqScheme::Falcon512, [1; 32], CHAIN_ID),
-            Some(PqPeerIdentity::Direct(_))
-        ));
+    fn identities_sign_directly_or_through_epochs_as_their_scheme_allows() {
+        for epoch in [false, true] {
+            assert!(PqPeerIdentity::from_seed(PqScheme::P521, [1; 32], CHAIN_ID, epoch).is_none());
+        }
+        assert!(matches!(falcon(), PqPeerIdentity::Direct(_)));
         assert!(matches!(lean_sphincs(), PqPeerIdentity::Epoch(_)));
+        assert!(PqPeerIdentity::from_seed(PqScheme::Faest128f, [1; 32], CHAIN_ID, false).is_none());
+        assert!(matches!(
+            PqPeerIdentity::from_seed(PqScheme::Faest128f, [1; 32], CHAIN_ID, true),
+            Some(PqPeerIdentity::Epoch(_))
+        ));
+        let expected = [
+            PqScheme::Falcon512,
+            PqScheme::LeanSphincs,
+            PqScheme::SlhDsaSha2128s,
+            PqScheme::MlDsa44,
+            PqScheme::MlDsa65,
+            PqScheme::MlDsa87,
+            PqScheme::SlhDsaSha2128f,
+            PqScheme::SlhDsaShake128s,
+            PqScheme::SlhDsaShake128f,
+        ];
+        assert_eq!(direct_schemes().collect::<Vec<_>>(), expected);
     }
 
     #[test]
     fn node_id_commits_to_the_scheme_and_root_key() {
-        let falcon = PqPeerIdentity::from_seed(PqScheme::Falcon512, [1; 32], CHAIN_ID).unwrap();
+        let falcon = falcon();
         let public_key = falcon.root().public_key();
         let mut preimage = PqPeerIdentity::NODE_ID_DOMAIN.to_vec();
         preimage.push(0x01);
@@ -297,17 +334,65 @@ mod tests {
         assert_ne!(falcon.node_id(), PqPeerIdentity::node_id_of(PqScheme::LeanSphincs, public_key));
     }
 
+    /// The Falcon-512 bundle keeps its original encoding, `0x01 || root_pk(897) || sig(666)`: the
+    /// direct tag is the scheme id, and Falcon-512's is `0x01`.
     #[test]
-    fn direct_bundle_verifies_to_the_signers_node_id() {
-        let falcon = PqPeerIdentity::from_seed(PqScheme::Falcon512, [1; 32], CHAIN_ID).unwrap();
+    fn the_falcon_bundle_keeps_its_encoding() {
+        let falcon = falcon();
         let bundle = falcon.sign_bundle(&MESSAGE).unwrap();
-        assert_eq!(bundle.len(), PqPeerIdentity::DIRECT_BUNDLE_LEN);
-        assert_eq!(
-            verified(&bundle, CHAIN_ID, now(), &MESSAGE),
-            Some((PqScheme::Falcon512, falcon.node_id()))
-        );
-        // Direct signatures carry no chain id: the handshake binds it into the message.
-        assert!(verified(&bundle, CHAIN_ID, now(), &B256::ZERO).is_none());
+        assert_eq!(bundle.len(), 1 + 897 + 666);
+        assert_eq!(bundle[0], 0x01);
+        assert_eq!(&bundle[1..898], falcon.root().public_key());
+    }
+
+    #[test]
+    fn direct_bundles_verify_to_the_signers_node_id_under_every_direct_scheme() {
+        for scheme in direct_schemes() {
+            let identity = PqPeerIdentity::from_seed(scheme, [1; 32], CHAIN_ID, false).unwrap();
+            let bundle = identity.sign_bundle(&MESSAGE).unwrap();
+            assert_eq!(bundle.len(), PqPeerIdentity::direct_bundle_len(scheme), "{scheme:?}");
+            assert!(bundle.len() <= PqPeerIdentity::MAX_BUNDLE_LEN, "{scheme:?}");
+            assert_eq!(bundle[0], scheme.id(), "{scheme:?}");
+            assert_eq!(
+                verified(&bundle, CHAIN_ID, now(), &MESSAGE),
+                Some((scheme, identity.node_id())),
+                "{scheme:?}"
+            );
+            // Direct signatures carry no chain id: the handshake binds it into the message.
+            assert!(verified(&bundle, CHAIN_ID, now(), &B256::ZERO).is_none(), "{scheme:?}");
+
+            let mut tampered = bundle.clone();
+            *tampered.last_mut().unwrap() ^= 1;
+            let mut extended = bundle.clone();
+            extended.push(0);
+            for malformed in [&bundle[..bundle.len() - 1], &tampered, &extended] {
+                assert!(verified(malformed, CHAIN_ID, now(), &MESSAGE).is_none(), "{scheme:?}");
+            }
+        }
+    }
+
+    /// A tag that is not a direct scheme's id is rejected even with a body of that scheme's exact
+    /// lengths: unknown ids, P-521 (not post-quantum) and FAEST (epoch signing only).
+    #[test]
+    fn bundles_tagged_with_unknown_or_non_direct_schemes_are_rejected() {
+        assert!(!PqPeerIdentity::signs_directly(
+            PqScheme::from_id(PqPeerIdentity::EPOCH_TAG).unwrap_or(PqScheme::P521)
+        ));
+        for scheme in [PqScheme::P521, PqScheme::Faest128s, PqScheme::Faest128f] {
+            let mut bundle = vec![0; PqPeerIdentity::direct_bundle_len(scheme)];
+            bundle[0] = scheme.id();
+            assert!(PqPeerBundle::decode(&bundle).is_none(), "{scheme:?}");
+        }
+        let falcon_bundle = falcon().sign_bundle(&MESSAGE).unwrap();
+        for tag in (0..=u8::MAX).filter(|&tag| {
+            tag != PqPeerIdentity::EPOCH_TAG
+                && PqScheme::from_id(tag)
+                    .is_none_or(|scheme| !PqPeerIdentity::signs_directly(scheme))
+        }) {
+            let mut bundle = falcon_bundle.clone();
+            bundle[0] = tag;
+            assert!(PqPeerBundle::decode(&bundle).is_none(), "tag {tag:#04x}");
+        }
     }
 
     #[test]
@@ -327,24 +412,9 @@ mod tests {
 
     #[test]
     fn malformed_bundles_are_rejected() {
-        let falcon = PqPeerIdentity::from_seed(PqScheme::Falcon512, [1; 32], CHAIN_ID).unwrap();
-        let bundle = falcon.sign_bundle(&MESSAGE).unwrap();
-        let mut tampered = bundle.clone();
-        *tampered.last_mut().unwrap() ^= 1;
-        let mut extended = bundle.clone();
-        extended.push(0);
-        let mut unknown_tag = bundle.clone();
-        unknown_tag[0] = 0x02;
         let mut epoch_with_trailing = lean_sphincs().sign_bundle(&MESSAGE).unwrap();
         epoch_with_trailing.push(0);
-        for malformed in [
-            &[][..],
-            &bundle[..bundle.len() - 1],
-            &tampered,
-            &extended,
-            &unknown_tag,
-            &epoch_with_trailing,
-        ] {
+        for malformed in [&[][..], &[PqPeerIdentity::EPOCH_TAG], &epoch_with_trailing] {
             assert!(verified(malformed, CHAIN_ID, now(), &MESSAGE).is_none());
         }
     }

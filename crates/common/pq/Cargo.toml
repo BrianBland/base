@@ -22,7 +22,7 @@ sha2.workspace = true
 fips204 = { workspace = true, features = ["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"] }
 lean_sphincs.workspace = true
 alloy-primitives.workspace = true
-mach205 = { workspace = true, optional = true }
+mach205 = { workspace = true, optional = true, features = ["simd"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 aws-lc-rs = { version = "=1.17.3", optional = true, default-features = false, features = ["non-fips", "unstable"] }

@@ -26,8 +26,10 @@ account addresses, and sign with a local key.
   (`HASH_ID_RAW`). Signatures use the crate's fixed-size 666-byte format.
 - leanSPHINCS uses the upstream `key_gen`, `sign`, and `verify` unchanged.
 - Every SLH-DSA set is pure (non-prehash) FIPS 205 SLH-DSA with an empty context, verified and signed with
-  `slh-dsa` 0.2; the `mach205` feature signs with `mach205` instead (byte-identical). Tests cross-check both
-  against `fips205` 0.5.
+  `slh-dsa` 0.2; the `mach205` feature signs with `mach205` instead (byte-identical).
+  [`PqSigner::from_seed_with_threads`] additionally signs on a persistent `mach205` thread pool with the top
+  hypertree layers cached, for keys that sign each block or handshake. Tests cross-check both against
+  `fips205` 0.5 and `slh-dsa`.
 - ML-DSA is pure FIPS 204 ML-DSA with an empty context. Native `std` builds verify with `aws-lc-rs` and
   every other build with `fips204`; tests compare the two on NIST ACVP vectors and on mutated signatures.
 - FAEST signs the 32-byte message directly with the `faest` crate's deterministic signer.
@@ -110,13 +112,14 @@ by a one-time leaf of an in-memory SHA-256 tree, costing hashes only.
 cryptography of the `/base/pq-transport/1` connection upgrade (`docs/pq/SPEC.md`, section 7.2), which
 `base-consensus-gossip` runs over libp2p:
 
-- [`PqPeerIdentity::from_seed`] derives a node's identity for any post-quantum scheme (`None` for P-521,
-  which is not post-quantum). Its `PqNodeId` is
+- [`PqPeerIdentity::new`] wraps a root key that either signs each handshake directly (any scheme that
+  [`PqScheme::signs_blocks`]) or, with `epoch`, certifies epoch trees (any post-quantum scheme); `None`
+  otherwise. [`PqPeerIdentity::from_seed`] derives the root key first. Its `PqNodeId` is
   `keccak256("base:p2p-node-id:v1" || scheme_id || root_pk)` ([`PqPeerIdentity::node_id_of`]).
-- [`PqPeerIdentity::sign_bundle`] returns `0x01 || root_pk(897) || sig(666)` for Falcon-512, which signs
-  directly, and `0x10 || EpochSignature::encode(..)` for every other scheme, whose root certifies
-  [`RotatingEpochSigner`] epochs under [`EpochCertificate::P2P_DOMAIN`], so a handshake costs one leaf
-  signature instead of a 100–560 ms hash-based signature. An epoch that expired while the node was idle is
+- [`PqPeerIdentity::sign_bundle`] returns `scheme_id || root_pk || sig` for a direct identity (for
+  Falcon-512, `0x01 || root_pk(897) || sig(666)`), and `0x10 || EpochSignature::encode(..)` for an epoch
+  identity, whose root certifies [`RotatingEpochSigner`] epochs under [`EpochCertificate::P2P_DOMAIN`], so a
+  handshake costs one leaf signature instead of a slow root signature. An epoch that expired while the node was idle is
   rebuilt synchronously before signing.
 - [`PqLeafRateLimit`] is a token bucket (burst 32, 8 per second) that the responder spends one token of per
   epoch-signed handshake, so a connection flood cannot claim leaves faster than the next epoch is built.

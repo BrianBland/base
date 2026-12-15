@@ -3,7 +3,7 @@
 //! This module defines argument types for configuring block signing,
 //! supporting local secp256k1 keys, local post-quantum keys, and remote signers.
 
-use std::{ffi::OsStr, fmt, path::PathBuf, str::FromStr, sync::Arc};
+use std::{ffi::OsStr, fmt, path::PathBuf, str::FromStr, sync::Arc, time::Instant};
 
 use alloy_primitives::{Address, B256};
 use alloy_signer::{Signer, k256::ecdsa};
@@ -17,6 +17,7 @@ use clap::{
     error::ErrorKind,
 };
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use tracing::{info, warn};
 use url::Url;
 
 /// Signer CLI Flags
@@ -69,6 +70,13 @@ pub struct SignerArgs {
         requires = "sequencer_pq_scheme"
     )]
     pub sequencer_pq_epoch: bool,
+    /// Threads that sign with an SLH-DSA key: the sequencer's block key when it signs each block
+    /// itself, and the p2p identity key when it signs each handshake itself. Takes effect only in
+    /// builds with the `mach205` feature, which sign on a persistent thread pool with the top
+    /// hypertree layers cached (`docs/pq/SPEC.md` section 7); 0 or 1 signs on the calling thread.
+    /// Defaults to 8.
+    #[arg(long = "p2p.pq-sign-threads", env = "BASE_NODE_P2P_PQ_SIGN_THREADS")]
+    pub pq_sign_threads: Option<usize>,
     /// The URL of the remote signer endpoint. If not provided, remote signer will be disabled.
     /// This is mutually exclusive with `p2p.sequencer.key`.
     /// This is required if any of the other signer flags are provided.
@@ -262,11 +270,11 @@ impl SignerArgs {
                 {
                     return Err(SignerArgsParseError::PqAndOtherSigner);
                 }
-                let signer = Arc::new(PqSigner::from_seed(scheme, seed.0.0));
                 if self.sequencer_pq_epoch {
+                    let root = Arc::new(self.pq_signer(scheme, seed.0.0, false));
                     return Ok(Some(
                         Arc::new(RotatingEpochSigner::new(
-                            signer,
+                            root,
                             EpochCertificate::BLOCK_DOMAIN,
                             l2_chain_id,
                         ))
@@ -276,7 +284,7 @@ impl SignerArgs {
                 if !scheme.signs_blocks() {
                     return Err(SignerArgsParseError::PqSchemeRequiresEpoch(scheme));
                 }
-                return Ok(Some(signer.into()));
+                return Ok(Some(Arc::new(self.pq_signer(scheme, seed.0.0, true)).into()));
             }
             _ => return Err(SignerArgsParseError::IncompletePqSigner),
         }
@@ -293,6 +301,43 @@ impl SignerArgs {
             (None, Some(signer)) => Ok(Some(signer.into())),
             (None, None) => Ok(None),
         }
+    }
+
+    /// The post-quantum key of `scheme` derived from `seed`. A key that signs each block or
+    /// handshake itself (`direct`) is set up for frequent signing with
+    /// `p2p.pq-sign-threads` ([`PqSigner::from_seed_with_threads`]); a key that only certifies
+    /// epochs signs too rarely to need it. A direct SLH-DSA key signs once at startup to log its
+    /// signing time, as a warning in a build without the `mach205` feature.
+    pub fn pq_signer(&self, scheme: PqScheme, seed: [u8; 32], direct: bool) -> PqSigner {
+        if !direct {
+            return PqSigner::from_seed(scheme, seed);
+        }
+        let sign_threads = self.pq_sign_threads.unwrap_or(PqSigner::DEFAULT_SIGN_THREADS);
+        let started = Instant::now();
+        let signer = PqSigner::from_seed_with_threads(scheme, seed, sign_threads);
+        if !scheme.is_slh_dsa() {
+            return signer;
+        }
+        let setup = started.elapsed();
+        let started = Instant::now();
+        signer.sign(&B256::ZERO);
+        let sign = started.elapsed();
+        if PqSigner::FAST_SLH_DSA {
+            info!(
+                scheme = ?scheme,
+                sign_threads,
+                setup = ?setup,
+                sign = ?sign,
+                "signing SLH-DSA with mach205"
+            );
+        } else {
+            warn!(
+                scheme = ?scheme,
+                sign = ?sign,
+                "signing SLH-DSA with slh-dsa on one thread; build with the mach205 feature to sign faster"
+            );
+        }
+        signer
     }
 
     /// Resolves the sequencer key from either the raw key or the key file.
@@ -437,6 +482,62 @@ mod tests {
             SignerArgs::try_parse_from([&pq[..], &["--p2p.sequencer.pq-epoch"]].concat()).unwrap();
         assert!(args.sequencer_pq_epoch);
         assert!(SignerArgs::try_parse_from(["test", "--p2p.sequencer.pq-epoch"]).is_err());
+    }
+
+    #[test]
+    fn pq_sign_threads_flag_parses_without_a_pq_scheme() {
+        assert_eq!(SignerArgs::try_parse_from(["test"]).unwrap().pq_sign_threads, None);
+        let args = SignerArgs::try_parse_from(["test", "--p2p.pq-sign-threads", "0"]).unwrap();
+        assert_eq!(args.pq_sign_threads, Some(0));
+        assert!(SignerArgs::try_parse_from(["test", "--p2p.pq-sign-threads", "-1"]).is_err());
+        assert!(SignerArgs::try_parse_from(["test", "--p2p.pq-sign-threads", "many"]).is_err());
+    }
+
+    /// Direct SLH-DSA and ML-DSA keys and epoch roots all sign as the same key: the thread count
+    /// changes how a direct SLH-DSA key signs, never what it signs.
+    #[test]
+    fn pq_sign_threads_select_the_signer_without_changing_the_key() {
+        let message = B256::repeat_byte(0xcd);
+        for (name, scheme) in
+            [("slh-dsa-sha2-128f", PqScheme::SlhDsaSha2128f), ("ml-dsa-44", PqScheme::MlDsa44)]
+        {
+            let reference = PqSigner::from_seed(scheme, [1; 32]);
+            for threads in ["1", "3"] {
+                let args = SignerArgs::try_parse_from([
+                    "test",
+                    "--p2p.sequencer.pq-scheme",
+                    name,
+                    "--p2p.sequencer.pq-seed",
+                    SEED,
+                    "--p2p.pq-sign-threads",
+                    threads,
+                ])
+                .unwrap();
+                let Some(BlockSigner::LocalPq(signer)) = args.config(8453).unwrap() else {
+                    panic!("expected a direct PQ signer for {name}");
+                };
+                assert_eq!(signer.public_key(), reference.public_key(), "{name}");
+                assert_eq!(signer.sign(&message), reference.sign(&message), "{name}");
+            }
+        }
+        let epoch = SignerArgs::try_parse_from([
+            "test",
+            "--p2p.sequencer.pq-scheme",
+            "slh-dsa-sha2-128f",
+            "--p2p.sequencer.pq-seed",
+            SEED,
+            "--p2p.sequencer.pq-epoch",
+            "--p2p.pq-sign-threads",
+            "3",
+        ])
+        .unwrap();
+        let Some(BlockSigner::LocalPqEpoch(signer)) = epoch.config(8453).unwrap() else {
+            panic!("expected an epoch signer");
+        };
+        assert_eq!(
+            signer.root().public_key(),
+            PqSigner::from_seed(PqScheme::SlhDsaSha2128f, [1; 32]).public_key()
+        );
     }
 
     #[test]

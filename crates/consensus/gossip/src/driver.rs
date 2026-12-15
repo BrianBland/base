@@ -1466,7 +1466,15 @@ mod tests {
         }
 
         fn identity(scheme: PqScheme, seed: u8) -> Arc<PqPeerIdentity> {
-            Arc::new(PqPeerIdentity::from_seed(scheme, [seed; 32], chain_id()).unwrap())
+            Arc::new(
+                PqPeerIdentity::from_seed(
+                    scheme,
+                    [seed; 32],
+                    chain_id(),
+                    scheme != PqScheme::Falcon512,
+                )
+                .unwrap(),
+            )
         }
 
         fn driver(

@@ -2,9 +2,12 @@
 # Added by `L2_PQ_SEQUENCER_SCHEME=<falcon512|leansphincs|slh-dsa-*|ml-dsa-*|faest-*> just devnet up-single
 # zenith`, which also passes `--p2p.sequencer.pq-seed` to base-builder and names the key's address
 # as the unsafe block signer in genesis. `L2_PQ_SEQUENCER_EPOCH=1` (required for faest-128s/f)
-# signs each block with a certified epoch tree (section 7.1).
+# signs each block with a certified epoch tree (section 7.1). `L2_PQ_SEQUENCER_SIGN_THREADS` (default
+# 8; 0 or 1 = one thread) sets the threads that sign each SLH-DSA block with `mach205`, which the
+# devnet image enables.
 services:
   base-builder:
     environment:
       - BASE_NODE_P2P_SEQUENCER_PQ_SCHEME=${L2_PQ_SEQUENCER_SCHEME:?L2_PQ_SEQUENCER_SCHEME must be set}
       - BASE_NODE_P2P_SEQUENCER_PQ_EPOCH=${L2_PQ_SEQUENCER_EPOCH_ENABLED:-false}
+      - BASE_NODE_P2P_PQ_SIGN_THREADS=${L2_PQ_SEQUENCER_SIGN_THREADS:-8}

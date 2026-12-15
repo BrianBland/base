@@ -2,7 +2,9 @@
 # Added by `L2_PQ_P2P_SCHEME=<falcon512|leansphincs|slh-dsa-*|ml-dsa-*|faest-*> just devnet up-single`: every
 # consensus node derives its peer identity from its seed in devnet-env, secures consensus connections
 # with `/base/pq-transport/1` and advertises the identity in its `"pq"` ENR entry.
-# `L2_PQ_P2P_REQUIRED=1` refuses peers that do not complete `/base/pq-transport/1`. The
+# `L2_PQ_P2P_REQUIRED=1` refuses peers that do not complete `/base/pq-transport/1`.
+# `L2_PQ_P2P_EPOCH=1` (required for faest-128s/f) signs each handshake with a certified epoch tree
+# instead of with the identity key itself. The
 # discovery-only base-bootnode has no consensus TCP transport, so it has no PQ identity.
 services:
   base-builder:
@@ -10,18 +12,22 @@ services:
       - BASE_NODE_P2P_PQ_IDENTITY_SCHEME=${L2_PQ_P2P_SCHEME:?L2_PQ_P2P_SCHEME must be set}
       - BASE_NODE_P2P_PQ_IDENTITY_SEED=${L2_BUILDER_PQ_P2P_SEED}
       - BASE_NODE_P2P_PQ_REQUIRED=${L2_PQ_P2P_REQUIRED_ENABLED:-false}
+      - BASE_NODE_P2P_PQ_IDENTITY_EPOCH=${L2_PQ_P2P_EPOCH_ENABLED:-false}
   base-client:
     environment:
       - BASE_NODE_P2P_PQ_IDENTITY_SCHEME=${L2_PQ_P2P_SCHEME:?L2_PQ_P2P_SCHEME must be set}
       - BASE_NODE_P2P_PQ_IDENTITY_SEED=${L2_CLIENT_PQ_P2P_SEED}
       - BASE_NODE_P2P_PQ_REQUIRED=${L2_PQ_P2P_REQUIRED_ENABLED:-false}
+      - BASE_NODE_P2P_PQ_IDENTITY_EPOCH=${L2_PQ_P2P_EPOCH_ENABLED:-false}
   base-rpc:
     environment:
       - BASE_NODE_P2P_PQ_IDENTITY_SCHEME=${L2_PQ_P2P_SCHEME:?L2_PQ_P2P_SCHEME must be set}
       - BASE_NODE_P2P_PQ_IDENTITY_SEED=${L2_RPC_PQ_P2P_SEED}
       - BASE_NODE_P2P_PQ_REQUIRED=${L2_PQ_P2P_REQUIRED_ENABLED:-false}
+      - BASE_NODE_P2P_PQ_IDENTITY_EPOCH=${L2_PQ_P2P_EPOCH_ENABLED:-false}
   base-shadow-validator:
     environment:
       - BASE_NODE_P2P_PQ_IDENTITY_SCHEME=${L2_PQ_P2P_SCHEME:?L2_PQ_P2P_SCHEME must be set}
       - BASE_NODE_P2P_PQ_IDENTITY_SEED=${L2_SHADOW_VALIDATOR_PQ_P2P_SEED}
       - BASE_NODE_P2P_PQ_REQUIRED=${L2_PQ_P2P_REQUIRED_ENABLED:-false}
+      - BASE_NODE_P2P_PQ_IDENTITY_EPOCH=${L2_PQ_P2P_EPOCH_ENABLED:-false}
