@@ -1,106 +1,115 @@
 # Post-quantum Base prototype: measurements
 
-Every number here was measured on this branch unless it is marked "computed". Sources are linked per section.
-Recommendations that follow from them are in [REPORT.md](REPORT.md).
+Every number here was measured on this branch unless it is marked "computed". Each section names its sources;
+raw outputs are under [`reports/`](reports/). Recommendations that follow from these numbers are in
+[REPORT.md](REPORT.md).
 
 ## Machines and caveats
 
 | Name | Machine | Used for |
 |---|---|---|
-| devbox | AMD Ryzen AI Max+ 395, 16 cores / 32 threads, AVX-512, 125 GiB, Linux | benchmarks, the Docker devnet, load tests, aggregation |
-| Mac | Apple M4 Max, 14 cores, 36 GB, macOS | builder-run benchmarks, the recovery prover, the browser |
+| devbox | AMD Ryzen AI Max+ 395 (Zen 5, AVX-512, SHA-NI), 16 cores / 32 threads, Radeon 8060S (gfx1151, ROCm), 125 GiB, Linux | benchmarks, the Docker devnet, load tests, aggregation |
+| Mac | Apple M4 Max, 14 cores, 36 GB, macOS | benchmarks, the recovery prover, the browser |
 
-- The devbox also runs a live Base mainnet node, and during the load tests another benchmark was running on
-  it. Its 1-minute load average was 2 to 11 for the benchmarks and the aggregation sweep, and higher during
-  the load tests. Treat load-test latencies as indicative.
-- The Mac was heavily loaded throughout (load average 15 to 200). Mac timings are rough; sizes, gas and cycle
+- The devbox also runs a live Base mainnet node. Benchmarks ran at a 1-minute load average of 2 to 21; load
+  tests ran higher because the load generator shares the machine with the devnet. Treat load-test latencies as
+  indicative.
+- The Mac was usually loaded (load average 5 to 60, at times 200). Mac timings are rough; sizes, gas and cycle
   counts do not depend on load.
-- The load generator ran on the devbox itself, next to the devnet it was loading.
+- "Gas by time" is `3,000 × t / t_ECRECOVER` with `ECRECOVER` measured in the same run.
 
-## 1. Signature operations
+## 1. Signature schemes
 
-Criterion, release builds, two runs per machine where a range is shown. Sources:
-`crates/common/pq/benches/pq_signatures.rs` (all schemes, `EpochXmss` and `ML-KEM-768`) and
-`crates/common/precompiles/benches/pq_verify.rs` (precompile entry-point verification, see section 2).
+### Sizes and operation times in Base
 
-| Operation | secp256k1 | Falcon-512 | leanSPHINCS | SLH-DSA-SHA2-128s | P-521 (classical) |
-|---|---|---|---|---|---|
-| Verify, devbox (secp256k1: recover) | 21.8 to 23.1 µs | 7.5 to 7.7 µs | 128.8 to 134.9 µs | 195.2 to 200 µs | 251 to 278 µs (`aws-lc-rs`); 828 µs (RustCrypto `p521`) |
-| Verify, Mac | 17.1 µs | 13.3 µs | 119.4 µs | 524 µs | 218 µs (`aws-lc-rs`); 676 µs (RustCrypto `p521`) |
-| Sign, devbox | 14.6 to 15.3 µs | 129.7 to 135.1 µs | 123.8 to 126.8 ms | 221.1 ms | 886.7 µs (`p521`) |
-| Key generation, devbox | n/a | 2.51 to 2.56 ms | 65.8 to 67.7 ms | 24.8 ms | 399.1 µs (`p521`) |
-| Address from public key, devbox | n/a | 1.6 µs | 0.24 µs | 0.24 µs | 0.24 µs |
-| Signature bytes | 65 | 666 | 7,740 | 7,856 | 132 |
-| Public key bytes in the transaction | 0 (recovered) | 897 (0 once registered) | 32 | 32 | 67 (compressed) |
+Criterion, release build of `base-common-pq` (`crates/common/pq/benches/pq_signatures.rs`) at `a2e10ec63c` on
+the devbox (load 4 to 8); "verify, Mac" is the precompile bench (section 2). These are the implementations
+Base runs: `fn-dsa` 0.4 (Falcon), `lean_sphincs` (leanVM `b813e679`), `slh-dsa` 0.2 (SLH-DSA), `aws-lc-rs`
+(ML-DSA verify, P-521 verify), `fips204` 0.5 (ML-DSA keygen and signing), `faest` 0.3 (FAEST).
 
-- Falcon-512 verification is about 3 times cheaper than recovery on the devbox and only slightly cheaper on
-  the Mac.
-- SLH-DSA-SHA2-128s verification is one fixed signature; its time depends on the signature (section 2).
-- Native builds verify P-521 with `aws-lc-rs` 1.17.3; browser and `no_std` builds use RustCrypto `p521`
-  0.13.3. Both columns are standalone verification of a compressed key.
+| Scheme | Standard | Public key, bytes | Signature, bytes | Key generation | Sign | Verify, devbox | Verify, Mac | Address from key |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| secp256k1 (recover) | SEC 2 | 0 (recovered) | 65 | n/a | 15.0 µs | 22.3 µs | 17.1 µs | n/a |
+| Falcon-512 | FN-DSA draft (FIPS 206 unpublished) | 897 (0 once registered) | 666 | 2.51 ms | 131 µs | 7.6 µs | 13.3 µs | 1.55 µs |
+| ML-DSA-44 | FIPS 204 | 1,312 | 2,420 | 105 µs | 521 µs | 21.4 µs | 12.7 to 14.4 µs | 2.2 µs |
+| ML-DSA-65 | FIPS 204 | 1,952 | 3,309 | 230 µs | 476 µs | 34.1 µs | 21.5 µs | 3.3 µs |
+| ML-DSA-87 | FIPS 204 | 2,592 | 4,627 | 336 µs | 317 µs | 54.7 µs | 35.0 µs | 4.4 µs |
+| SLH-DSA-SHA2-128s | FIPS 205 | 32 | 7,856 | 15.6 ms | 119 ms | 122 µs | 84 µs | 0.24 µs |
+| SLH-DSA-SHA2-128f | FIPS 205 | 32 | 17,088 | 287 µs | 6.70 ms | 397 µs | 233 µs | 0.24 µs |
+| SLH-DSA-SHAKE-128s | FIPS 205 | 32 | 7,856 | 74.3 ms | 544 ms | 538 µs | 315 µs | 0.24 µs |
+| SLH-DSA-SHAKE-128f | FIPS 205 | 32 | 17,088 | 1.16 ms | 26.7 ms | 1.56 ms | 914 µs | 0.24 µs |
+| leanSPHINCS | none (leanVM) | 32 | 7,740 | 67.3 ms | 128 ms | 129 µs | 119 µs | 0.24 µs |
+| FAEST-128s | NIST additional signatures, round 2 | 32 | 4,506 | 0.32 µs | 14.6 ms | 7.81 ms | 12.35 ms | 0.24 µs |
+| FAEST-128f | NIST additional signatures, round 2 | 32 | 5,924 | 0.34 µs | 1.31 ms | 1.29 ms | 3.25 ms | 0.24 µs |
+| P-521 (classical) | FIPS 186-5 | 67 (compressed) | 132 | 399 µs | 890 µs | 244 µs | 218 µs | 0.24 µs |
 
-Consensus epoch-tree signing (`EpochXmss`, 1,024 SHA-256 WOTS+ leaves certified by a stateless root key, [SPEC section 7.1](SPEC.md#71-certified-ephemeral-xmss-epoch-trees-scheme_id--0x10)) and `ML-KEM-768` (`aws-lc-rs`, [SPEC section 7.2](SPEC.md#72-post-quantum-consensus-p2p-basepq-transport1-and-enr-locator)):
+- **Signing with `mach205`.** The SLH-DSA rows sign with `slh-dsa`. With the opt-in `mach205` feature (the
+  owner's experimental FIPS 205 signer, `b2c2cb1`, unaudited, not hardened against timing side channels) Base
+  signs the same bytes much faster; see the implementation matrix below and section 5.
+- **ML-DSA signing uses `fips204`**, which is about ten times slower than `aws-lc-rs` (48 µs) because Base signs
+  deterministically from a seed in `no_std` builds. Verification uses `aws-lc-rs`, cross-checked against
+  `fips204` and NIST ACVP vectors.
+- **SLH-DSA verification time depends on the signature** (section 2); these are one fixed signature each.
+- **FAEST verification is slow.** It is 60 to 350 times slower than ML-DSA and in the builder it caps
+  throughput (section 6). `faest` has no SIMD path on Apple Silicon, so the Mac is 1.6 to 2.5 times slower than
+  the devbox.
+- P-521 verifies with `aws-lc-rs` in native builds and RustCrypto `p521` 0.13 (828 µs devbox, 676 µs Mac) in
+  browser and `no_std` builds.
 
-| Primitive / operation | devbox | Mac | Wire bytes |
-|---|---|---|---|
-| `EpochXmss` build 1,024-leaf tree (off critical path) | 89.2 ms | 251 ms | 32 B `epoch_root` + 32 B `pub_seed` |
-| `EpochXmss` sign (Falcon-512 / leanSPHINCS / SLH-DSA root) | 46.4 / 46.4 / 46.6 µs | 129 / 129 / 135 µs | 4,144 / 10,353 / 10,469 B (incl. cert) |
-| `EpochXmss` verify, certificate cached in LRU | 45.5 / 55.4 / 55.2 µs | 125 / 131 / 139 µs | — |
-| `EpochXmss` verify, uncached (first block of epoch) | 50.9 / 170.5 / 231.3 µs | 136 / 209 / 663 µs | — |
-| `ML-KEM-768` keygen / encapsulate / decapsulate | 11.3 / 11.1 / 12.8 µs | 10.5 / 10.4 / 9.0 µs | 1,184 B `ek`, 1,088 B `ct`, 32 B secret |
+### Implementation matrix
 
-### Signature crate matrix
+Every Rust implementation of each scheme in the `pqsig-matrix` harness (raw rows and per-run markdown:
+[`reports/pqsig-matrix/`](reports/pqsig-matrix/)). Single-threaded unless noted. "default" is how Base release
+binaries are built (no `target-cpu`); "native" adds `-C target-cpu=native`. Devbox `THREADS=28` for `mach205`
+and FAEST rows (load 4 to 20), `THREADS=16` for the rest (load 1.8 to 4.1); Mac with `sha2`/`sha3` `asm`
+features (load 5 to 60). Before timing, every implementation of a standard verified every other's signatures;
+PQClean/liboqs SPHINCS+ r3.1 and Falcon round 3 are not wire-compatible with FIPS 205 / `fn-dsa` and appear only
+in the raw rows. Gas by time is the devbox default build; `fips205` rows are from the earlier run (`ECRECOVER` 21.8 µs), the rest from the `b2c2cb1` run (22.5 µs).
 
-Every Rust implementation of each scheme, single-threaded unless noted, in the `pqsig-matrix` harness
-(raw rows: [`reports/pqsig-matrix/`](reports/pqsig-matrix/)). Devbox: 32-thread Ryzen AI MAX+ 395 (Zen 5,
-AVX-512 + SHA-NI), load 1.8–4.1, `THREADS=16`. "default" is how Base release binaries are built today (no
-`target-cpu`); "native" adds `-C target-cpu=native`. Mac: Apple M4 Max, `-C target-cpu=native` plus the `sha2`/`sha3`
-`asm` features, load 7.5–15. Gas is `3,000 × t_verify / t_ECRECOVER` on the devbox default build (`ECRECOVER`
-21.8 µs); it is a time ratio, not the worst-case-chain price adopted for `0x…0203`. Before timing, every
-implementation of a standard verified every other's signatures; PQClean/liboqs SPHINCS+ r3.1 and Falcon
-round 3 are not wire-compatible with FIPS 205 / `fn-dsa` and are omitted here (they are in the raw rows).
-`mach205` `ada2cd4` rows come from a later run: devbox `THREADS=28`, load 1.2–3.7; Mac `THREADS=14`, load 4.7–11.5.
-
-| Scheme | Implementation | Sign p50, devbox default / native | Verify p50, devbox default / native | Sign / verify p50, Mac | Gas by time |
+| Scheme | Implementation | Sign, devbox default / native | Verify, devbox default / native | Sign / verify, Mac | Gas by time |
 |---|---|---|---|---|---:|
-| SLH-DSA-SHA2-128s | `fips205` 0.5.0 (Base before `651c902323`) | 198 / 192 ms | 186 / 193 µs | 122 ms / 121 µs (533 ms / 528 µs without `sha2/asm`) | 25,564 |
-| SLH-DSA-SHA2-128s | `slh-dsa` 0.2.0 (Base verify and default signing) | **111** / 120 ms | **106** / 116 µs | 81 ms / 78 µs | 14,542 |
-| SLH-DSA-SHA2-128s | `mach205` `ada2cd4`, 1 thread | **22.0** / 20.8 ms | **33.8** / 30.4 µs | 34.2 ms / 36.6 µs | 4,494 |
-| SLH-DSA-SHA2-128s | `mach205`, 28 threads (Mac 14) / + top tree / + depth-2 cache | 1.16 / 1.03 / **0.91** ms | 33.5 µs | 3.43 / 3.66 / 2.84 ms | — |
-| SLH-DSA-SHA2-128s | `mach205`, Metal GPU + 10 threads / + depth-2 cache / batch 16 per sig | — | — | 1.23 / **0.83** / 0.82 ms | — |
-| SLH-DSA-SHA2-128f | `fips205` / `slh-dsa` / `mach205` 1 thread | 9.41 / 5.24 / 1.12 ms | 546 / 338 / 88.9 µs | 5.80 / 4.18 / 1.66 ms; 360 / 248 / 110 µs | 75,233 / 46,551 / 11,825 |
-| SLH-DSA-SHA2-128f | `mach205`, 28 threads / + depth-5 cache | 85 / 75 µs | 90 µs | 388 / 342 µs | — |
-| SLH-DSA-SHAKE-128s | `fips205` / `slh-dsa` | 990 / 555 ms (native 1,322 / 896) | 1,008 / 536 µs | 652 / 322 ms; 735 / 303 µs | 138,884 / 73,794 |
-| SLH-DSA-SHAKE-128s | `mach205` 1 thread / 28 threads + depth-2 cache / Metal GPU + top tree | 65.3 ms / 2.71 ms / — | 113 µs | 118 ms / 12.7 ms / 2.16 ms; 132 µs | 15,022 |
-| SLH-DSA-SHAKE-128f | `fips205` / `slh-dsa` | 47.0 / 26.8 ms | 2,738 / 1,585 µs | 30.8 / 15.4 ms; 1,770 / 884 µs | 377,155 / 218,240 |
-| SLH-DSA-SHAKE-128f | `mach205` 1 thread / 28 threads + depth-5 cache | 3.36 ms / 210 µs | 237 µs | 5.79 ms / 796 µs; 365 µs | 31,453 |
-| ML-DSA-44 | `aws-lc-rs` 1.19.0 | 48.5 / 48.4 µs | 17.3 / 16.9 µs | 34.9 / 12.3 µs | 2,386 |
+| SLH-DSA-SHA2-128s | `fips205` 0.5.0 | 198 / 192 ms | 186 / 193 µs | 122 ms / 121 µs | 25,564 |
+| SLH-DSA-SHA2-128s | `slh-dsa` 0.2.0 (Base) | 113 / 130 ms | 110 / 123 µs | 92 ms / 79 µs | 14,620 |
+| SLH-DSA-SHA2-128s | `mach205` `b2c2cb1`, 1 thread | **13.9** / 13.9 ms | **23.5** / 23.4 µs | 34.6 ms / 37.7 µs | 3,133 |
+| SLH-DSA-SHA2-128s | `mach205`, 28 threads (Mac 14) / + top tree / + depth-2 cache | 1.07 / 0.94 / **0.86** ms | 23.4 µs | 6.36 / 4.17 / 2.95 ms | — |
+| SLH-DSA-SHA2-128s | `mach205`, GPU (ROCm + 24 threads / Metal + 10) / + depth-2 cache / batch 16 per signature | 0.59 / 0.51 / **0.50** ms | — | 1.04 / 0.91 / 0.86 ms | — |
+| SLH-DSA-SHA2-128f | `fips205` / `slh-dsa` / `mach205` 1 thread | 9.41 / 5.46 / 0.78 ms | 546 / 345 / 67.7 µs | 5.80 / 3.99 / 1.72 ms; 358 / 254 / 113 µs | 75,233 / 46,053 / 9,027 |
+| SLH-DSA-SHA2-128f | `mach205`, 28 threads + depth-5 cache / GPU batch 16 per signature | 74 / 42 µs | 67.9 / 65.1 µs | 578 µs / — | — |
+| SLH-DSA-SHAKE-128s | `fips205` / `slh-dsa` / `mach205` 1 thread | 990 / 564 / 51.4 ms | 1,008 / 536 / 69.4 µs | 653 / 320 / 119 ms; 665 / 304 / 131 µs | 138,884 / 71,480 / 9,253 |
+| SLH-DSA-SHAKE-128s | `mach205`, 28 threads + depth-2 cache / GPU + depth-2 cache | 2.67 / 1.56 ms | 68.3 µs | 11.5 / 2.15 ms | — |
+| SLH-DSA-SHAKE-128f | `fips205` / `slh-dsa` / `mach205` 1 thread | 47.0 / 27.2 / 2.52 ms | 2,738 / 1,627 / 185 µs | 31.0 / 15.8 / 5.72 ms; 1,786 / 910 / 365 µs | 377,155 / 216,947 / 24,613 |
+| SLH-DSA-SHAKE-128f | `mach205`, 28 threads + depth-5 cache / GPU batch 16 per signature | 198 / 130 µs | 182 µs | 793 µs / — | — |
+| ML-DSA-44 | `aws-lc-rs` 1.19.0 (Base verify) | 48.5 / 48.4 µs | 17.3 / 16.9 µs | 34.9 / 12.3 µs | 2,386 |
 | ML-DSA-44 | `libcrux-ml-dsa` 0.0.13 (`simd256` / `simd128`) | 48.9 / **30.8** µs | 23.7 / **13.6** µs | 65.2 / 22.0 µs | 3,258 |
 | ML-DSA-44 | `pqcrypto-mldsa` 0.1.2 (PQClean AVX2 / NEON) | **31.6** / 31.8 µs | **14.9** / 15.2 µs | 42.3 / 16.1 µs | 2,057 |
-| ML-DSA-44 | `fips204` 0.5.0 / `ml-dsa` 0.1.3 | 245 / 224 µs (native 103 / 126) | 72.5 / 65.8 µs (native 51.7 / 62.3) | 117 / 117 µs; 45.4 / 37.7 µs | 9,991 / 9,057 |
+| ML-DSA-44 | `fips204` 0.5.0 (Base signing) / `ml-dsa` 0.1.3 | 245 / 224 µs (native 103 / 126) | 72.5 / 65.8 µs (native 51.7 / 62.3) | 117 / 117 µs; 45.4 / 37.7 µs | 9,991 / 9,057 |
 | ML-DSA-65 | `aws-lc-rs` / `libcrux` / `pqcrypto` | 74.9 / 84.8 / 54.4 µs (native libcrux 55.1) | 27.7 / 40.1 / 24.3 µs (native libcrux 20.5) | 54.5 / 113 / 71.0 µs; 20.4 / 36.3 / 26.7 µs | 3,813 / 5,524 / 3,342 |
 | ML-DSA-87 | `aws-lc-rs` / `libcrux` / `pqcrypto` | 96.6 / 110 / 66.6 µs (native libcrux 72.4) | 44.1 / 65.1 / 37.8 µs (native libcrux 31.4) | 73.7 / 143 / 88.8 µs; 34.2 / 59.0 / 43.5 µs | 6,077 / 8,961 / 5,212 |
+| FAEST-128s / -EM-128s | `faest` 0.3.0 (Base) | 7.58 / 8.49 ms; EM 6.46 / 6.17 ms | 6.05 / 5.57 ms; EM 4.87 / 4.25 ms | 14.0 / 12.2 ms; EM 8.25 / 6.85 ms | 816,160 |
+| FAEST-128f / -EM-128f | `faest` 0.3.0 (Base) | 1.21 / 1.25 ms; EM 0.97 / 1.01 ms | 1.05 / 1.06 ms; EM 0.85 / 0.81 ms | 3.95 / 3.21 ms; EM 2.94 / 2.28 ms | 141,128 |
 | Falcon-512 | `fn-dsa` 0.4.0 (Base; runtime AVX2) | 127 / 119 µs | 10.1 / 9.6 µs | 110 µs / 14.0 µs | 1,391 |
-| leanSPHINCS | `lean_sphincs` leanVM `b813e67` | 128 / **101** ms | 125 / **103** µs | 88 ms / 86.5 µs | 17,273 |
+| leanSPHINCS | `lean_sphincs` leanVM `b813e67` (Base) | 128 / **101** ms | 125 / **103** µs | 88 ms / 86.5 µs | 17,273 |
 
-- **SLH-DSA-SHA2-128s:** `slh-dsa` 0.2 signs and verifies **1.76–1.78× faster** than `fips205` on the devbox and
-  1.5× on the Mac, and produces byte-identical keys and deterministic signatures. `mach205` `ada2cd4` (runtime
-  AVX-512 + SHA-NI on x86, ARMv8 SHA-2/SHA-3 + Metal on Apple) is **5.0× faster than `slh-dsa` single-threaded on
-  the devbox** (22.0 ms sign, 33.8 µs verify, 4,494 gas by time), signs in 0.91 ms on 28 devbox threads and
-  0.83 ms with the M4 Max GPU, and verifies within 1.6× of `ECRECOVER`. Every `mach205` mode interoperates with
-  `fips205` and `slh-dsa`. The `5afbfa0` release measured earlier ran 77 ms / 78 µs on the devbox.
-- **`fips205` needs `sha2/asm` on aarch64**: without it, `sha2` 0.10 uses software SHA-256 there (4.3× slower). On
-  x86 `sha2` detects SHA-NI at runtime, so the `asm` feature changes nothing.
-- **`-C target-cpu=native` is not a free win on Zen 5.** It speeds up compile-time-SIMD code (`fips204` 2.4×,
-  `libcrux-ml-dsa` 1.6× because `simd256` only engages when AVX2 is enabled at compile time, leanSPHINCS 1.27×)
-  but slows hash-bound SLH-DSA (`slh-dsa` SHA2 8%, SHAKE 61%; `fips205` SHAKE 34%). Runtime-dispatching crates
-  (`aws-lc-rs`, `pqcrypto-*`, `fn-dsa`, `sha2`) are unaffected. On the Mac the default target already enables NEON,
-  SHA-2 and SHA-3, so it has no effect.
-- **ML-DSA:** `pqcrypto-mldsa` (PQClean AVX2) and `aws-lc-rs` are fastest in a default build (≤ 17.3 µs verify for
-  ML-DSA-44, under `ECRECOVER`); `libcrux-ml-dsa` leads only with `target-cpu=native`. `aws-lc-rs` is the one
-  backed by a FIPS 140-3 validated module.
-- **Falcon-512:** no faster implementation exists in Base's format; `fn-dsa` 0.4 is the only crate implementing the
-  pre-standard FN-DSA encoding (FIPS 206 is unpublished), and PQClean/liboqs Falcon round 3 sign at the same speed.
+Distinct-key batch verification with `mach205` (`verify_batch`, devbox 28 threads / Mac 14 threads, batch of
+256): 1.9 / 4.3 µs per SLH-DSA-SHA2-128s signature, 5.7 / 11.2 µs SHA2-128f, 4.1 / 18.9 µs SHAKE-128s. The ROCm
+batch verifier matched the CPU one; the GPU adds nothing to verification.
+
+- **`mach205` is the fastest SLH-DSA implementation measured, by a wide margin.** Single-threaded on the
+  devbox it signs SHA2-128s 8.1 times faster than `slh-dsa` and verifies 4.7 times faster (23.5 µs, level with
+  `ECRECOVER`); with threads and a cached hypertree it signs in 0.86 ms, and with the ROCm GPU in 0.50 ms.
+  Every `mach205` mode produced byte-identical FIPS 205 signatures. Its earlier releases measured 77 ms
+  (`5afbfa0`) and 22.0 ms (`ada2cd4`) single-threaded on the devbox.
+- **`slh-dsa` 0.2 is the fastest audited-lineage FIPS 205 crate**: about 1.7 to 1.8 times faster than `fips205`,
+  byte-identical output. Base verifies with it.
+- **`-C target-cpu=native` is not a free win on Zen 5.** It speeds compile-time-SIMD code (`fips204` 2.4×,
+  `libcrux-ml-dsa` 1.6×, leanSPHINCS 1.27×) but slows hash-bound `slh-dsa` (SHA2 8 to 15%, SHAKE 60%).
+  Runtime-dispatching crates (`aws-lc-rs`, `pqcrypto-*`, `fn-dsa`, `mach205`, `sha2`) are unaffected.
+- **`fips205` needs `sha2/asm` on aarch64**; without it SHA-256 is software (4.3× slower).
+- **ML-DSA:** `pqcrypto-mldsa` and `aws-lc-rs` are fastest in a default build; `aws-lc-rs` is backed by a
+  FIPS 140-3 validated module. **Falcon-512:** `fn-dsa` 0.4 is the only crate in Base's (pre-FIPS 206) format.
+- **FAEST:** `faest` is the FAEST team's implementation of the round-2 specification and passes its NIST KATs.
+  The EM (Even-Mansour) variants are 15 to 25% faster with smaller signatures (3,906 / 5,060 bytes); Base
+  implements the AES variants only.
 
 In a browser (WebAssembly build of the same crates, headless Chrome on the Mac, one sample each):
 
@@ -115,62 +124,74 @@ Falcon-512 + SLH-DSA-SHA2-128s in 697 ms ([devnet run](reports/devnet-e2e-all-sc
 
 <a id="2-verify-precompiles-and-suggested-gas"></a>
 
-## 2. Verify precompiles and adopted gas
+## 2. Gas
 
-Criterion on the precompile entry point with valid inputs, `ECRECOVER` measured in the same runs. Gas by
-time is `3,000 × t / t_ECRECOVER`. Source: `crates/common/precompiles/benches/pq_verify.rs`.
+### Verify precompiles
 
-### Precompile verification and adopted gas
+Criterion on the precompile entry point with valid inputs (`crates/common/precompiles/benches/pq_verify.rs`):
+devbox at `a2e10ec63c`, two runs at load 5 to 21 (`ECRECOVER` 22.4 to 22.7 µs); Mac at the commits that added
+each scheme (`ECRECOVER` 16.3 µs). Prices follow the slower machine and never go below `ECRECOVER`.
 
-| Precompile | devbox | Mac | Gas by time, devbox | Gas by time, Mac | Adopted gas |
-|---|---|---|---|---|---|
-| `ECRECOVER` | 22.8 to 23.9 µs | 16.3 to 19.5 µs | 3,000 | 3,000 | 3,000 (existing) |
-| `P256VERIFY` | 131.9 to 133.1 µs | 172.6 µs | n/a | n/a | 6,900 (existing) |
-| Falcon-512 (`0x…0201`) | 7.59 to 7.63 µs | 20.9 µs | 985 | 3,220 | **3,000** |
-| leanSPHINCS (`0x…0202`) | 128.5 to 130.9 µs | 87.7 to 100.4 µs | 16,800 to 17,200 | 15,450 to 16,100 | **17,000** |
-| SLH-DSA-SHA2-128s (`0x…0203`), one fixed signature | 198 to 200 µs | 524 µs | 26,200 | 96,100 | |
-| SLH-DSA-SHA2-128s (`0x…0203`), worst case (computed) | | | 46,700 | 171,400 | **175,000** |
-| P-521 (`0x…0205`, `aws-lc-rs`) | 252 to 254 µs | 216 to 217 µs | 31,600 to 32,700 | 39,500 to 39,900 | **40,000** |
+| Precompile | Address | Devbox | Mac | Gas by time, devbox | Gas by time, Mac | Worst-case factor | Adopted gas |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `ECRECOVER` | `0x…0001` | 22.4 to 22.7 µs | 16.3 to 19.5 µs | 3,000 | 3,000 | — | 3,000 (existing) |
+| `P256VERIFY` | `0x…0100` | 131.7 to 131.8 µs | 172.6 µs | 17,500 | 31,800 | — | 6,900 (existing) |
+| Falcon-512 | `0x…0201` | 7.63 to 7.66 µs | 20.9 µs | 1,015 | 3,220 | — | **3,000** |
+| leanSPHINCS | `0x…0202` | 128.7 to 129.1 µs | 87.7 to 100.4 µs | 17,100 | 15,450 to 16,100 | not checked | **17,000** |
+| SLH-DSA-SHA2-128s | `0x…0203` | 121.7 to 123.0 µs | 84 µs | 16,200 | 15,460 | 1.78 (+2%) | **30,000** |
+| P-521 | `0x…0205` | 246.9 to 248.1 µs | 216 to 217 µs | 32,800 | 39,500 to 39,900 | — | **40,000** |
+| ML-DSA-44 | `0x…0206` | 21.4 to 21.6 µs | 12.7 to 14.4 µs | 2,850 | 2,650 | — | **3,000** |
+| ML-DSA-65 | `0x…0207` | 34.3 to 34.7 µs | 21.5 µs | 4,580 | 3,960 | — | **5,000** |
+| ML-DSA-87 | `0x…0208` | 54.5 to 55.1 µs | 35.0 µs | 7,270 | 6,440 | — | **8,000** |
+| SLH-DSA-SHA2-128f | `0x…0209` | 400.2 to 401.1 µs | 233 µs | 53,200 | 42,800 | 1.84 (+2%) | **100,000** |
+| SLH-DSA-SHAKE-128s | `0x…020a` | 538.8 to 543.6 µs | 315 µs | 71,800 | 58,000 | 1.78 (+2%) | **131,000** |
+| SLH-DSA-SHAKE-128f | `0x…020b` | 1.552 to 1.569 ms | 914 µs | 207,000 | 168,200 | 1.84 (+2%) | **390,000** |
+| FAEST-128s | `0x…020c` | 7.72 to 7.73 ms | 12.35 ms | 1,025,600 | 2,273,000 | — | **2,273,000** |
+| FAEST-128f | `0x…020d` | 1.283 to 1.298 ms | 3.25 ms | 171,200 | 599,000 | — | **599,000** |
 
-- **Prices follow the slower machine.** Falcon-512 stays at `ECRECOVER` parity: about 1,000 would be
-  justified on the devbox alone. By the `P256VERIFY` precedent (6,900 for the time leanSPHINCS takes)
-  leanSPHINCS would be about 6,800 and Falcon-512 about 400; the `ECRECOVER` anchor is the conservative one.
-- **SLH-DSA worst case, a factor of 1.78.** Verification walks 35 hash chains at each of 7 layers, and how
-  far it walks depends on the data: about 270 chain hashes per layer on average and at most 510. With the
-  fixed hashes that is about 2,143 hashes on average and 3,823 at most, a factor of 1.78 applied to the
-  measured time. It is computed, not measured: reaching it needs hash outputs nobody can choose, but an
-  invalid signature can be ground part of the way there and the precompile does the work before it fails.
-  The adopted price adds about 2% for not knowing where the one benchmarked signature sits around the
-  average. SLH-DSA is 2.6 times slower on the Mac than on the devbox, the reverse of leanSPHINCS; not
-  investigated.
-- **P-521 verifier.** `aws-lc-rs` 1.17.3 replaced RustCrypto `p521` on native builds (828 µs to 252 µs
-  standalone on the devbox; OpenSSL 3.6 / 4.0 was also tested at 305 µs). The same accept and reject rules
-  are enforced before either library is called, and the two are compared on Wycheproof vectors and on
-  mutated generated signatures.
-- Whether leanSPHINCS verification time depends on the data was not checked.
-- Keccak-256 of the precompile inputs, for scale: 2.66 to 2.69 µs for 1,595 bytes and 12.7 to 12.9 µs for
-  7,804 bytes on the devbox.
+- **SLH-DSA worst case.** Verification walks WOTS+ hash chains whose length depends on the data: for the 128s
+  sets about 2,143 hashes on average and 3,823 at most (factor 1.78), for the 128f sets about 6,260 and 11,540
+  (1.84). The factor is computed, not measured; an invalid signature can be ground part of the way there and the
+  precompile does the work before failing. 2% more covers where the one benchmarked signature sits.
+- **SLH-DSA-SHA2-128s dropped from 175,000 to 30,000** when Base moved from `fips205` (524 µs on the Mac) to
+  `slh-dsa` (84 µs). With `mach205` as the verifier it would be about 6,000.
+- **Falcon-512** stays at `ECRECOVER` parity (about 1,000 is justified on the devbox alone); by the `P256VERIFY`
+  precedent leanSPHINCS would be about 6,800.
+- **FAEST is priced from the Mac**, where `faest` has no SIMD path; the devbox alone would justify 1,026,000 and
+  171,000.
+- `eth_estimateGas` of a bare call to each precompile is dominated by calldata: 84,274 (Falcon-512, 1,595 bytes),
+  171,972 / 233,648 / 312,801 (ML-DSA-44/65/87), 339,652 (SLH-DSA-SHA2-128s), 334,915 (leanSPHINCS), 710,684
+  (SLH-DSA 128f sets, 17,152 bytes), 2,386,082 / 720,382 (FAEST-128s/f), 65,090 (P-521).
 
-### Transaction authentication intrinsic gas
+### Transaction authentication
 
-Transaction authentication ([SPEC section 3](SPEC.md#intrinsic-gas)) charges the scheme's verification gas,
-2,100, and 16 gas per byte of the auth blob. The per-byte charge dominates.
+Authentication ([SPEC section 3](SPEC.md#intrinsic-gas)) charges the scheme's verification gas, 2,100 for the
+account read, and 16 gas per byte of the auth blob (20-byte authenticator, key, signature). The per-byte charge
+dominates every scheme except FAEST and the SLH-DSA 128f/SHAKE sets.
 
 | Authentication | Auth blob bytes | Verification | Reads | Per-byte charge | Total | Against secp256k1 |
-|---|---|---|---|---|---|---|
+|---|---:|---:|---|---:|---:|---:|
 | secp256k1 | 65 (not metered) | 3,000 | 2,100 | 0 | 5,100 | 1× |
-| Falcon-512, full form | 1,583 | 3,000 | 2,100 | 25,328 | 30,428 | 6.0× |
 | Falcon-512, registered key | 686 | 3,000 | 2,100 + 2,700 key load | 10,976 | 18,776 | 3.7× |
-| leanSPHINCS | 7,792 | 17,000 | 2,100 | 124,672 | 143,772 | 28× |
-| SLH-DSA-SHA2-128s | 7,908 | 175,000 | 2,100 | 126,528 | 303,628 | 60× |
+| Falcon-512, full form | 1,583 | 3,000 | 2,100 | 25,328 | 30,428 | 6.0× |
 | P-521 (classical) | 219 | 40,000 | 2,100 | 3,504 | 45,604 | 8.9× |
+| ML-DSA-44 | 3,752 | 3,000 | 2,100 | 60,032 | 65,132 | 12.8× |
+| ML-DSA-65 | 5,281 | 5,000 | 2,100 | 84,496 | 91,596 | 18.0× |
+| ML-DSA-87 | 7,239 | 8,000 | 2,100 | 115,824 | 125,924 | 24.7× |
+| leanSPHINCS | 7,792 | 17,000 | 2,100 | 124,672 | 143,772 | 28× |
+| SLH-DSA-SHA2-128s | 7,908 | 30,000 | 2,100 | 126,528 | 158,628 | 31× |
+| SLH-DSA-SHAKE-128s | 7,908 | 131,000 | 2,100 | 126,528 | 259,628 | 51× |
+| SLH-DSA-SHA2-128f | 17,140 | 100,000 | 2,100 | 274,240 | 376,340 | 74× |
+| SLH-DSA-SHAKE-128f | 17,140 | 390,000 | 2,100 | 274,240 | 666,340 | 131× |
+| FAEST-128f | 5,976 | 599,000 | 2,100 | 95,616 | 696,716 | 137× |
+| FAEST-128s | 4,558 | 2,273,000 | 2,100 | 72,928 | 2,348,028 | 460× |
 | 2-of-2, secp256k1 + Falcon-512 | 1,763 | 6,000 | 4,200 | 28,208 | 38,408 | 7.5× |
 | 2-of-2, secp256k1 + leanSPHINCS | 7,972 | 20,000 | 4,200 | 127,552 | 151,752 | 30× |
 
 Configurable accounts pay one more cold storage read (2,100), of the stored configuration hash, and 20,000
 more at configuration version 0.
 
-Stateful and proof operations:
+### Stateful and proof operations
 
 | Operation | Measured | Adopted gas |
 |---|---|---|
@@ -182,204 +203,160 @@ Stateful and proof operations:
 
 ## 3. Transactions on the devnet
 
-Receipts from `base-pq e2e` and `base-pq tripwire` on the Docker devnet (release build, 200 ms blocks, `leanSPHINCS` `EpochXmss` sequencer and required `/base/pq-transport/1` P2P at `0f13ce435d`, after final gas repricing). The system-owner row (†) is from the earlier [Falcon-512 sequencer run](reports/devnet-e2e-falcon-sequencer.md) before repricing (`leanSPHINCS` verify at 6,000). Base bills the declared gas limit, so `gas_used` reflects the runner's Tightly estimated gas limit.
+Receipts from `base-pq e2e` on the Docker devnet at `1cfb257e36` (release build, 200 ms blocks, SLH-DSA-SHA2-128s
+sequencer signing directly with `mach205`, required `/base/pq-transport/1` with direct SLH-DSA identities, PQ
+system addresses): **117 of 117 steps passed** ([report](reports/devnet-e2e-nist-schemes.md)). Rows marked † are
+from the earlier [Phase 4 run](reports/devnet-e2e-phase4.md) and [Falcon-512 sequencer run](reports/devnet-e2e-falcon-sequencer.md).
+Base bills the declared gas limit, so gas used reflects the runner's tight gas limit.
 
-| Operation | Gas used | Transaction bytes | Auth bytes |
-|---|---|---|---|
-| EIP-1559 transfer | 25,200 | 112 | 65 |
-| Base transaction, bare secp256k1 | 26,820 | 122 | 65 |
-| Falcon-512 transfer, full form | 52,148 | 1,662 | 1,583 |
-| Falcon-512 transfer, registered key | 40,496 | 765 | 686 |
-| Falcon-512 key registration | 265,172 | 2,699 | 1,583 |
-| leanSPHINCS transfer | 165,492 | 7,872 | 7,792 |
-| SLH-DSA-SHA2-128s transfer | 325,348 | 7,988 | 7,908 |
-| P-521 transfer | 67,324 | 298 | 219 |
-| secp256k1 sender, Falcon-512 payer | 59,848 | 1,728 | 65 + 1,583 |
-| secp256k1 sender, Falcon-512 payer, registered key | 48,196 | 831 | 65 + 686 |
-| secp256k1 sender, leanSPHINCS payer | 173,192 | 7,937 | 65 + 7,792 |
-| secp256k1 sender, SLH-DSA-SHA2-128s payer | 333,048 | 8,053 | 65 + 7,908 |
-| secp256k1 sender, P-521 payer | 75,024 | 363 | 65 + 219 |
-| Native 2-of-2 transfer, secp256k1 + Falcon-512 | 60,128 | 1,842 | 1,763 |
-| Native 2-of-2 transfer, secp256k1 + Falcon-512, first (stores the configuration hash) | 80,128 | 1,843 | 1,763 |
+| Transaction | Sender alone: gas / bytes | secp256k1 sender, PQ payer: gas / bytes | Auth bytes |
+|---|---|---|---:|
+| EIP-1559 transfer | 25,200 / 112 | — | 65 |
+| Base transaction, bare secp256k1 | 26,820 / 122 | — | 65 |
+| Falcon-512, registered key | 40,496 / 765 | 48,196 / 831 | 686 |
+| Falcon-512, full form | 52,148 / 1,662 | 59,848 / 1,728 | 1,583 |
+| P-521 (classical) | 67,324 / 298 | 75,024 / 363 | 219 |
+| ML-DSA-44 | 86,852 / 3,832 | 94,552 / 3,897 | 3,752 |
+| ML-DSA-65 | 113,316 / 5,361 | 121,016 / 5,426 | 5,281 |
+| ML-DSA-87 | 147,644 / 7,319 | 155,344 / 7,384 | 7,239 |
+| leanSPHINCS | 165,492 / 7,872 | 173,192 / 7,937 | 7,792 |
+| SLH-DSA-SHA2-128s | 180,348 / 7,988 | 188,048 / 8,053 | 7,908 |
+| SLH-DSA-SHAKE-128s | 281,348 / 7,988 | 289,048 / 8,053 | 7,908 |
+| SLH-DSA-SHA2-128f | 398,060 / 17,220 | 405,760 / 17,285 | 17,140 |
+| SLH-DSA-SHAKE-128f | 688,060 / 17,220 | 695,760 / 17,285 | 17,140 |
+| FAEST-128f | 718,436 / 6,056 | 726,136 / 6,121 | 5,976 |
+| FAEST-128s | 2,369,748 / 4,638 | 2,377,448 / 4,703 | 4,558 |
+
+| Account operation | Gas used | Transaction bytes | Auth bytes |
+|---|---:|---:|---:|
+| Falcon-512 key registration | 265,160 | 2,699 | 1,583 |
+| Native 2-of-2 transfer, secp256k1 + Falcon-512 (first / subsequent) | 80,128 / 60,128 | 1,843 | 1,763 |
 | Native 2-of-2 `updateConfig`, secp256k1 + Falcon-512 | 126,564 | 2,239 | 1,763 |
 | Native 2-of-2 transfer, secp256k1 + leanSPHINCS (first / subsequent) | 193,472 / 173,472 | 8,052 | 7,972 |
-| Native 2-of-2 `updateConfig`, secp256k1 + leanSPHINCS | 239,908 | 8,448 | 7,972 |
-| 2-of-3 (Falcon-512, SLH-DSA, P-521), Falcon-512 + P-521 | 119,976 | 2,021 | 1941 |
-| 2-of-3, Falcon-512 + SLH-DSA-SHA2-128s | 378,016 | 9,711 | 9,631 |
-| 2-of-3, SLH-DSA-SHA2-128s + P-521 | 393,176 | 8,346 | 8,266 |
+| Native 2-of-2 `updateConfig`, secp256k1 + leanSPHINCS | 239,896 | 8,448 | 7,972 |
+| 2-of-3 (Falcon-512, SLH-DSA-SHA2-128s, P-521), Falcon-512 + P-521 | 119,976 | 2,021 | 1,941 |
+| 2-of-3, Falcon-512 + SLH-DSA-SHA2-128s | 233,016 | 9,711 | 9,631 |
+| 2-of-3, SLH-DSA-SHA2-128s + P-521 | 248,176 | 8,346 | 8,266 |
 | Weighted 2-1-1 account, heavy owner alone | 52,104 | 277 | 199 |
 | Solidity 2-of-2 deployment | 946,088 | 4,249 | n/a |
-| Solidity 2-of-2 `execute`, Falcon-512 | 116,271 | 2,136 | n/a |
-| Solidity 2-of-2 `execute`, leanSPHINCS | 409,760 | 8,312 | n/a |
-| `ActivationRegistry.activate(Secp256k1Tripwire)`, leanSPHINCS admin | 259,228 | 7,911 | 7,792 |
+| Solidity 2-of-2 `execute`, Falcon-512 / leanSPHINCS | 116,214 / 410,158 | 2,136 / 8,312 | n/a |
+| `ActivationRegistry.activate(Secp256k1Tripwire)`, leanSPHINCS admin † | 259,228 | 7,911 | 7,792 |
 | leanSPHINCS system owner calling `SequencerFeeVault.setRecipient` † | 348,084 | 7,911 | 7,792 |
 
-The pool rejected, as it should: a corrupted signature of every scheme; a signature-only Falcon-512
-transfer before registration; a 2-of-3 with one signature ("signer weights do not reach the threshold");
-a 2-of-3 with all three and a weighted account's heavy plus light owner ("superfluous signature"); and the
-old configuration after `updateConfig`.
-
-The native 2-of-2 costs about half the gas of the contract for Falcon-512 and about 40% for leanSPHINCS.
-`eth_estimateGas` for a bare call to each verify precompile returned 84,244 (Falcon-512, 1,595 bytes of calldata), 334,794 (leanSPHINCS, 7,804 bytes), 339,622 (SLH-DSA-SHA2-128s, 7,920 bytes) and 65,126 (P-521, 231 bytes): for the PQ schemes calldata, not verification, is the cost.
+The pool rejected, as it should: a corrupted signature of every scheme; a signature-only Falcon-512 transfer
+before registration; a 2-of-3 with one signature ("signer weights do not reach the threshold"); a 2-of-3 with
+all three and a weighted account's heavy plus light owner ("superfluous signature"); and the old configuration
+after `updateConfig`. The native 2-of-2 costs about half the gas of the contract for Falcon-512 and about 40%
+for leanSPHINCS.
 
 ## 4. L1 data
 
-Production batcher path in the in-memory harness: single batches, Brotli quality 9, 100 distinct transfers
-per batch. Source: [reports/da-measurements.md](reports/da-measurements.md). Aggregated rows are computed
-from these figures and the proof sizes in section 7, with one 290 KB proof per batch.
+Production batcher path in the in-memory harness (`base-action-harness`, `da::measure_pq_da`): single batches,
+Brotli quality 9, 100 distinct transfers per batch. Source: [reports/da-measurements.md](reports/da-measurements.md).
+SLH-DSA-SHA2-128s is the same size as SHAKE-128s and is shown from that row. Aggregated rows are computed from
+these figures and the proof sizes in section 7, with one 290 KB proof per batch.
 
-| Transaction | Raw bytes | Bytes posted to L1 | Against EIP-1559 | Per 130,020-byte blob | Transactions per second at 6 / 14 / 21 blobs per 12 s | Method |
-|---|---|---|---|---|---|---|
-| EIP-1559 transfer | 112 | 88.6 | 1× | 1,467 | 734 / 1,712 / 2,568 | measured |
-| Base transaction, bare secp256k1 | 123 | 87.7 | 1× | 1,482 | 741 / 1,729 / 2,594 | measured |
-| Base transaction, named secp256k1 | 163 | 109.1 | 1.2× | 1,192 | 596 / 1,391 / 2,086 | measured |
-| Falcon-512 sender, full form | 1,663 | 1,600.3 | 18× | 81 | 41 / 95 / 142 | measured |
-| Falcon-512 sender, registered key | 766 | 704 | 7.9× | 185 | 92 / 215 / 323 | measured at `1853b2a25c` |
-| secp256k1 sender + Falcon-512 payer | 1,729 | 1,665.4 | 19× | 78 | 39 / 91 / 137 | measured |
-| leanSPHINCS sender | 7,872 | 7,875.9 | 89× | 16.5 | 8 / 19 / 29 | measured |
-| leanSPHINCS, one proof per 100 signatures | n/a | 3,029 | 34× | 42.9 | 21 / 50 / 75 | computed |
-| leanSPHINCS, one proof per 1,000 signatures | n/a | 419 | 4.7× | 310 | 155 / 362 / 543 | computed |
-| leanSPHINCS, one proof per 10,000 signatures | n/a | 158 | 1.8× | 823 | 411 / 960 / 1,440 | computed |
+| Sender transaction | Raw bytes | Bytes posted to L1 | Against EIP-1559 | Per 130,020-byte blob | Transactions per second at 6 / 14 / 21 blobs per 12 s |
+|---|---:|---:|---:|---:|---|
+| EIP-1559 transfer | 112 | 88.6 | 1× | 1,467 | 734 / 1,712 / 2,568 |
+| Base transaction, bare secp256k1 | 123 | 87.7 | 1× | 1,482 | 741 / 1,729 / 2,594 |
+| Base transaction, named secp256k1 | 163 | 109.1 | 1.2× | 1,192 | 596 / 1,391 / 2,086 |
+| Falcon-512, registered key | 766 | 704 | 7.9× | 185 | 92 / 215 / 323 |
+| Falcon-512, full form | 1,663 | 1,600.3 | 18× | 81 | 41 / 95 / 142 |
+| ML-DSA-44 | 3,832 | 3,767.8 | 43× | 34.5 | 17 / 40 / 60 |
+| FAEST-128s | 4,638 | 4,567.9 | 52× | 28.5 | 14 / 33 / 50 |
+| ML-DSA-65 | 5,361 | 5,299.0 | 60× | 24.5 | 12 / 29 / 43 |
+| FAEST-128f | 6,056 | 5,946.0 | 67× | 21.9 | 11 / 26 / 38 |
+| ML-DSA-87 | 7,319 | 7,255.8 | 82× | 17.9 | 9 / 21 / 31 |
+| leanSPHINCS | 7,872 | 7,875.9 | 89× | 16.5 | 8 / 19 / 29 |
+| SLH-DSA-SHA2-128s / SHAKE-128s | 7,988 | 7,991.9 | 90× | 16.3 | 8 / 19 / 28 |
+| SLH-DSA-SHA2-128f / SHAKE-128f | 17,220 | 17,223.9 | 194× | 7.5 | 4 / 9 / 13 |
+| leanSPHINCS, one proof per 100 signatures (computed) | n/a | 3,029 | 34× | 42.9 | 21 / 50 / 75 |
+| leanSPHINCS, one proof per 1,000 signatures (computed) | n/a | 419 | 4.7× | 310 | 155 / 362 / 543 |
+| leanSPHINCS, one proof per 10,000 signatures (computed) | n/a | 158 | 1.8× | 823 | 411 / 960 / 1,440 |
 
-PQ keys and signatures do not compress at all.
+PQ keys and signatures do not compress at all. A secp256k1 sender with a PQ payer posts about 65 bytes more than
+the PQ sender row (Falcon-512: 1,665.4).
 
 ## 5. Unsafe block signing and consensus P2P
 
-Envelope sizes are from the builder's unit measurements; timings from section 1; propagation from the devnet.
+Each sequencer key option on the devnet at `1cfb257e36`, with the consensus P2P identity on the same scheme
+(direct unless the row says epoch) and `/base/pq-transport/1` required. "Ahead of timestamp" is when the follower
+enqueued each block relative to the block's own timestamp (negative means before it; blocks are sealed about
+185 ms ahead), over 225 idle blocks and 199 to 200 blocks at 1,000 named secp256k1 TPS
+([scripts](reports/scripts/), [log](reports/devnet-nist-campaign.txt)). Sign is the sequencer's own startup
+measurement on the devbox for `mach205` rows and the criterion bench otherwise; extra bytes are per gossiped
+block against today's 65-byte secp256k1 signature, before snappy.
 
-| Sequencer key | Extra bytes per gossiped block against today's envelope (after snappy) | Sign | Verify |
-|---|---|---|---|
-| secp256k1 on the new envelope | 1 (0) | 15 µs | 23 µs |
-| Falcon-512 (`v5` direct) | 1,499 (1,567) | 131.5 µs | 7.5 µs |
-| leanSPHINCS (`v5` direct) | 7,708 (8,243) | 123.8 ms | 128.8 µs |
-| `EpochXmss` (`v5` tag `0x10`), Falcon-512 root | 4,079 (raw) | **46.4 µs** | 45.5 µs (cached) / 50.9 µs (uncached) |
-| `EpochXmss` (`v5` tag `0x10`), leanSPHINCS root | 10,288 (raw) | **46.4 µs** | 55.4 µs (cached) / 170.5 µs (uncached) |
-| `EpochXmss` (`v5` tag `0x10`), SLH-DSA-SHA2-128s root | 10,404 (raw) | **46.6 µs** | 55.2 µs (cached) / 231.3 µs (uncached) |
+| Sequencer key | Extra bytes per block | Sign | Verify | Follower, idle: p50 / p99 | Follower, 1,000 TPS: p50 / p99 / max |
+|---|---:|---:|---:|---|---|
+| secp256k1 (today) | 0 | 15 µs | 22 µs | n/a | n/a |
+| Falcon-512 | 1,499 | 131 µs | 7.6 µs | −195 / −194 ms | −183 / −129 / −49 ms |
+| ML-DSA-44 | 3,668 | 521 µs | 21.4 µs | −195 / −193 ms | −183 / −179 / −178 ms |
+| ML-DSA-65 | 5,197 | 476 µs | 34.1 µs | not run | not run |
+| ML-DSA-87 | 7,155 | 317 µs | 54.7 µs | −194 / −193 ms | −183 / −141 / +41 ms |
+| SLH-DSA-SHA2-128s, `mach205` 8 threads | 7,824 | 1.56 to 1.94 ms | 122 µs | −192 / −189 ms | −182 / −170 / −109 ms |
+| SLH-DSA-SHA2-128s, `mach205` 1 thread | 7,824 | 11.3 to 12.8 ms | 122 µs | −184 / −179 ms | −173 / −135 / −57 ms |
+| SLH-DSA-SHA2-128f, `mach205` 8 threads | 17,056 | 0.13 to 0.20 ms | 397 µs | −195 / −193 ms | −183 / −177 / −74 ms |
+| SLH-DSA-SHAKE-128s, `mach205` 8 threads | 7,824 | 5.1 to 5.4 ms | 538 µs | −188 / −185 ms | −178 / −171 / −4 ms |
+| SLH-DSA-SHAKE-128f, `mach205` 8 threads | 17,056 | 0.35 to 0.36 ms | 1.56 ms | −193 / −190 ms | −182 / −176 / +7 ms |
+| leanSPHINCS, direct (earlier run) | 7,708 | 124 to 128 ms | 129 µs | −65 / −44 ms | −53 / −24 ms (+1,107 / +7,030 ms with the load generator signing leanSPHINCS on the same CPUs) |
+| `EpochXmss`, leanSPHINCS root | 10,288 | 47.8 µs | 57 µs cached / 174 µs uncached | −196 / −194 ms | −184 / −136 / +42 ms |
+| `EpochXmss`, FAEST-128f root | 8,472 | 47.7 µs | 55 µs cached / 1.32 ms uncached | −195 / −194 ms | −184 / −174 / −114 ms |
+| `EpochXmss`, other roots (bench only) | 6,248 (ML-DSA-44) to 19,636 (SLH-DSA 128f) | 47 to 56 µs | 51 to 81 µs cached | not run | not run |
 
-When the follower saw each block, relative to the block's own timestamp (a negative number means before
-it; blocks are sealed about 185 ms ahead). Source: follower logs on the devnet, 150 to 220 blocks per row.
-
-| Chain load | Falcon-512 sequencer, p50 / p99 | leanSPHINCS sequencer, p50 / p99 |
-|---|---|---|
-| Idle | n/a | −65 ms / −44 ms |
-| 1,000 secp256k1 TPS | −184 ms / −179 ms | −53 ms / −24 ms |
-| 2,000 Falcon-512 TPS | −174 ms / −169 ms | −46 ms / +60 ms |
-| 50 leanSPHINCS TPS, with the load generator's signing competing for the same CPUs | −190 ms / +563 ms | **+1,107 ms / +7,030 ms** |
-
-A leanSPHINCS sequencer delivers every block about 130 ms later than a Falcon-512 one, which is its signing
-time, and signing uses about 64% of each 200 ms slot on one thread. When something else took CPU from that
-thread, signing fell behind the block rate and the delay grew to seconds. The competing load was this
-test's own load generator on the same machine, so the size of the effect is specific to this setup; the
-thin margin is not.
-
-Certified ephemeral `EpochXmss` signing (`--p2p.sequencer.pq-epoch`) removes that bottleneck for hash-only roots: each 1,024-leaf tree builds in 89 ms on a background thread at 50% usage while per-block signing drops from 124–221 ms to **46 µs** (faster than direct Falcon-512). On the Phase 4 devnet (`L2_PQ_SEQUENCER_SCHEME=leansphincs L2_PQ_SEQUENCER_EPOCH=1 L2_PQ_P2P_SCHEME=leansphincs L2_PQ_P2P_REQUIRED=1`), consensus peers authenticated over `/base/pq-transport/1` (`Noise_XX_25519 + ML-KEM-768 + ChaCha20-Poly1305`, 194-byte IPv4 / 209-byte IPv6 ENR with the 33-byte `"pq"` locator, well under the 300-byte ENR v4 limit) and held 0.20 s block intervals with zero follower lag across all 334 blocks of the 69-step end-to-end suite.
+- **Any stateless NIST key now signs blocks fast enough.** With `mach205`, direct SLH-DSA signing takes 0.13 to
+  5.4 ms on 8 threads, and even one thread (SHA2-128s, about 12 ms) delivered blocks within 11 ms of Falcon-512.
+  Direct leanSPHINCS, at 124 ms per block, was the only option that delayed blocks.
+- **Setup is off the critical path:** the persistent thread pool and cached top hypertree layers took 21 ms
+  (SHA2-128f) to 572 ms (SHAKE-128s) at startup.
+- **Every handshake also signs.** A direct SLH-DSA identity signs each P2P handshake with the same signer; slow
+  schemes (leanSPHINCS, FAEST, SLH-DSA without `mach205`) should use epoch identities (SPEC section 7.2).
+- `EpochXmss` 1,024-leaf tree build: 90.1 ms devbox, 251 ms Mac. `ML-KEM-768` (`aws-lc-rs`) keygen / encapsulate /
+  decapsulate: 11.6 / 11.3 / 12.9 µs devbox, 10.5 / 10.4 / 9.0 µs Mac (1,184-byte key, 1,088-byte ciphertext).
+- The idle and loaded follower margins are within a few ms across every key; the loaded max reflects
+  occasional scheduling hiccups on a machine at load 5 to 260, not the key.
 
 ## 6. Load on the devnet
 
-Docker devnet on the devbox, release build, 200 ms blocks, 30-second runs, L2 gas limit 400,000,000 so runs
-are not gas-bound. Latency is submission to inclusion as seen by the load generator; build timings are the
-builder's own metrics. Every transaction offered was eventually confirmed in every unthrottled run.
+Docker devnet on the devbox, release build, 200 ms blocks, 30-second runs, L2 gas limit 400,000,000, batcher
+data throttle disabled, load generator on the same machine. Every run's detail (latency, block build,
+shortfalls, funding) is in [reports/devnet-load-runs.md](reports/devnet-load-runs.md).
 
-### Throughput and ceiling, batcher data throttle disabled
+| Workload | Highest rate kept up with | Plateau when offered more | Transactions per block at the plateau | Block build at the plateau, p50 | Limit |
+|---|---|---|---:|---:|---|
+| named secp256k1 | 3,000 TPS (highest offered) | not reached | 10,000 (computed) | 28 ms at 3,000 TPS | not reached |
+| Falcon-512, registered key | 7,947 at 8,000 | 8,176 | 1,644 | 45 ms | data-availability footprint |
+| Falcon-512, full form | 1,998 at 2,000 | 3,615 | 723 | 20 ms | data-availability footprint |
+| ML-DSA-44 | 999 at 1,000 | 1,539 to 1,545 | 308 | 17 ms | data-availability footprint |
+| ML-DSA-65 | 999 at 1,000 | 1,095 | 219 | 18 ms | data-availability footprint |
+| ML-DSA-87 | 700 at 700 | 794 | 159 | 17 ms | data-availability footprint |
+| SLH-DSA-SHA2-128s (`mach205` signing) | 690 at 700 | 699 (762 to 769 with the footprint scalar at 100) | about 147 | n/a | footprint at scalar 400; the load generator's signing at scalar 100 |
+| SLH-DSA-SHAKE-128s (`mach205` signing) | 265 at 300 | 249 to 265 | n/a | n/a | the load generator's signing, 51 ms per transaction |
+| SLH-DSA-SHA2-128f | 200 at 200 | 334 to 336 | 67 | 31 ms | data-availability footprint |
+| SLH-DSA-SHAKE-128f | 300 at 300 | 335 | 67 | 126 ms | data-availability footprint, with verification close behind |
+| FAEST-128f | 397 at 400 | 475 to 485 | 94 to 95 | 152 ms | verification in the builder |
+| FAEST-128s | not reached (79 at 400) | 79 to 80 | 16 to 17 | 155 ms | verification in the builder |
+| leanSPHINCS | 99 at 100 | not measured | 148 (computed) | n/a | the load generator's signing, 127 ms per transaction |
+| native 2-of-2, secp256k1 + Falcon-512 | 499 (only rate run) | not measured | not measured | n/a | not measured |
 
-| Workload | Highest rate kept up with | Plateau when offered more | Transactions per block at the ceiling | Limit |
-|---|---|---|---|---|
-| named secp256k1 | 3,000 TPS (highest offered) | not reached | 10,000 (computed from the footprint) | not reached |
-| Falcon-512, full form | 1,998 TPS at 2,000 offered | 3,615 TPS at 4,000 and 6,000 offered | 723 | data-availability footprint |
-| Falcon-512, registered key | 7,947 TPS at 8,000 offered | 8,176 TPS at 10,000 offered | 1,644 | data-availability footprint |
-| native 2-of-2, secp256k1 + Falcon-512 | 499 TPS (only rate run) | not measured | not measured | not measured |
-| leanSPHINCS | 99 TPS at 100 offered | not measured | 148 (computed from the footprint) | the load generator's signing, 127 ms per transaction |
-| SLH-DSA-SHA2-128s, signed with `mach205` | 690 TPS at 700 offered | 699 TPS at 1,000 offered; 762–769 TPS at 1,200–2,400 offered with the footprint scalar lowered to 100 | about 147 (computed from the footprint) | the load generator's signing on the same machine, 760–840 transactions per second |
-
-All runs. Achieved rate with the offered rate in brackets where they differ; build is p50 / p99, with
-execution p50 in brackets where recorded.
-
-| Workload | Sequencer | Achieved (offered) | Latency p50 / p99 | Transactions per block, p50 | Block build | Block-to-block p99 / max | Block bytes, mean / max | Run |
-|---|---|---|---|---|---|---|---|---|
-| named secp256k1 | Falcon-512 | 1,000 TPS | 201 / 218 ms | n/a | 11.5 ms (7.6 ms) | n/a | 29 KB / 43 KB | matrix |
-| named secp256k1 | Falcon-512 | 3,000 TPS | 148 / 212 ms | n/a | 25.3 ms (19.6 ms) | n/a | 73 KB / 128 KB | matrix |
-| named secp256k1 | Falcon-512 | 3,000 TPS | 201 / 242 ms | 599 | 27.9 / 35.8 ms | 210 / 233 ms | n/a / 122 KB | `c90fe07a83` |
-| named secp256k1 | leanSPHINCS | 998 TPS | 150 / 211 ms | n/a | 11.2 ms (7.5 ms) | n/a | 29 KB / 43 KB | matrix |
-| Falcon-512, full form | Falcon-512 | 1,000 TPS | 138 / 201 ms | n/a | 8.5 ms (4.4 ms) | n/a | 280 KB / 448 KB | matrix |
-| Falcon-512, full form | Falcon-512 | 2,000 TPS | 210 / 227 ms | n/a | 14.8 ms (8.2 ms) | n/a | 458 KB / 801 KB | matrix |
-| Falcon-512, full form | Falcon-512 | 1,998 TPS (2,000) | 203 / 231 ms | 399 | 15.2 / 23.2 ms | 208 / 229 ms | n/a / 978 KB | `c90fe07a83` |
-| Falcon-512, full form | Falcon-512 | 1,997 TPS (2,000) | 134 / 211 ms | 399 | 14.3 / 17.3 ms | 204 / 219 ms | 666 KB / 717 KB | `fd2643507e` |
-| Falcon-512, full form | Falcon-512 | 3,613 TPS (4,000) | 422 ms / 5.8 s | 722 | 19.7 / 32.9 ms | 214 / 235 ms | n/a / 1,209 KB | `c90fe07a83` |
-| Falcon-512, full form | Falcon-512 | 3,615 TPS (6,000) | 590 ms / 13.0 s | 722 | 20.4 / 34.8 ms | 214 / 247 ms | n/a / 1,209 KB | `c90fe07a83` |
-| Falcon-512, full form | leanSPHINCS | 999 TPS | 126 / 201 ms | n/a | 8.5 ms (4.4 ms) | n/a | 279 KB / 510 KB | matrix |
-| Falcon-512, full form | leanSPHINCS | 1,997 TPS | 200 / 237 ms | n/a | 16.0 ms (9.5 ms) | n/a | 457 KB / 781 KB | matrix |
-| Falcon-512, registered key | Falcon-512 | 1,997 TPS (2,000) | 130 / 201 ms | 400 | 14.8 / 17.1 ms | 205 / 302 ms | 294 KB / 387 KB | `fd2643507e` |
-| Falcon-512, registered key | Falcon-512 | 3,995 TPS (4,000) | 196 / 220 ms | 799 | 25.6 / 30.6 ms | 209 / 241 ms | 579 KB / 711 KB | `fd2643507e` |
-| Falcon-512, registered key | Falcon-512 | 5,996 TPS (6,000) | 210 / 231 ms | 1,199 | 37.1 / 44.6 ms | 207 / 253 ms | 857 KB / 1,243 KB | `fd2643507e` |
-| Falcon-512, registered key | Falcon-512 | 7,947 TPS (8,000) | 199 ms / 1.05 s | 1,470 | 47.0 / 67.2 ms | 224 / 303 ms | 1,115 KB / 1,271 KB | `fd2643507e` |
-| Falcon-512, registered key | Falcon-512 | 8,176 TPS (10,000) | 379 ms / 7.2 s | 1,640 | 44.5 / 64.2 ms | 227 / 247 ms | 1,186 KB / 1,271 KB | `fd2643507e` |
-| native 2-of-2, secp256k1 + Falcon-512 | Falcon-512 | 499 TPS | 199 / 250 ms | n/a | n/a | n/a | n/a | matrix |
-| leanSPHINCS | Falcon-512 | 50 TPS | 114 / 218 ms | n/a | n/a | n/a | 58 KB / 119 KB | matrix |
-| leanSPHINCS | Falcon-512 | 96 TPS | 181 / 305 ms | n/a | n/a | n/a | 104 KB / 805 KB | matrix |
-| leanSPHINCS | Falcon-512 | 99 TPS (100) | 195 / 316 ms | n/a | n/a | 267 / 302 ms | n/a / 821 KB | `c90fe07a83` |
-| leanSPHINCS | leanSPHINCS | 50 TPS | 116 / 230 ms | n/a | n/a | n/a | 58 KB / 127 KB | matrix |
-
-- **The ceiling is the data-availability footprint, not CPU.** Each block's footprint (the estimated
-  compressed size of its transactions times a scalar, 400 here, the default) may not exceed the block gas
-  limit. A full block of full-form Falcon-512 transfers had 723 of them and a footprint of 399,764,400;
-  one of registered-key transfers carried 399,841,600. Building took 20 ms of the 200 ms slot at the first
-  ceiling and 47 ms at the median (67 ms at p99) near the second, about a quarter of the slot.
-- Past the ceiling the excess queued and was all included later; nothing was dropped in these 30-second
-  runs. Block-to-block time stayed at 200 ms at the median in every run.
-- Blocks at either Falcon-512 ceiling are about 1.2 MB every 200 ms. Bytes per transaction in blocks are
-  1,668 for the full form and 777 with a registered key.
+- **The data-availability footprint is the ceiling for most schemes.** Each block's footprint (the estimated
+  compressed size of its transactions times a scalar, 400 by default) may not exceed the block gas limit. It
+  admits about 1.15 to 1.2 MB of transactions per block whatever the scheme: 1,644 registered-key Falcon-512
+  transfers, 723 full-form, 308 ML-DSA-44, 159 ML-DSA-87, 67 SLH-DSA-128f. Building such a block took 17 to
+  47 ms of the 200 ms slot.
+- **Verification caps FAEST.** The builder executes a block's transactions one after another and stopped at
+  about 150 ms of execution per 200 ms block: 16 to 17 FAEST-128s transfers (7.8 ms each to verify) or 95
+  FAEST-128f (1.3 ms each). SLH-DSA-SHAKE-128f (1.56 ms each) reached 123 ms of execution at its footprint
+  limit. Checking signatures in parallel or in batches before execution would lift this ceiling.
+- **The load generator, not the chain, limited the slow signers**: leanSPHINCS (99 TPS, 127 ms per signature)
+  and SLH-DSA-SHAKE-128s (265 TPS, `mach205` single-threaded per transaction). SHA2-128s with `mach205`
+  reached 769 TPS.
+- Past each ceiling the excess queued and was included later; nothing was dropped. Block-to-block time stayed
+  at 200 ms at the median in every run. L1 fell far behind in every run (for example 693 of 3,725 blocks safe)
+  because this devnet posts one blob per L1 block.
 - At equal rates, blocks of Falcon-512 transfers built faster than blocks of secp256k1 transfers (8.5 ms
   against 11.5 ms at 1,000 TPS).
-- The leanSPHINCS rows are limited by the load generator, which reached 94 to 99 signatures per second.
-  Its signing competed with the node for CPU, which is why the 96 and 99 TPS rows show higher latency and
-  block-to-block p99 of 267 to 273 ms, against 204 to 217 ms elsewhere.
-- Run "matrix" is the first load matrix, under both sequencer keys; `c90fe07a83` and `fd2643507e` are the
-  ceiling runs, at load average 3 to 14. L1 fell far behind in every run (for example 693 of 3,725 blocks
-  safe), because this devnet posts one blob per L1 block.
-
-### SLH-DSA-SHA2-128s with `mach205` signing
-
-`651c902323`, Falcon-512 sequencer, batcher data throttle disabled, 400M gas limit, 30-second runs, every
-transfer carrying its 32-byte key and 7,856-byte signature (360,000 gas declared, 303,628 of it authentication).
-The node verifies with `slh-dsa` 0.2; the load generator signs with `mach205` `ada2cd4` on all 32 threads of the
-same machine, which also ran a Base mainnet node (load average 5 to 250 during the runs).
-
-| Footprint scalar | Offered | Achieved | Load generator signing | Latency p50 / p99 | Confirmed |
-|---|---|---|---|---|---|
-| 400 (default) | 200 TPS | 199.9 TPS | 844 tx/s | 132 / 232 ms | 5,997 / 5,997 |
-| 400 | 400 TPS | 399.2 TPS | 833 tx/s | 150 / 268 ms | 11,418 / 11,418 |
-| 400 | 700 TPS | 690.3 TPS | 771 tx/s | 200 / 617 ms | 17,534 / 17,583 |
-| 400 | 1,000 TPS | 699.4 TPS | 761 tx/s | 283 ms / 11.5 s | 21,402 / 21,717 |
-| 100 | 1,200 TPS | 762.0 TPS | 763 tx/s | 343 / 427 ms | 22,860 / 22,860 |
-| 100 | 1,600 TPS | 762.7 TPS | 766 tx/s | 377 / 515 ms | 22,880 / 22,880 |
-| 100 | 2,400 TPS | 769.1 TPS | 774 tx/s | 481 / 637 ms | 22,920 / 22,920 |
-
-- **The chain kept up with everything the load generator could sign.** At the default scalar the footprint
-  allows about 147 of these transfers per block (735 TPS), and the 1,000 TPS run queued at that limit. With the
-  scalar at 100 the builder reported no capacity shortfall, and achieved throughput equalled the signing rate.
-- **Signing, not verification, is the limit.** `mach205` signs at 45 transactions per second per core when
-  idle; sharing 32 threads with the node it sustained 760–840 per second, 7.7 times the 99 leanSPHINCS
-  transactions per second measured earlier on the same harness. Node-side verification at 105 µs (`slh-dsa`) is about 80 ms of CPU per second at
-  770 TPS, spread across sender-recovery threads.
-- **Higher rates need signing elsewhere.** The gas limit allows about 1,100 such transfers per block and the
-  scalar-100 footprint about 590 (about 2,900 TPS). Reaching that needs presigning before the run or a second
-  signing machine (the M4 Max GPU signs a 16-batch at 0.82 ms per signature, about 1,200 per second).
-- Some runs logged rejected submissions ("insufficient funds", 584 to 1,972 per run, resubmitted later) because
-  each sender was funded with 0.05 ETH; every offered transfer that was not left in the buffer at the end was
-  confirmed.
-
-### Data-availability footprint per transaction
-
-Read from receipts.
-
-| Transfer | Raw bytes | Footprint gas | Gas billed (the declared limit) | Transactions per block at a 400M limit | Against secp256k1 |
-|---|---|---|---|---|---|
-| named secp256k1 | 166 | 40,000 (the 100-byte minimum) | 40,000 | 10,000 | 1× |
-| Falcon-512, registered key | 770 | 243,600 | n/a | 1,644 | 6.1× fewer |
-| Falcon-512, full form | 1,667 | 552,800 | 70,000 | 723 | 13.8× fewer |
-| leanSPHINCS | 7,876 | 2,695,600 | 200,000 | 148 | 67× fewer |
-
-These ratios do not depend on the gas limit.
 
 ### Default batcher data throttle
 
@@ -491,23 +468,26 @@ RISC Zero 3.1.0 succinct receipt, CPU prover. Source:
 
 ## 9. Storage
 
-Measured on the devnet during the load runs, from the growth of the builder's static files (the follower's
-agree within 0.1%). The database itself grew by less than 1 MB per run: nearly all growth is transaction
-data in static files, which are not compressed. Raw bytes per day are computed from transaction sizes.
+Raw bytes per day are computed from transaction sizes at 100 TPS. Measured figures are builder static-file
+growth over a run divided by transfers confirmed in it (the follower agrees within 0.1%; the database grew by
+less than 1 MB per run). Static files are not compressed, so a transaction costs about its raw size: 3,819
+transaction-file bytes per 3,832-byte ML-DSA-44 transfer in the one new run without backlog from a previous run.
 
-| Transfer | Raw bytes | Raw bytes per day at 100 TPS (computed) | Transaction file bytes per transaction | All static files, bytes per transaction | Static files per day at 100 TPS (measured) |
-|---|---|---|---|---|---|
-| EIP-1559 | 112 | 1.0 GB | n/a | n/a | n/a |
-| named secp256k1 | 166 | 1.4 GB | 243 | 317 | 2.7 GB |
-| Falcon-512, registered key | 770 | 6.7 GB | about 850 | about 940 | 8.1 GB |
-| Falcon-512, full form | 1,667 | 14.4 GB | 1,756 | 1,820 to 1,850 | 15.9 GB |
-| leanSPHINCS | 7,876 | 68.0 GB | about 8,030 | about 8,210 | 71 GB |
-| leanSPHINCS, signatures pruned, one proof per 1,000 | 419 | about 3.6 GB | n/a | n/a | n/a |
-
-Each measured figure is the file growth over a run divided by the transfers confirmed in it (four
-full-form Falcon-512 runs, five registered-key runs, one each of the others). The registered-key and
-leanSPHINCS rows subtract an estimate for the setup transactions in the same blocks (funding, and 400
-registrations per registered-key run), so they are approximate.
+| Transfer | Raw bytes | Raw bytes per day at 100 TPS (computed) | Static files per day at 100 TPS (measured) |
+|---|---:|---:|---:|
+| EIP-1559 | 112 | 1.0 GB | n/a |
+| named secp256k1 | 166 | 1.4 GB | 2.7 GB |
+| Falcon-512, registered key | 770 | 6.7 GB | 8.1 GB |
+| Falcon-512, full form | 1,667 | 14.4 GB | 15.9 GB |
+| ML-DSA-44 | 3,832 | 33.1 GB | 33.8 GB |
+| FAEST-128s | 4,638 | 40.1 GB | n/a |
+| ML-DSA-65 | 5,361 | 46.3 GB | n/a |
+| FAEST-128f | 6,056 | 52.3 GB | n/a |
+| ML-DSA-87 | 7,319 | 63.2 GB | n/a |
+| leanSPHINCS | 7,876 | 68.0 GB | 71 GB |
+| SLH-DSA-SHA2-128s / SHAKE-128s | 7,988 | 69.0 GB | n/a |
+| SLH-DSA-SHA2-128f / SHAKE-128f | 17,220 | 148.8 GB | n/a |
+| leanSPHINCS, signatures pruned, one proof per 1,000 | 419 | about 3.6 GB | n/a |
 
 ### Follower catching up after a restart
 

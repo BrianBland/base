@@ -1,0 +1,117 @@
+==> lock acquired: pq-base precompile + signature criterion benches
+a2e10ec63 feat(pq): add ML-DSA-44/65/87, SLH-DSA-SHA2-128f/SHAKE-128s/128f and FAEST-128s/128f schemes
+== pq_verify run 1 load: 21.45 13.52 9.95 3/2841 3525629
+zenith_verify/ecrecover time:   [22.676 µs 22.717 µs 22.765 µs]	zenith_verify/p256verify
+                        time:   [131.66 µs 131.82 µs 132.01 µs]	zenith_verify/falcon512_verify
+                        time:   [7.6284 µs 7.6625 µs 7.7028 µs]	zenith_verify/keccak256_1595
+                        time:   [2.6456 µs 2.6555 µs 2.6684 µs]	zenith_verify/leansphincs_verify
+                        time:   [128.53 µs 129.11 µs 129.66 µs]	zenith_verify/keccak256_7804
+                        time:   [12.671 µs 12.685 µs 12.701 µs]	zenith_verify/slhdsa_sha2_128s_verify
+                        time:   [122.77 µs 123.03 µs 123.36 µs]	zenith_verify/keccak256_7920
+                        time:   [12.955 µs 13.042 µs 13.169 µs]	zenith_verify/p521_verify
+                        time:   [246.12 µs 246.85 µs 247.67 µs]	zenith_verify/keccak256_231
+                        time:   [457.78 ns 459.30 ns 460.78 ns]	zenith_verify/mldsa44_verify
+                        time:   [21.348 µs 21.370 µs 21.392 µs]	zenith_verify/keccak256_3764
+                        time:   [6.2191 µs 6.2487 µs 6.2827 µs]	zenith_verify/mldsa65_verify
+                        time:   [34.589 µs 34.703 µs 34.813 µs]	zenith_verify/keccak256_5293
+                        time:   [8.5478 µs 8.5814 µs 8.6239 µs]	zenith_verify/mldsa87_verify
+                        time:   [54.985 µs 55.059 µs 55.135 µs]	zenith_verify/keccak256_7251
+                        time:   [11.961 µs 11.997 µs 12.038 µs]	zenith_verify/slhdsa_sha2_128f_verify
+                        time:   [398.44 µs 400.20 µs 402.29 µs]	zenith_verify/keccak256_17152
+                        time:   [27.904 µs 27.961 µs 28.019 µs]	zenith_verify/slhdsa_shake_128s_verify
+                        time:   [538.20 µs 538.77 µs 539.52 µs]	zenith_verify/slhdsa_shake_128f_verify
+                        time:   [1.5505 ms 1.5518 ms 1.5530 ms]	zenith_verify/faest128s_verify
+                        time:   [7.6942 ms 7.7232 ms 7.7615 ms]	zenith_verify/keccak256_4570
+                        time:   [7.4844 µs 7.5007 µs 7.5176 µs]	zenith_verify/faest128f_verify
+                        time:   [1.2797 ms 1.2827 ms 1.2860 ms]	zenith_verify/keccak256_5988
+                        time:   [9.8262 µs 9.8793 µs 9.9416 µs]	
+== pq_verify run 2 load: 5.21 8.65 8.76 3/2878 3529303
+zenith_verify/ecrecover time:   [22.407 µs 22.443 µs 22.484 µs]	zenith_verify/p256verify
+                        time:   [131.47 µs 131.66 µs 131.87 µs]	zenith_verify/falcon512_verify
+                        time:   [7.5868 µs 7.6280 µs 7.6795 µs]	zenith_verify/keccak256_1595
+                        time:   [2.6615 µs 2.6642 µs 2.6670 µs]	zenith_verify/leansphincs_verify
+                        time:   [128.11 µs 128.66 µs 129.26 µs]	zenith_verify/keccak256_7804
+                        time:   [12.685 µs 12.708 µs 12.737 µs]	zenith_verify/slhdsa_sha2_128s_verify
+                        time:   [121.55 µs 121.67 µs 121.79 µs]	zenith_verify/keccak256_7920
+                        time:   [12.937 µs 12.964 µs 12.995 µs]	zenith_verify/p521_verify
+                        time:   [246.52 µs 248.06 µs 249.75 µs]	zenith_verify/keccak256_231
+                        time:   [457.16 ns 459.73 ns 462.81 ns]	zenith_verify/mldsa44_verify
+                        time:   [21.536 µs 21.573 µs 21.612 µs]	zenith_verify/keccak256_3764
+                        time:   [6.1299 µs 6.1463 µs 6.1788 µs]	zenith_verify/mldsa65_verify
+                        time:   [34.290 µs 34.342 µs 34.391 µs]	zenith_verify/keccak256_5293
+                        time:   [8.5528 µs 8.5737 µs 8.6020 µs]	zenith_verify/mldsa87_verify
+                        time:   [54.360 µs 54.471 µs 54.596 µs]	zenith_verify/keccak256_7251
+                        time:   [11.867 µs 11.892 µs 11.922 µs]	zenith_verify/slhdsa_sha2_128f_verify
+                        time:   [400.48 µs 401.08 µs 401.67 µs]	zenith_verify/keccak256_17152
+                        time:   [27.800 µs 27.898 µs 28.010 µs]	zenith_verify/slhdsa_shake_128s_verify
+                        time:   [540.87 µs 543.58 µs 546.75 µs]	zenith_verify/slhdsa_shake_128f_verify
+                        time:   [1.5669 ms 1.5689 ms 1.5712 ms]	zenith_verify/faest128s_verify
+                        time:   [7.7108 ms 7.7292 ms 7.7527 ms]	zenith_verify/keccak256_4570
+                        time:   [7.4494 µs 7.4622 µs 7.4775 µs]	zenith_verify/faest128f_verify
+                        time:   [1.2964 ms 1.2983 ms 1.3002 ms]	zenith_verify/keccak256_5988
+                        time:   [9.9191 µs 9.9542 µs 9.9950 µs]	
+== pq_signatures load: 4.53 6.64 7.94 5/2823 3529629
+secp256k1/sign          time:   [14.916 µs 14.961 µs 15.010 µs]	secp256k1/recover       time:   [22.252 µs 22.270 µs 22.288 µs]
+falcon512/keygen        time:   [2.5068 ms 2.5110 ms 2.5160 ms]	falcon512/sign          time:   [130.60 µs 131.00 µs 131.53 µs]
+falcon512/verify        time:   [7.6188 µs 7.6364 µs 7.6582 µs]	address/falcon512       time:   [1.5485 µs 1.5546 µs 1.5621 µs]
+leansphincs/keygen      time:   [67.058 ms 67.317 ms 67.588 ms]	leansphincs/sign        time:   [127.85 ms 128.18 ms 128.60 ms]
+leansphincs/verify      time:   [128.95 µs 129.27 µs 129.63 µs]	address/leansphincs     time:   [240.36 ns 240.85 ns 241.42 ns]
+slhdsa_sha2_128s/keygen time:   [15.506 ms 15.552 ms 15.586 ms]	slhdsa_sha2_128s/sign   time:   [118.82 ms 119.19 ms 119.53 ms]
+slhdsa_sha2_128s/verify time:   [122.30 µs 122.51 µs 122.69 µs]	address/slhdsa_sha2_128s
+                        time:   [239.10 ns 239.65 ns 240.29 ns]	p521/keygen             time:   [398.88 µs 399.30 µs 399.80 µs]
+p521/sign               time:   [887.48 µs 889.50 µs 892.21 µs]	p521/verify             time:   [243.54 µs 244.25 µs 245.14 µs]
+address/p521            time:   [239.78 ns 240.56 ns 241.50 ns]	mldsa44/keygen          time:   [104.67 µs 105.12 µs 105.70 µs]
+mldsa44/sign            time:   [519.97 µs 521.08 µs 522.39 µs]	mldsa44/verify          time:   [21.404 µs 21.440 µs 21.477 µs]
+address/mldsa44         time:   [2.2347 µs 2.2443 µs 2.2551 µs]	mldsa65/keygen          time:   [228.21 µs 229.65 µs 231.63 µs]
+mldsa65/sign            time:   [475.77 µs 476.09 µs 476.44 µs]	mldsa65/verify          time:   [34.079 µs 34.111 µs 34.139 µs]
+address/mldsa65         time:   [3.3048 µs 3.3120 µs 3.3205 µs]	mldsa87/keygen          time:   [335.04 µs 335.91 µs 336.81 µs]
+mldsa87/sign            time:   [315.52 µs 316.62 µs 318.14 µs]	mldsa87/verify          time:   [54.327 µs 54.686 µs 55.123 µs]
+address/mldsa87         time:   [4.3888 µs 4.3956 µs 4.4052 µs]	slhdsa_sha2_128f/keygen time:   [286.11 µs 286.59 µs 286.94 µs]
+slhdsa_sha2_128f/sign   time:   [6.6912 ms 6.7036 ms 6.7204 ms]	slhdsa_sha2_128f/verify time:   [396.69 µs 397.32 µs 398.31 µs]
+address/slhdsa_sha2_128f	                        time:   [240.03 ns 240.54 ns 241.16 ns]
+slhdsa_shake_128s/keygen	                        time:   [73.974 ms 74.333 ms 75.096 ms]
+slhdsa_shake_128s/sign  time:   [542.74 ms 543.67 ms 545.02 ms]	slhdsa_shake_128s/verify
+                        time:   [535.09 µs 537.89 µs 541.41 µs]	address/slhdsa_shake_128s
+                        time:   [241.69 ns 242.43 ns 243.39 ns]	slhdsa_shake_128f/keygen
+                        time:   [1.1393 ms 1.1598 ms 1.1694 ms]	slhdsa_shake_128f/sign  time:   [26.525 ms 26.660 ms 26.786 ms]
+slhdsa_shake_128f/verify	                        time:   [1.5545 ms 1.5591 ms 1.5696 ms]
+address/slhdsa_shake_128f	                        time:   [240.64 ns 241.39 ns 242.32 ns]
+faest128s/keygen        time:   [321.59 ns 323.11 ns 324.86 ns]	faest128s/sign          time:   [14.583 ms 14.616 ms 14.655 ms]
+faest128s/verify        time:   [7.8000 ms 7.8085 ms 7.8167 ms]	address/faest128s       time:   [239.21 ns 239.85 ns 240.63 ns]
+faest128f/keygen        time:   [340.19 ns 341.48 ns 342.84 ns]	faest128f/sign          time:   [1.3129 ms 1.3148 ms 1.3171 ms]
+faest128f/verify        time:   [1.2894 ms 1.2932 ms 1.2973 ms]	address/faest128f       time:   [240.45 ns 241.03 ns 241.74 ns]
+epoch_xmss/build        time:   [89.898 ms 90.074 ms 90.277 ms]	epoch_xmss/falcon512/sign
+                        time:   [47.667 µs 47.748 µs 47.831 µs]	epoch_xmss/falcon512/verify_cached
+                        time:   [47.322 µs 47.637 µs 47.995 µs]	epoch_xmss/falcon512/verify_uncached
+                        time:   [52.370 µs 52.645 µs 52.959 µs]	epoch_xmss/leansphincs/sign
+                        time:   [47.582 µs 47.827 µs 48.141 µs]	epoch_xmss/leansphincs/verify_cached
+                        time:   [56.949 µs 57.231 µs 57.556 µs]	epoch_xmss/leansphincs/verify_uncached
+                        time:   [173.39 µs 174.16 µs 175.03 µs]	epoch_xmss/slhdsa_sha2_128s/sign
+                        time:   [47.712 µs 47.792 µs 47.881 µs]	epoch_xmss/slhdsa_sha2_128s/verify_cached
+                        time:   [58.073 µs 58.456 µs 58.899 µs]	epoch_xmss/slhdsa_sha2_128s/verify_uncached
+                        time:   [163.69 µs 164.08 µs 164.54 µs]	epoch_xmss/mldsa44/sign time:   [47.255 µs 47.341 µs 47.430 µs]
+epoch_xmss/mldsa44/verify_cached	                        time:   [51.020 µs 51.269 µs 51.550 µs]
+epoch_xmss/mldsa44/verify_uncached	                        time:   [73.795 µs 74.338 µs 75.022 µs]
+epoch_xmss/mldsa65/sign time:   [56.270 µs 56.336 µs 56.399 µs]	epoch_xmss/mldsa65/verify_cached
+                        time:   [61.518 µs 62.049 µs 62.657 µs]	epoch_xmss/mldsa65/verify_uncached
+                        time:   [86.627 µs 87.005 µs 87.425 µs]	epoch_xmss/mldsa87/sign time:   [55.704 µs 55.768 µs 55.831 µs]
+epoch_xmss/mldsa87/verify_cached	                        time:   [64.259 µs 64.649 µs 65.102 µs]
+epoch_xmss/mldsa87/verify_uncached	                        time:   [107.35 µs 107.81 µs 108.39 µs]
+epoch_xmss/slhdsa_sha2_128f/sign	                        time:   [55.948 µs 56.173 µs 56.435 µs]
+epoch_xmss/slhdsa_sha2_128f/verify_cached	                        time:   [80.502 µs 80.935 µs 81.427 µs]
+epoch_xmss/slhdsa_sha2_128f/verify_uncached	                        time:   [471.70 µs 472.17 µs 472.62 µs]
+epoch_xmss/slhdsa_shake_128s/sign	                        time:   [55.751 µs 55.816 µs 55.878 µs]
+epoch_xmss/slhdsa_shake_128s/verify_cached	                        time:   [65.143 µs 65.552 µs 66.025 µs]
+epoch_xmss/slhdsa_shake_128s/verify_uncached	                        time:   [577.75 µs 579.75 µs 582.12 µs]
+epoch_xmss/slhdsa_shake_128f/sign	                        time:   [55.904 µs 56.029 µs 56.160 µs]
+epoch_xmss/slhdsa_shake_128f/verify_cached	                        time:   [80.359 µs 80.714 µs 81.115 µs]
+epoch_xmss/slhdsa_shake_128f/verify_uncached	                        time:   [1.6166 ms 1.6206 ms 1.6246 ms]
+epoch_xmss/faest128s/sign	                        time:   [47.228 µs 47.289 µs 47.361 µs]
+epoch_xmss/faest128s/verify_cached	                        time:   [52.148 µs 52.431 µs 52.750 µs]
+epoch_xmss/faest128s/verify_uncached	                        time:   [7.8605 ms 7.8816 ms 7.9062 ms]
+epoch_xmss/faest128f/sign	                        time:   [47.658 µs 47.732 µs 47.802 µs]
+epoch_xmss/faest128f/verify_cached	                        time:   [54.262 µs 54.570 µs 54.938 µs]
+epoch_xmss/faest128f/verify_uncached	                        time:   [1.3231 ms 1.3246 ms 1.3266 ms]
+ml_kem_768/keygen       time:   [11.527 µs 11.600 µs 11.687 µs]	ml_kem_768/encapsulate  time:   [11.296 µs 11.331 µs 11.367 µs]
+ml_kem_768/decapsulate  time:   [12.924 µs 12.938 µs 12.953 µs]	
+== done load: 4.46 4.67 5.91 6/2850 3533321

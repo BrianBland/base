@@ -31,7 +31,7 @@ Before `Zenith`, every rule in this document is inactive and existing behavior i
 | Scheme | `id` | Authenticator and precompile address | Public key | Signature | Implementation |
 |---|---|---|---|---|---|
 | secp256k1 | `0x00` | `0x…0001` | recovered | 65 bytes | existing |
-| Falcon FN-DSA-512 | `0x01` | `0x…0201` | 897 bytes | 666 bytes | `fn-dsa` 0.4, `logn = 9`, raw message, no context |
+| Falcon FN-DSA-512 | `0x01` | `0x…0201` | 897 bytes | 666 bytes | `fn-dsa` 0.4, `logn = 9`, raw message, no context. *Provisional format*: FIPS 206 is unpublished and `fn-dsa` 0.4 encodes keys and hashes messages differently from Falcon round 3; the final standard may need a new `id` |
 | leanSPHINCS | `0x02` | `0x…0202` | 32 bytes | 7740 bytes | `lean_sphincs` from leanVM at `b813e679` |
 | SLH-DSA-SHA2-128s | `0x03` | `0x…0203` | 32 bytes | 7856 bytes | `slh-dsa` 0.2 (FIPS 205), pure signing, empty context |
 | P-521 ECDSA (classical) | `0x05` | `0x…0205` | 67 bytes, SEC1 compressed | 132 bytes, `r || s` | SHA-512, low-`s` only. Verified with `aws-lc-rs` 1.17.3 on native `std` builds and RustCrypto `p521` 0.13 on `no_std` and WebAssembly builds |
@@ -138,15 +138,15 @@ auth_cost(recovery) = RECOVERY_VERIFY_GAS + 2,100 + CONFIG_STORE_COST + AUTH_BYT
 | `AUTH_EXEC[k1]` | 3,000 | `ECRECOVER` |
 | `AUTH_EXEC[falcon512]` | 3,000 | retained at `ECRECOVER` parity based on [measurements §2](MEASUREMENTS.md#2-verify-precompiles-and-suggested-gas) |
 | `AUTH_EXEC[leansphincs]` | 17,000 | measured relative to `ECRECOVER` (same reference) |
-| `AUTH_EXEC[slhdsa-sha2-128s]` | 175,000 | measured relative to `ECRECOVER` and scaled to the worst-case hash count (same reference) |
+| `AUTH_EXEC[slhdsa-sha2-128s]` | 30,000 | measured relative to `ECRECOVER` with the `slh-dsa` verifier and scaled to the worst-case hash count (same reference) |
 | `AUTH_EXEC[p521]` | 40,000 | measured relative to `ECRECOVER` (same reference), with the `aws-lc-rs` verifier |
-| `AUTH_EXEC[mldsa44]` | 3,000 | *provisional*, measured relative to `ECRECOVER` on the Mac only (section 5) |
-| `AUTH_EXEC[mldsa65]` | 4,000 | same |
-| `AUTH_EXEC[mldsa87]` | 7,000 | same |
-| `AUTH_EXEC[slhdsa-sha2-128f]` | 81,000 | same, scaled to the worst-case hash count |
-| `AUTH_EXEC[slhdsa-shake-128s]` | 106,000 | same, scaled to the worst-case hash count |
-| `AUTH_EXEC[slhdsa-shake-128f]` | 317,000 | same, scaled to the worst-case hash count |
-| `AUTH_EXEC[faest128s]` | 2,273,000 | same |
+| `AUTH_EXEC[mldsa44]` | 3,000 | measured relative to `ECRECOVER` (same reference), never below it |
+| `AUTH_EXEC[mldsa65]` | 5,000 | same |
+| `AUTH_EXEC[mldsa87]` | 8,000 | same |
+| `AUTH_EXEC[slhdsa-sha2-128f]` | 100,000 | same, scaled to the worst-case hash count |
+| `AUTH_EXEC[slhdsa-shake-128s]` | 131,000 | same, scaled to the worst-case hash count |
+| `AUTH_EXEC[slhdsa-shake-128f]` | 390,000 | same, scaled to the worst-case hash count |
+| `AUTH_EXEC[faest128s]` | 2,273,000 | same (the Mac, where `faest` has no SIMD path, is the slower machine) |
 | `AUTH_EXEC[faest128f]` | 599,000 | same |
 | `AUTH_BYTE_COST` | 16 | EIP-2028 non-zero calldata byte; PQ auth bytes are high-entropy |
 | `KEY_LOAD_COST` | 2,700 | one cold account access (2,600) plus copying the 899-byte registry entry (3 gas per word, rounded up) |
@@ -399,14 +399,14 @@ configurable accounts, and accepts only the Falcon-512 and leanSPHINCS precompil
 |---|---|---|---|
 | `0x…0201` | Falcon-512 | `message(32) || public_key(897) || signature(666)` = 1595 bytes | 3,000 |
 | `0x…0202` | leanSPHINCS | `message(32) || public_key(32) || signature(7740)` = 7804 bytes | 17,000 |
-| `0x…0203` | SLH-DSA-SHA2-128s | `message(32) || public_key(32) || signature(7856)` = 7920 bytes | 175,000 |
+| `0x…0203` | SLH-DSA-SHA2-128s | `message(32) || public_key(32) || signature(7856)` = 7920 bytes | 30,000 |
 | `0x…0205` | P-521 ECDSA | `message(32) || public_key(67) || signature(132)` = 231 bytes | 40,000 |
 | `0x…0206` | ML-DSA-44 | `message(32) || public_key(1312) || signature(2420)` = 3764 bytes | 3,000 |
-| `0x…0207` | ML-DSA-65 | `message(32) || public_key(1952) || signature(3309)` = 5293 bytes | 4,000 |
-| `0x…0208` | ML-DSA-87 | `message(32) || public_key(2592) || signature(4627)` = 7251 bytes | 7,000 |
-| `0x…0209` | SLH-DSA-SHA2-128f | `message(32) || public_key(32) || signature(17088)` = 17152 bytes | 81,000 |
-| `0x…020a` | SLH-DSA-SHAKE-128s | `message(32) || public_key(32) || signature(7856)` = 7920 bytes | 106,000 |
-| `0x…020b` | SLH-DSA-SHAKE-128f | `message(32) || public_key(32) || signature(17088)` = 17152 bytes | 317,000 |
+| `0x…0207` | ML-DSA-65 | `message(32) || public_key(1952) || signature(3309)` = 5293 bytes | 5,000 |
+| `0x…0208` | ML-DSA-87 | `message(32) || public_key(2592) || signature(4627)` = 7251 bytes | 8,000 |
+| `0x…0209` | SLH-DSA-SHA2-128f | `message(32) || public_key(32) || signature(17088)` = 17152 bytes | 100,000 |
+| `0x…020a` | SLH-DSA-SHAKE-128s | `message(32) || public_key(32) || signature(7856)` = 7920 bytes | 131,000 |
+| `0x…020b` | SLH-DSA-SHAKE-128f | `message(32) || public_key(32) || signature(17088)` = 17152 bytes | 390,000 |
 | `0x…020c` | FAEST-128s | `message(32) || public_key(32) || signature(4506)` = 4570 bytes | 2,273,000 |
 | `0x…020d` | FAEST-128f | `message(32) || public_key(32) || signature(5924)` = 5988 bytes | 599,000 |
 
@@ -414,20 +414,15 @@ configurable accounts, and accepts only the Falcon-512 and leanSPHINCS precompil
   any input of the wrong length. This matches `P256VERIFY` (RIP-7212).
 - Gas is flat and charged whether or not verification succeeds. Insufficient gas is out-of-gas.
 - The precompiles are stateless and identical in every execution path (revm, evm2, proofs).
-- The SLH-DSA-SHA2-128s and P-521 prices are `3,000 × t_verify / t_ecrecover`, rounded up to a
-  thousand, from criterion benchmarks in release builds (`base-common-pq` `pq_signatures` and
-  `base-common-precompiles` `pq_verify`) on an Apple Silicon Mac under load average 17 to 29: SLH-DSA
-  642 µs and 528 µs, P-521 630 µs and 628 µs, against 18.7 µs for the `ECRECOVER` precompile; the
-  slower measurement sets the price. The same constant is `AUTH_EXEC` of the scheme (section 3).
-- The `0x…0206` to `0x…020d` prices are *provisional*: `3,000 × t_verify / t_ecrecover` from the
-  `base-common-precompiles` `pq_verify` bench on an Apple Silicon Mac only (load average 7 to 13,
-  `ECRECOVER` 16.3 µs), rounded up to a thousand and never below 3,000: ML-DSA-44/65/87 14.4, 21.5
-  and 35.0 µs; SLH-DSA-SHA2-128f 232.6 µs; SLH-DSA-SHAKE-128s and -128f 314.9 µs and 913.9 µs;
-  FAEST-128s and -128f 12.35 ms and 3.25 ms. The SLH-DSA prices are scaled like SLH-DSA-SHA2-128s
-  to the worst-case hash count, plus 2%: the 128s sets do about 2,143 hashes on average and 3,823 at
-  most (a factor of 1.78), the 128f sets (22 layers of height 3, 33 FORS trees of height 6) about
-  6,260 and 11,540 (a factor of 1.84). ML-DSA and FAEST verification do a fixed amount of work. They
-  are to be re-measured on the x86 devbox.
+- Every price is `3,000 × t_verify / t_ecrecover`, rounded up to a thousand and never below 3,000, from
+  the `base-common-precompiles` `pq_verify` criterion bench (release build) on both the x86 devbox and an
+  Apple Silicon Mac, with `ECRECOVER` measured in the same run; the slower machine sets the price. The
+  measurements are in [MEASUREMENTS.md section 2](MEASUREMENTS.md#2-gas). The same constant is
+  `AUTH_EXEC` of the scheme (section 3).
+- SLH-DSA prices are scaled to the worst-case hash count, plus 2%: the 128s sets do about 2,143 hashes on
+  average and 3,823 at most (a factor of 1.78), the 128f sets (22 layers of height 3, 33 FORS trees of
+  height 6) about 6,260 and 11,540 (a factor of 1.84). ML-DSA and FAEST verification do a fixed amount of
+  work (ML-DSA's verifier has no rejection loop).
 
 ## 6. Transaction pool and block building
 
@@ -541,8 +536,9 @@ Without the feature the key signs with `slh-dsa` on one thread and the node logs
 startup with one measured signing time. `mach205` is unaudited and its signing is not hardened
 against timing or fault side channels; it is opt-in and only signs: every node, including the
 sequencer, verifies with `slh-dsa`, so a `mach205` bug can only produce signatures that peers
-reject. Measured on an Apple M-series Mac (release build, criterion `block_sign`; setup is a
-one-off timing):
+reject. Devbox timings and the devnet runs with each key are in
+[MEASUREMENTS.md section 5](MEASUREMENTS.md#5-unsafe-block-signing-and-consensus-p2p). On an Apple
+M-series Mac (release build, criterion `block_sign`; setup is a one-off timing):
 
 | Set | `slh-dsa`, 1 thread | `mach205` cached, 1 thread | `mach205` cached, 8 threads | Setup (8 threads) |
 |---|---|---|---|---|

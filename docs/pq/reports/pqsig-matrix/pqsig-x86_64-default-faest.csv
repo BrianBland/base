@@ -1,0 +1,9 @@
+# arch=x86_64 os=linux build_mode=default rustflags="" compile_time_target_features=[avx2=off avx512f=off sha=off neon=off sha2=off sha3=off aes=off] signer_threads=28 rustc="rustc 1.100.1 (20ddd0171 2026-11-25)" quick=false
+scheme,implementation,status,pk_bytes,sig_bytes,keygen_p50_us,sign_p50_us,sign_p99_us,verify_p50_us,verify_p99_us,verify_gas,keygen_n,sign_n,verify_n
+secp256k1,secp256k1 0.30.0 (recover),gas anchor,33,65,11.55,15.13,17.85,22.222,25.548,3000,85946,196737,89323
+FAEST-128s,faest 0.3.0,standard,32,4506,0.06,7575.52,17394.37,6045.569,6198.656,816160,9162935,365,1000
+FAEST-128s,faest 0.3.0 (unpacked key),standard,32,4506,6.01,7663.47,18269.81,6033.386,6360.661,814515,164288,349,1000
+FAEST-128f,faest 0.3.0,standard,32,5924,0.06,1213.96,1937.46,1045.385,1227.168,141128,9207610,2357,1905
+FAEST-128f,faest 0.3.0 (unpacked key),standard,32,5924,6.07,1169.58,1935.08,1045.186,1062.768,141102,162782,2439,1915
+FAEST-EM-128s,faest 0.3.0,standard,32,3906,0.07,6459.94,12923.21,4866.612,5118.225,656999,8424786,432,1000
+FAEST-EM-128f,faest 0.3.0,standard,32,5060,0.07,965.60,1521.36,854.176,1270.289,115315,8517334,2971,2298

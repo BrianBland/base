@@ -8,12 +8,12 @@ This is the summary of the post-quantum Base prototype. The design is in [SPEC.m
 
 | Area | State | Evidence |
 |---|---|---|
-| Falcon-512, leanSPHINCS, SLH-DSA-SHA2-128s and P-521 (classical) as Base transaction (type `0x79`) signature schemes, for named senders and named payers | Works on a devnet | [End-to-end runner, 69 of 69 steps including the key registry](reports/devnet-e2e-all-schemes.md); in-memory sequencer, batcher, L1 and verifier tests for the first two |
+| Base transaction (type `0x79`) signature schemes for named senders and payers: Falcon-512, leanSPHINCS, ML-DSA-44/65/87, the four SLH-DSA-128 sets (SHA2 and SHAKE, s and f), FAEST-128s/f and P-521 (classical) | Works on a devnet | [End-to-end runner, 117 of 117 steps](reports/devnet-e2e-nist-schemes.md); NIST ACVP vectors for ML-DSA and SLH-DSA, NIST KATs for FAEST; in-memory sequencer, batcher, L1 and verifier tests for Falcon-512 and leanSPHINCS |
 | Falcon-512 public key registry: register a key once, then send the signature alone | Works on a devnet, from the runner, the load test and the playground | Runner steps, load runs to 10,000 TPS offered, browser drive; independent review, findings fixed |
 | SHRINCS | **Not implemented** | No Rust implementation matched the specification's test vectors |
-| Verify precompiles at `0x…0201`, `0x…0202`, `0x…0203` and `0x…0205` | Works on a devnet | Same runs; independent reviews, findings fixed |
-| Sequencer signing unsafe blocks with a PQ key (`v5` direct or certified ephemeral `EpochXmss` tag `0x10`) | Works on a devnet across Falcon-512, leanSPHINCS and SLH-DSA-SHA2-128s roots | [Phase 4 devnet run, 69/69 steps](reports/devnet-e2e-phase4.md); 46.4 µs block signing under `leanSPHINCS` `EpochXmss`; independent review + re-review `PASS` |
-| Post-quantum consensus P2P (`/base/pq-transport/1`: pluggable PQ peer identity, hybrid `X25519 + ML-KEM-768`, 33-byte `"pq"` ENR locator) | Works on a devnet (`L2_PQ_P2P_REQUIRED=1`) | Builder and follower authenticate `leanSPHINCS` epoch-delegated identities and stay synced at 200 ms blocks; two review rounds, P1s fixed |
+| Verify precompiles `0x…0201` to `0x…020d` (one per scheme; `0x…0204` unused) | Works on a devnet | Same runs; priced from devbox and Mac benchmarks ([MEASUREMENTS.md section 2](MEASUREMENTS.md#2-gas)); the first four had independent reviews |
+| Sequencer signing unsafe blocks with a PQ key: `v5` direct (Falcon-512, ML-DSA, SLH-DSA, leanSPHINCS) or a certified ephemeral `EpochXmss` tree (tag `0x10`) under any PQ root | Works on a devnet | Nine key options run at 200 ms blocks ([MEASUREMENTS.md section 5](MEASUREMENTS.md#5-unsafe-block-signing-and-consensus-p2p)); direct SLH-DSA signs in 0.13 to 5.4 ms with the opt-in `mach205` signer; `EpochXmss` had an independent review and re-review |
+| Post-quantum consensus P2P (`/base/pq-transport/1`: pluggable PQ peer identity, hybrid `X25519 + ML-KEM-768`, 33-byte `"pq"` ENR locator) | Works on a devnet (`L2_PQ_P2P_REQUIRED=1`) | Builder and follower authenticate each other with Falcon-512, ML-DSA and direct SLH-DSA identities (`mach205`) and with `EpochXmss` identities under leanSPHINCS and FAEST roots, and stay synced at 200 ms blocks; two review rounds on the transport, P1s fixed |
 | Optional `secp256k1` and `ECRECOVER` tripwire (`PqSecp256k1Tripwire`: scheduled timestamp or one-way `ActivationRegistry` latch) | Works on a devnet (`base-pq tripwire`, 9/9 checks) | Rejects classical txs, `secp256k1` Base auth and `ECRECOVER` (`0x` return, `.stateful()` against cross-block cache splits) from block `N+1` while keeping `0x…aa04` seed recovery and PQ txs live |
 | Privileged L2 addresses held by PQ keys | Works on a devnet as an opt-in mode | Former secp256k1 owner rejected, leanSPHINCS owner accepted |
 | M-of-N accounts over any mix of schemes, with weights and owner rotation (configuration hash onchain); 2-of-2 also as a Solidity contract | Work on a devnet | Same runs, and the playground in a browser. **Pool-level review findings open (section 6)** |
@@ -24,16 +24,27 @@ This is the summary of the post-quantum Base prototype. The design is in [SPEC.m
 
 ## 2. Recommendations
 
-### Sequencer p2p signing key: Falcon-512 or certified `EpochXmss` (`0x10`) under a hash-based root
+### Sequencer and P2P signing key: direct SLH-DSA-SHA2-128s with a fast signer, or `EpochXmss`
 
-| | Falcon-512 (`v5` direct) | leanSPHINCS (`v5` direct) | `EpochXmss` (`0x10`, leanSPHINCS or SLH-DSA root) |
-|---|---|---|---|
-| Signing one block (devbox) | 131.5 µs | 123.8 ms (62% of a 200 ms slot) | **46.4 to 46.6 µs** (89 ms background tree rebuild every ~100 s) |
-| Verifying one block (devbox) | 7.5 µs | 128.8 µs | **55.4 µs** cached (171–231 µs once per 1,024-block epoch) |
-| Extra bytes per gossiped block | ~1.5 KB | ~7.7 KB | ~10.3 to 10.4 KB (~4.1 KB with Falcon root) |
-| Assumptions & crash safety | NTRU lattice + float FFT | Hash-only, stateless | **Hash-only (SHA-256 + root)**; ephemeral RAM seed never persists, so restarts cannot reuse leaves |
+| | Falcon-512 | ML-DSA-44 | SLH-DSA-SHA2-128s, `mach205` 8 threads | `EpochXmss` under a hash-based root |
+|---|---|---|---|---|
+| Signing one block (devbox) | 131 µs | 521 µs (48 µs with `aws-lc-rs`) | 1.6 to 1.9 ms (0.5 ms on the GPU) | 47 µs, plus a 90 ms tree rebuild in the background every ~100 s |
+| Verifying one block (devbox) | 7.6 µs | 21 µs | 122 µs (23 µs with `mach205`) | 57 µs cached, 174 µs once per epoch |
+| Extra bytes per gossiped block | 1,499 | 3,668 | 7,824 | 10,288 (leanSPHINCS root) |
+| Follower margin at 1,000 TPS, p50 | 183 ms ahead | 183 ms ahead | 182 ms ahead | 184 ms ahead |
+| Assumptions | NTRU lattices, floating-point signing | module lattices, FIPS 204 | hashes only, FIPS 205, stateless | hashes only; the tree's seed lives in RAM and never persists |
 
-Direct `Falcon-512` is smallest on the wire, while certified ephemeral `EpochXmss` (`--p2p.sequencer.pq-epoch`) delivers **hash-only block signing nearly 3× faster than Falcon-512** with zero persistent leaf-counter state: each 1,024-leaf SHA-256 WOTS+ Merkle tree is built from OS randomness in RAM, pre-rotated at leaf 512 on a background worker, and certified once off the critical path by the cold `leanSPHINCS` or `SLH-DSA-SHA2-128s` root key. Direct per-block `leanSPHINCS` has no slack at 200 ms blocks and is superseded by `EpochXmss`.
+Every option above delivered blocks equally early on the devnet; only direct leanSPHINCS (124 ms per block)
+was late. That makes the choice one of assumptions and standards rather than speed:
+
+- **Direct SLH-DSA-SHA2-128s is now the simplest hash-only option**: a standard, stateless key with no
+  certificate chain, on the same signer for blocks and P2P handshakes. It depends on a fast signer:
+  `slh-dsa` alone takes 113 ms per block. `mach205` is unaudited and not hardened against timing side
+  channels, so either it gets reviewed or a hardened implementation reaches similar speed.
+- **`EpochXmss` remains the fastest hash-only option** and works under any root, including slow ones
+  (leanSPHINCS, FAEST), at the cost of tree rotation and certificate logic.
+- Falcon-512 is smallest on the wire but its standard (FIPS 206) is not published; ML-DSA-44 suits operators
+  that need FIPS 204 HSMs.
 
 ### User accounts: offer both, default to Falcon-512
 
@@ -52,20 +63,27 @@ The native account cost 60,128 gas for a Falcon-512 2-of-2 transfer against 116,
 
 ### Gas
 
-| Operation | Adopted gas | Basis |
-|---|---|---|
-| Falcon-512 verification (precompile and transaction auth) | 3,000 | `ECRECOVER` parity; by time 985 (devbox) to 3,220 (Mac) |
-| leanSPHINCS verification | 17,000 | by time against `ECRECOVER` |
-| SLH-DSA-SHA2-128s verification | 175,000 | worst case, computed as 1.78 times a measured average |
-| P-521 verification (classical) | 40,000 | by time against `ECRECOVER`, with the `aws-lc-rs` verifier |
-| Each byte of a PQ auth blob | 16 | EIP-2028 non-zero calldata byte |
-| Loading a registered Falcon-512 key | 2,700 | one cold account access plus copying the 899-byte entry |
-| Registering a Falcon-512 key | 204,800 | a new account plus the code-deposit price for 899 bytes |
-| First use of a configurable account (new storage slot) | 20,000 | `SSTORE` of a zero slot |
-| Recovery proof verification | 1,800,000 (provisional) | about 13 ms priced like `ECRECOVER` |
+Verification is priced by time against `ECRECOVER` on the slower of the devbox and the Mac, never below
+`ECRECOVER`, and SLH-DSA at its computed worst case. Measurements and the per-transaction totals are in
+[MEASUREMENTS.md section 2](MEASUREMENTS.md#2-gas).
 
-Verification is priced by time against `ECRECOVER`. Data is the larger cost for both schemes: the per-byte
-charge is 83% of Falcon-512's authentication gas and 87% of leanSPHINCS's.
+| Operation | Adopted gas |
+|---|---:|
+| Falcon-512, ML-DSA-44 verification | 3,000 |
+| ML-DSA-65 / ML-DSA-87 verification | 5,000 / 8,000 |
+| leanSPHINCS verification | 17,000 |
+| SLH-DSA-SHA2-128s / SHA2-128f verification | 30,000 / 100,000 |
+| SLH-DSA-SHAKE-128s / SHAKE-128f verification | 131,000 / 390,000 |
+| FAEST-128f / FAEST-128s verification | 599,000 / 2,273,000 |
+| P-521 verification (classical) | 40,000 |
+| Each byte of a PQ auth blob | 16 |
+| Loading / registering a Falcon-512 key | 2,700 / 204,800 |
+| First use of a configurable account (new storage slot) | 20,000 |
+| Recovery proof verification | 1,800,000 (provisional) |
+
+Data is the larger cost for most schemes: the per-byte charge is 60,032 of ML-DSA-44's 65,132 authentication
+gas and 126,528 of SLH-DSA-SHA2-128s's 158,628. FAEST and the SLH-DSA SHAKE and 128f sets are the exceptions,
+dominated by verification.
 
 ### Aggregation: off the block path, streaming $k$-ary recursion, and `leanXMSS` for session keys
 
@@ -142,8 +160,8 @@ and a quantum attacker turns those into valid witnesses for any statement that s
 
 | Workload | Recommended schemes | Why |
 |---|---|---|
-| **Sequencers, market makers, MEV searchers, P2P** (controlled infra, `<200 µs` sign) | **Registered `Falcon-512`** (`666 B`, `7.5 µs` verify), **`EpochXmss` / `LMS` session trees** (`46 µs` sign, hash-only), **`ML-DSA-44` (`aws-lc-rs`) reg** (`2,420 B`, `58 µs` sign, `21.2 µs` verify = **3,000 gas**, FIPS-204 HSMs), **`leanXMSS` session keys** (when L1-aggregated); watch **`MAYO-2` reg** (`186 B` sig) | Controlled actors can register keys once or rotate ephemeral session trees under a `0x…aa03` account. With `aws-lc-rs`, `ML-DSA-44` hits `ECRECOVER` verify parity (`3,000` gas; `ML-DSA-65` Level 3 = `5,000` gas) and is a strong stateless alternative for P2P (`PQ-Eth`) and FIPS-regulated actors despite 3.6× larger signatures than Falcon |
-| **Cold custody, governance, `ProxyAdmin`, infrequent backups** (stateless mandatory) | **`SLH-DSA-SHA2-128s`** (`32 B` pk, `7,856 B` sig, `111 ms` sign with `slh-dsa` 0.2 or `22 ms` / `0.91 ms` (28 threads) / `0.83 ms` (Apple GPU) with experimental `mach205`, `175k` gas), **`leanSPHINCS`** (`32 B` pk, STARK-aggregatable); avoid `SLH-DSA-128f` onchain (`9.2 ms` sign costs `17,088 B` sig and `~490k` verify gas) and `SHAKE` (`6–7×` slower than `SHA2` on SHA-NI); watch **`SHRINCS`** (`~3.6 KB`) and **`SQIsign-I`** (`242 B` `pk+sig`) | Seed-phrase restore across air-gapped devices forbids stateful counters; `128s` strictly beats `128f` on verification gas and calldata whenever sub-200 ms cold signing is tolerable |
+| **Sequencers, market makers, MEV searchers, P2P** (controlled infrastructure, sub-millisecond signing) | **Registered Falcon-512** (666-byte signature, 7.6 µs verify), **ML-DSA-44** (2,420 bytes, 48 µs sign with `aws-lc-rs`, 21 µs verify, 3,000 gas), **`EpochXmss` session trees** (47 µs sign, hash-only), **SLH-DSA-SHA2-128s with a fast signer** (0.5 to 1.9 ms), `leanXMSS` session keys when L1-aggregated; watch MAYO-2 (186-byte signature) | ML-DSA-44 reached 1,545 TPS on the devnet against 8,176 for registered Falcon-512, both limited by block data; ML-DSA is standardized (FIPS 204) and HSM-backed, Falcon is not yet |
+| **Cold custody, governance, `ProxyAdmin`, infrequent backups** (stateless mandatory) | **SLH-DSA-SHA2-128s** (32-byte key, 7,856-byte signature, 113 ms sign with `slh-dsa`, 14 ms with `mach205`, 30,000 gas), **leanSPHINCS** (STARK-aggregatable); avoid the 128f sets onchain (17,088-byte signatures, 100,000 to 390,000 gas) and SHAKE (4 to 5 times slower than SHA2 on SHA-NI and Apple hardware); FAEST-128s/f are smaller (4,506 / 5,924 bytes) but verify 60 times slower than SLH-DSA-SHA2-128s and are not standardized; watch SHRINCS (about 3.6 KB) and SQIsign-I (242 bytes key plus signature) | Restoring from a seed on air-gapped devices rules out stateful counters; 128s beats 128f on gas and data whenever signing in milliseconds is acceptable |
 
 ## 3. Scaling against classical cryptography
 
@@ -157,19 +175,19 @@ at 47 ms.
 
 | Resource | Against secp256k1 | Observation |
 |---|---|---|
-| Signature verification CPU | Falcon-512 lower, leanSPHINCS about 6 times higher | 7.6 µs, 131 µs, against 23 µs |
+| Signature verification CPU | Falcon-512 lower, ML-DSA-44 equal, SLH-DSA-SHA2-128s and leanSPHINCS about 6 times higher, FAEST 60 to 350 times | 7.6, 21, 122, 129 µs and 1.3 to 7.8 ms, against 22 µs; FAEST caps a 200 ms block at 95 (128f) or 17 (128s) transfers |
 | Block building | no worse | 8.5 ms (Falcon-512) against 11.5 ms (secp256k1) at 1,000 TPS |
 | Block and gossip size | 10 to 70 times larger | 458 KB mean, 801 KB max per 200 ms block at 2,000 Falcon-512 TPS |
-| L1 data | 18 times (Falcon-512), 89 times (leanSPHINCS) | the first limit reached |
+| L1 data | 7.9 to 18 times (Falcon-512), 43 to 82 times (ML-DSA), 52 to 67 times (FAEST), 89 to 90 times (leanSPHINCS, SLH-DSA-128s), 194 times (SLH-DSA-128f) | the first limit reached |
 | History storage | 15.9 GB per day (Falcon-512), 8.1 GB with registered keys, or 71 GB (leanSPHINCS) per 100 TPS, measured on disk | against 2.7 GB for named secp256k1 Base transactions |
 | Follower catching up | no problem seen | 246 blocks of 2,000 Falcon-512 TPS (100 MB) caught up in 2.85 s after a restart |
-| Client signing | leanSPHINCS 127 ms | the load generator, not the chain, capped leanSPHINCS at about 95 TPS |
-| SLH-DSA-SHA2-128s transfers | 769 TPS, chain not saturated | signed with `mach205` (22 ms per signature); the load generator's signing on the same machine was the limit |
+| Client signing | leanSPHINCS 127 ms, SLH-DSA-SHA2-128s 14 ms with `mach205` | the load generator, not the chain, capped leanSPHINCS at 99 TPS and SLH-DSA-SHA2-128s at 769 |
+| Sustained transfers on the devnet before a limit | ML-DSA-44 1,545, ML-DSA-87 794, SLH-DSA-SHA2-128s 769, FAEST-128f 485, SLH-DSA-128f 335, FAEST-128s 80 TPS | block data for every scheme except FAEST, where verification in the builder ran out of slot time ([MEASUREMENTS.md section 6](MEASUREMENTS.md#6-load-on-the-devnet)) |
 
 **New bottlenecks, in the order they bite:**
 
-1. **L1 data.** At 14 blobs per L1 block, data alone caps Falcon-512 at about 95 transactions per second
-   and leanSPHINCS at about 19, against about 1,700 for secp256k1.
+1. **L1 data.** At 14 blobs per L1 block, data alone caps Falcon-512 at about 95 transactions per second,
+   ML-DSA-44 at 40, SLH-DSA-SHA2-128s and leanSPHINCS at about 19, against about 1,700 for secp256k1.
 2. **The batcher's data throttle.** It caps the size of a transaction the builder may include as its
    backlog grows, down to a floor below the size of any PQ transaction. In the test, PQ transactions stopped
    being included within seconds while secp256k1 transactions still flowed.
@@ -182,7 +200,9 @@ at 47 ms.
    transactions and would need revisiting.
 4. **Proving throughput**, if aggregation is used: about 600 to 970 leanSPHINCS signatures per second per
    16-core machine. How it scales across machines was not measured.
-5. **leanSPHINCS block signing**, if that key were chosen for the sequencer.
+5. **Signature verification in the builder** for slow schemes: FAEST already hits it before block data.
+   Checking signatures in parallel before execution would lift it.
+6. **leanSPHINCS block signing**, if that key were chosen for the sequencer.
 
 **What should be asynchronous.** Block production does not need to change. Aggregation proving has to sit
 beside the batcher, off the block path, with raw signatures as the fallback so liveness never depends on a
@@ -196,7 +216,11 @@ Data, before and after aggregation, per transaction posted:
 |---|---|---|
 | secp256k1 (EIP-1559) | 89 | 1,467 |
 | Falcon-512 | 1,600 | 81 |
+| ML-DSA-44 | 3,768 | 34.5 |
+| FAEST-128s | 4,568 | 28.5 |
 | leanSPHINCS | 7,876 | 16.5 |
+| SLH-DSA-SHA2-128s | 7,992 | 16.3 |
+| SLH-DSA-SHA2-128f | 17,224 | 7.5 |
 | leanSPHINCS, signatures replaced by one proof per 1,000 (computed) | 419 | 310 |
 | Falcon-512, key registered once (measured in the harness) | 704 | 185 |
 
@@ -237,7 +261,8 @@ Found while building and running this, beyond the features themselves.
 - **Activation gap.** A PQ sequencer cannot publish before PQ block signing activates, so followers advance
   only through L1 until then (about a minute on the devnet). A real rollout needs the secp256k1 key to keep
   signing until activation.
-- **Signing on the event loop.** Block signing is synchronous on the network actor.
+- **Signing on the event loop.** Block signing is synchronous on the network actor. With `mach205` it takes
+  1.6 to 1.9 ms per block on 8 threads; without it, direct SLH-DSA would block the actor for 113 ms.
 - **Remote signer and high availability.** The remote signer is secp256k1 only, and only the
   single-sequencer devnet was run; the conductor path is untested with a PQ key.
 - **Peer scoring is off by default**, so a peer replaying the sequencer's public key with a bad signature
@@ -303,6 +328,11 @@ Found while building and running this, beyond the features themselves.
   except that they decode a compressed key whose `y` coordinate is tiny to opposite points (a parity bug
   in the RustCrypto crate, derived by the reviewer and not run). An honest key hits this with probability
   about 2^-460. A proof program built with `std` would select `aws-lc-rs`, which may not build for a zkVM.
+- **ML-DSA, the SLH-DSA 128f and SHAKE sets, FAEST and the `mach205` signing path had no independent
+  review.** They are tested against NIST vectors (ML-DSA, SLH-DSA) and KATs (FAEST), and `mach205` against
+  `slh-dsa` byte for byte. `mach205` is the owner's experimental crate: unaudited and not hardened against
+  timing side channels, so it is an opt-in feature and never verifies. FAEST is a round-2 candidate in NIST's
+  additional-signatures process; its format may change.
 - **The M-of-N demo tooling was not reviewed.**
 - **Phase 4 reviews (`EpochXmss`, `/base/pq-transport/1`, `secp256k1` tripwire).** Cross-family review and re-review passed `EpochXmss` (`03762a02a7`, `OK with notes`) and verified all consensus/precompile-cache/EVM-builder fixes on the tripwire (`6f890f88fc`, `77e43a9f1c`), including marking `0x01` `.stateful()` from Zenith so Reth's cross-block `PrecompileCache` cannot serve a pre-tripwire `ecrecover` hit, and allowing unsigned `eth_call` (`disable_fee_charge`) simulations after activation. Remaining open notes: `BaseZkvmPrecompiles` in out-of-scope ZK proof crates does not wire the tripwire switch; a txpool admission validated right as the head flips can linger until block building rejects it, and a transient head-latch DB read failure evicts pooled classical transactions; and restarting an ephemeral-key P2P node twice within the same Unix second reuses the wall-clock ENR `seq`.
 - **The recovery prover's zero-knowledge claim** rests on the builder's reading of RISC Zero's source and
