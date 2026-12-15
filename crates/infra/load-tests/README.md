@@ -97,7 +97,7 @@ FUNDER_KEY=0x... LOAD_TEST_OUTPUT=denim-results.json \
 
 Activate Everest and `PqTransactionAuth` on a local native builder with 200 ms blocks.
 Each profile sends one self-paid EIP-8430 ETH transfer per transaction. The named
-secp256k1 profile is the comparison baseline. The six named profiles may be
+secp256k1 profile is the comparison baseline. The fourteen named profiles may be
 mixed with one another and with bare EIP-8430 or ordinary ETH transfers. In a
 named run the weights allocate fixed sender cohorts (rounded to whole senders,
 with at least one per positive-weight type); the same seed and sender indices
@@ -113,15 +113,30 @@ calibration. Build and run the profiles in release mode, sequentially:
 ```bash
 export FUNDER_KEY=0x...  # Genesis-prefunded devnet key with at least 1 ETH plus fees per run
 cargo build --release -p base-load-tester-bin
-for profile in named-k1 falcon512 falcon512-registered leansphincs slhdsa-sha2-128s config-2of2-falcon512 pq-mixed; do
+for profile in named-k1 falcon512 falcon512-registered leansphincs slhdsa-sha2-128s \
+  slhdsa-sha2-128f slhdsa-shake-128s slhdsa-shake-128f mldsa44 mldsa65 mldsa87 \
+  faest-128s faest-128f config-2of2-falcon512 pq-mixed; do
   LOAD_TEST_OUTPUT="eip8430-${profile}.json" target/release/base-load-tester \
     "crates/infra/load-tests/examples/eip8430-${profile}.yaml"
 done
 ```
 
-`eip8430-slhdsa-sha2-128s.yaml` signs with `mach205` (enabled by default in this crate),
-whose output is byte-identical to `slh-dsa`, which all verification uses. Its 7,908-byte
-auth blob prices at 303,628 gas, so it declares a 360,000-gas ceiling.
+The four SLH-DSA profiles sign with `mach205` (enabled by default in this crate), whose
+output is byte-identical to `slh-dsa`, which all verification uses. Each single-key
+profile from SLH-DSA-SHA2-128s on declares its authentication gas (verification gas,
+2,100 and 16 per auth-blob byte) plus 50,000, rounded up to 10,000:
+
+| Profile | Auth blob (bytes) | Authentication gas | Declared ceiling |
+| --- | ---: | ---: | ---: |
+| `slhdsa-sha2-128s` | 7,908 | 303,628 | 360,000 |
+| `slhdsa-sha2-128f` | 17,140 | 357,340 | 410,000 |
+| `slhdsa-shake-128s` | 7,908 | 234,628 | 290,000 |
+| `slhdsa-shake-128f` | 17,140 | 593,340 | 650,000 |
+| `mldsa44` | 3,752 | 65,132 | 120,000 |
+| `mldsa65` | 5,281 | 90,596 | 150,000 |
+| `mldsa87` | 7,239 | 124,924 | 180,000 |
+| `faest-128s` | 4,558 | 2,348,028 | 2,400,000 |
+| `faest-128f` | 5,976 | 696,716 | 750,000 |
 
 `eip8430-falcon512-registered.yaml` (workload `eip8430_transfer_falcon512_registered`)
 uses the Falcon-512 key registry (`docs/pq/SPEC.md`, section 3, "Registered public

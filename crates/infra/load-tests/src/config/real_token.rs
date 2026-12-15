@@ -195,6 +195,14 @@ fn validate_real_token_pair_matches_swaps(
             | TxTypeConfig::Eip8430TransferFalcon512Registered
             | TxTypeConfig::Eip8430TransferLeansphincs
             | TxTypeConfig::Eip8430TransferSlhDsaSha2128s
+            | TxTypeConfig::Eip8430TransferMlDsa44
+            | TxTypeConfig::Eip8430TransferMlDsa65
+            | TxTypeConfig::Eip8430TransferMlDsa87
+            | TxTypeConfig::Eip8430TransferSlhDsaSha2128f
+            | TxTypeConfig::Eip8430TransferSlhDsaShake128s
+            | TxTypeConfig::Eip8430TransferSlhDsaShake128f
+            | TxTypeConfig::Eip8430TransferFaest128s
+            | TxTypeConfig::Eip8430TransferFaest128f
             | TxTypeConfig::Eip8430TransferConfig2of2Falcon512
             | TxTypeConfig::Calldata { .. }
             | TxTypeConfig::X402

@@ -51,6 +51,25 @@ impl Eip8430NamedTransferPayload {
         * PqScheme::Falcon512.public_key_len() as u64
         - TxBaseGasSchedule::KEY_LOAD_COST;
 
+    /// Gas a single-key post-quantum transfer declares beyond its sender authentication: the rest
+    /// of its intrinsic gas, a fresh recipient and margin.
+    pub const PQ_TRANSFER_HEADROOM: u64 = 50_000;
+
+    /// Granularity a derived ceiling is rounded up to.
+    pub const GAS_LIMIT_ROUNDING: u64 = 10_000;
+
+    /// Declared ceiling for a transfer authenticated by a full-form `scheme` auth blob: its
+    /// authentication gas (`AUTH_EXEC[scheme] + COLD_SLOAD + AUTH_BYTE_COST * len(auth)`) plus
+    /// [`Self::PQ_TRANSFER_HEADROOM`], rounded up to [`Self::GAS_LIMIT_ROUNDING`].
+    pub const fn pq_gas_limit(scheme: PqScheme) -> u64 {
+        let auth_len = size_of::<Address>() + scheme.public_key_len() + scheme.signature_len();
+        let auth = TxBaseGasSchedule::auth_exec(scheme)
+            + TxBaseGasSchedule::COLD_SLOAD
+            + TxBaseGasSchedule::AUTH_BYTE_COST * auth_len as u64;
+        (auth + Self::PQ_TRANSFER_HEADROOM).div_ceil(Self::GAS_LIMIT_ROUNDING)
+            * Self::GAS_LIMIT_ROUNDING
+    }
+
     /// Declared ceiling for one value transfer under `kind`.
     ///
     /// Gas-limit billing charges a block for the declared limit, so each workload declares what its
@@ -68,8 +87,15 @@ impl Eip8430NamedTransferPayload {
             }
             crate::NamedAuthKind::Config2Of2Falcon512 => 110_000,
             crate::NamedAuthKind::LeanSphincs => Self::GAS_LIMIT,
-            // Its 7,908-byte auth blob prices at 303,628 gas.
-            crate::NamedAuthKind::SlhDsaSha2128s => 360_000,
+            crate::NamedAuthKind::SlhDsaSha2128s => Self::pq_gas_limit(PqScheme::SlhDsaSha2128s),
+            crate::NamedAuthKind::MlDsa44 => Self::pq_gas_limit(PqScheme::MlDsa44),
+            crate::NamedAuthKind::MlDsa65 => Self::pq_gas_limit(PqScheme::MlDsa65),
+            crate::NamedAuthKind::MlDsa87 => Self::pq_gas_limit(PqScheme::MlDsa87),
+            crate::NamedAuthKind::SlhDsaSha2128f => Self::pq_gas_limit(PqScheme::SlhDsaSha2128f),
+            crate::NamedAuthKind::SlhDsaShake128s => Self::pq_gas_limit(PqScheme::SlhDsaShake128s),
+            crate::NamedAuthKind::SlhDsaShake128f => Self::pq_gas_limit(PqScheme::SlhDsaShake128f),
+            crate::NamedAuthKind::Faest128s => Self::pq_gas_limit(PqScheme::Faest128s),
+            crate::NamedAuthKind::Faest128f => Self::pq_gas_limit(PqScheme::Faest128f),
         }
     }
 }
@@ -113,8 +139,9 @@ mod tests {
     #[test]
     fn named_native_profiles_parse_with_the_expected_mix() {
         use NamedAuthKind::{
-            Config2Of2Falcon512, Falcon512, Falcon512Registered, LeanSphincs, NamedK1,
-            SlhDsaSha2128s,
+            Config2Of2Falcon512, Faest128f, Faest128s, Falcon512, Falcon512Registered, LeanSphincs,
+            MlDsa44, MlDsa65, MlDsa87, NamedK1, SlhDsaSha2128f, SlhDsaSha2128s, SlhDsaShake128f,
+            SlhDsaShake128s,
         };
 
         for (yaml, expected) in [
@@ -129,6 +156,23 @@ mod tests {
                 include_str!("../../../examples/eip8430-slhdsa-sha2-128s.yaml"),
                 vec![(SlhDsaSha2128s, 100)],
             ),
+            (include_str!("../../../examples/eip8430-mldsa44.yaml"), vec![(MlDsa44, 100)]),
+            (include_str!("../../../examples/eip8430-mldsa65.yaml"), vec![(MlDsa65, 100)]),
+            (include_str!("../../../examples/eip8430-mldsa87.yaml"), vec![(MlDsa87, 100)]),
+            (
+                include_str!("../../../examples/eip8430-slhdsa-sha2-128f.yaml"),
+                vec![(SlhDsaSha2128f, 100)],
+            ),
+            (
+                include_str!("../../../examples/eip8430-slhdsa-shake-128s.yaml"),
+                vec![(SlhDsaShake128s, 100)],
+            ),
+            (
+                include_str!("../../../examples/eip8430-slhdsa-shake-128f.yaml"),
+                vec![(SlhDsaShake128f, 100)],
+            ),
+            (include_str!("../../../examples/eip8430-faest-128s.yaml"), vec![(Faest128s, 100)]),
+            (include_str!("../../../examples/eip8430-faest-128f.yaml"), vec![(Faest128f, 100)]),
             (
                 include_str!("../../../examples/eip8430-config-2of2-falcon512.yaml"),
                 vec![(Config2Of2Falcon512, 100)],
@@ -160,6 +204,14 @@ mod tests {
                 NamedAuthKind::SlhDsaSha2128s,
                 base_common_pq::PqScheme::SlhDsaSha2128s.authenticator(),
             ),
+            (NamedAuthKind::MlDsa44, PqScheme::MlDsa44.authenticator()),
+            (NamedAuthKind::MlDsa65, PqScheme::MlDsa65.authenticator()),
+            (NamedAuthKind::MlDsa87, PqScheme::MlDsa87.authenticator()),
+            (NamedAuthKind::SlhDsaSha2128f, PqScheme::SlhDsaSha2128f.authenticator()),
+            (NamedAuthKind::SlhDsaShake128s, PqScheme::SlhDsaShake128s.authenticator()),
+            (NamedAuthKind::SlhDsaShake128f, PqScheme::SlhDsaShake128f.authenticator()),
+            (NamedAuthKind::Faest128s, PqScheme::Faest128s.authenticator()),
+            (NamedAuthKind::Faest128f, PqScheme::Faest128f.authenticator()),
             (
                 NamedAuthKind::Config2Of2Falcon512,
                 TxBaseConstants::CONFIGURABLE_ACCOUNT_AUTHENTICATOR,

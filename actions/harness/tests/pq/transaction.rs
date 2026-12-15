@@ -53,7 +53,7 @@ async fn named_sender_executes_and_derives(
 }
 
 // One empty-data transfer to an existing EOA: no bytecode or account creation.
-fn empty_eoa_transfer_gas(signed: &TxBaseSigned, auth_execution: u64, auth_len: u64) -> u64 {
+const fn empty_eoa_transfer_gas(signed: &TxBaseSigned, auth_execution: u64, auth_len: u64) -> u64 {
     let zero = signed.metered_payload_zero_bytes() as u64;
     let nonzero = signed.metered_payload_len() as u64 - zero;
     12_000 + 2_600 + 6_000 + auth_execution + 2_100 + 16 * auth_len + 10 * (zero + 4 * nonzero)

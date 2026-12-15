@@ -2,7 +2,7 @@
 
 This report measures the L1 data posted for post-quantum and classical L2 value transfers. The action harness executes and batches one L2 block of each kind and verifies that the L1 data re-derives the same L2 block. The sizing projections at the end were computed, not executed.
 
-- Base commit: `6919f7b8e16db1d6a4fea6922f662139d202e987`, plus the action-test commit that follows it.
+- Base commit: `a2e10ec63c0ee8dbbf17157916237a91b4b77361`, plus the load-workload and DA-harness commit that follows it. The N=10 k1 and Falcon rows differ from the earlier `6919f7b8` run by 1 to 3 frame bytes; every N=1 and N=100 row is unchanged.
 - Machine: MacBook Pro, Apple M4 Max, 14 cores (10 performance, 4 efficiency), 36 GB RAM, macOS 27.2 (`26B123`), Rust 1.96.0.
 - Reproduce from the Base repository root:
 
@@ -12,7 +12,7 @@ This report measures the L1 data posted for post-quantum and classical L2 value 
 
 ## Measured
 
-The production batcher uses **Single batches** (no span switch in the encoder) and default **Brotli quality 9**, once with default blob DA and once with calldata DA. Each row has N distinct senders and recipients, with a distinct payer per sponsored transaction. Each Blob/Calldata pair uses the same signed transaction bytes. `Raw B/tx` is the average raw typed transaction length before batch encoding. `Frame data B` sums the compressed channel bytes carried by the posted frames, excluding frame headers. `Physical posted B` counts full padded blob bytes or the complete calldata (derivation version plus serialized frames), excluding the L1 transaction envelope, commitments, and proofs. `Frame/raw` divides total frame data by total raw typed transaction bytes; fixed batch overhead can make it greater than 1.
+The production batcher uses **Single batches** (no span switch in the encoder) and default **Brotli quality 9**, once with default blob DA and once with calldata DA. Each row has N distinct senders and recipients, with a distinct payer per sponsored transaction. Each Blob/Calldata pair uses the same signed transaction bytes. The ML-DSA, SLH-DSA and FAEST rows are single-key named senders like the Falcon and leanSPHINCS rows; each declares the 200,000-gas transfer ceiling plus its authentication gas, and the block gas limit is raised to fit all N transfers. Neither changes the encoded length: every declared gas limit still fits the 3 bytes the 200,000-gas ceiling takes, and the block gas limit is not posted. `Raw B/tx` is the average raw typed transaction length before batch encoding. `Frame data B` sums the compressed channel bytes carried by the posted frames, excluding frame headers. `Physical posted B` counts full padded blob bytes or the complete calldata (derivation version plus serialized frames), excluding the L1 transaction envelope, commitments, and proofs. `Frame/raw` divides total frame data by total raw typed transaction bytes; fixed batch overhead can make it greater than 1.
 
 One on-chain EIP-4844 blob is 131,072 bytes (`alloy_eips::eip4844::BYTES_PER_BLOB`). OP blob encoding leaves 130,044 bytes (`EncoderConfig::BLOB_MAX_DATA_SIZE`); subtract its 1-byte derivation version and 23-byte `Frame::ENCODED_OVERHEAD` to get 130,020 usable bytes for a full frame. `Tx/blob = 130020 / (Frame data B/N)` and `Blobs/1k tx = 1000 / (Tx/blob)`. These are continuous-packing estimates, not integer blob counts for individual batches. For calldata rows the estimate shows the equivalent blob capacity, not a blob actually posted.
 
@@ -26,20 +26,20 @@ One on-chain EIP-4844 blob is 131,072 bytes (`alloy_eips::eip4844::BYTES_PER_BLO
 | Eip1559 | Calldata | 100 | 111.99 | 8863 | 8887 | 88.63 | 0.7914 | 1467.00 | 0.68 |
 | BareK1 | Blob | 1 | 123.00 | 205 | 131072 | 205.00 | 1.6667 | 634.24 | 1.58 |
 | BareK1 | Calldata | 1 | 123.00 | 205 | 229 | 205.00 | 1.6667 | 634.24 | 1.58 |
-| BareK1 | Blob | 10 | 123.00 | 1012 | 131072 | 101.20 | 0.8228 | 1284.78 | 0.78 |
-| BareK1 | Calldata | 10 | 123.00 | 1012 | 1036 | 101.20 | 0.8228 | 1284.78 | 0.78 |
+| BareK1 | Blob | 10 | 123.00 | 1009 | 131072 | 100.90 | 0.8203 | 1288.60 | 0.78 |
+| BareK1 | Calldata | 10 | 123.00 | 1009 | 1033 | 100.90 | 0.8203 | 1288.60 | 0.78 |
 | BareK1 | Blob | 100 | 123.00 | 8771 | 131072 | 87.71 | 0.7131 | 1482.39 | 0.67 |
 | BareK1 | Calldata | 100 | 123.00 | 8771 | 8795 | 87.71 | 0.7131 | 1482.39 | 0.67 |
 | NamedK1 | Blob | 1 | 163.00 | 243 | 131072 | 243.00 | 1.4908 | 535.06 | 1.87 |
 | NamedK1 | Calldata | 1 | 163.00 | 243 | 267 | 243.00 | 1.4908 | 535.06 | 1.87 |
-| NamedK1 | Blob | 10 | 163.00 | 1229 | 131072 | 122.90 | 0.7540 | 1057.93 | 0.95 |
-| NamedK1 | Calldata | 10 | 163.00 | 1229 | 1253 | 122.90 | 0.7540 | 1057.93 | 0.95 |
+| NamedK1 | Blob | 10 | 163.00 | 1228 | 131072 | 122.80 | 0.7534 | 1058.79 | 0.94 |
+| NamedK1 | Calldata | 10 | 163.00 | 1228 | 1252 | 122.80 | 0.7534 | 1058.79 | 0.94 |
 | NamedK1 | Blob | 100 | 163.00 | 10908 | 131072 | 109.08 | 0.6692 | 1191.97 | 0.84 |
 | NamedK1 | Calldata | 100 | 163.00 | 10908 | 10932 | 109.08 | 0.6692 | 1191.97 | 0.84 |
 | Falcon | Blob | 1 | 1663.00 | 1749 | 131072 | 1749.00 | 1.0517 | 74.34 | 13.45 |
 | Falcon | Calldata | 1 | 1663.00 | 1749 | 1773 | 1749.00 | 1.0517 | 74.34 | 13.45 |
-| Falcon | Blob | 10 | 1663.00 | 16181 | 131072 | 1618.10 | 0.9730 | 80.35 | 12.45 |
-| Falcon | Calldata | 10 | 1663.00 | 16181 | 16205 | 1618.10 | 0.9730 | 80.35 | 12.45 |
+| Falcon | Blob | 10 | 1663.00 | 16183 | 131072 | 1618.30 | 0.9731 | 80.34 | 12.45 |
+| Falcon | Calldata | 10 | 1663.00 | 16183 | 16207 | 1618.30 | 0.9731 | 80.34 | 12.45 |
 | Falcon | Blob | 100 | 1663.00 | 160026 | 262144 | 1600.26 | 0.9623 | 81.25 | 12.31 |
 | Falcon | Calldata | 100 | 1663.00 | 160026 | 160074 | 1600.26 | 0.9623 | 81.25 | 12.31 |
 | LeanSphincs | Blob | 1 | 7872.00 | 7958 | 131072 | 7958.00 | 1.0109 | 16.34 | 61.21 |
@@ -54,8 +54,56 @@ One on-chain EIP-4844 blob is 131,072 bytes (`alloy_eips::eip4844::BYTES_PER_BLO
 | FalconPayer | Calldata | 10 | 1729.00 | 16797 | 16821 | 1679.70 | 0.9715 | 77.41 | 12.92 |
 | FalconPayer | Blob | 100 | 1729.00 | 166544 | 262144 | 1665.44 | 0.9632 | 78.07 | 12.81 |
 | FalconPayer | Calldata | 100 | 1729.00 | 166544 | 166592 | 1665.44 | 0.9632 | 78.07 | 12.81 |
+| MlDsa44 | Blob | 1 | 3832.00 | 3916 | 131072 | 3916.00 | 1.0219 | 33.20 | 30.12 |
+| MlDsa44 | Calldata | 1 | 3832.00 | 3916 | 3940 | 3916.00 | 1.0219 | 33.20 | 30.12 |
+| MlDsa44 | Blob | 10 | 3832.00 | 37801 | 131072 | 3780.10 | 0.9865 | 34.40 | 29.07 |
+| MlDsa44 | Calldata | 10 | 3832.00 | 37801 | 37825 | 3780.10 | 0.9865 | 34.40 | 29.07 |
+| MlDsa44 | Blob | 100 | 3832.00 | 376781 | 393216 | 3767.81 | 0.9832 | 34.51 | 28.98 |
+| MlDsa44 | Calldata | 100 | 3832.00 | 376781 | 376853 | 3767.81 | 0.9832 | 34.51 | 28.98 |
+| MlDsa65 | Blob | 1 | 5361.00 | 5447 | 131072 | 5447.00 | 1.0160 | 23.87 | 41.89 |
+| MlDsa65 | Calldata | 1 | 5361.00 | 5447 | 5471 | 5447.00 | 1.0160 | 23.87 | 41.89 |
+| MlDsa65 | Blob | 10 | 5361.00 | 53134 | 131072 | 5313.40 | 0.9911 | 24.47 | 40.87 |
+| MlDsa65 | Calldata | 10 | 5361.00 | 53134 | 53158 | 5313.40 | 0.9911 | 24.47 | 40.87 |
+| MlDsa65 | Blob | 100 | 5361.00 | 529897 | 655360 | 5298.97 | 0.9884 | 24.54 | 40.76 |
+| MlDsa65 | Calldata | 100 | 5361.00 | 529897 | 530017 | 5298.97 | 0.9884 | 24.54 | 40.76 |
+| MlDsa87 | Blob | 1 | 7319.00 | 7405 | 131072 | 7405.00 | 1.0118 | 17.56 | 56.95 |
+| MlDsa87 | Calldata | 1 | 7319.00 | 7405 | 7429 | 7405.00 | 1.0118 | 17.56 | 56.95 |
+| MlDsa87 | Blob | 10 | 7319.00 | 73307 | 131072 | 7330.70 | 1.0016 | 17.74 | 56.38 |
+| MlDsa87 | Calldata | 10 | 7319.00 | 73307 | 73331 | 7330.70 | 1.0016 | 17.74 | 56.38 |
+| MlDsa87 | Blob | 100 | 7319.00 | 725579 | 786432 | 7255.79 | 0.9914 | 17.92 | 55.81 |
+| MlDsa87 | Calldata | 100 | 7319.00 | 725579 | 725723 | 7255.79 | 0.9914 | 17.92 | 55.81 |
+| SlhDsaSha2128f | Blob | 1 | 17220.00 | 17302 | 131072 | 17302.00 | 1.0048 | 7.51 | 133.07 |
+| SlhDsaSha2128f | Calldata | 1 | 17220.00 | 17302 | 17326 | 17302.00 | 1.0048 | 7.51 | 133.07 |
+| SlhDsaSha2128f | Blob | 10 | 17220.00 | 172317 | 262144 | 17231.70 | 1.0007 | 7.55 | 132.53 |
+| SlhDsaSha2128f | Calldata | 10 | 17220.00 | 172317 | 172365 | 17231.70 | 1.0007 | 7.55 | 132.53 |
+| SlhDsaSha2128f | Blob | 100 | 17220.00 | 1722390 | 1835008 | 17223.90 | 1.0002 | 7.55 | 132.47 |
+| SlhDsaSha2128f | Calldata | 100 | 17220.00 | 1722390 | 1722726 | 17223.90 | 1.0002 | 7.55 | 132.47 |
+| SlhDsaShake128s | Blob | 1 | 7988.00 | 8074 | 131072 | 8074.00 | 1.0108 | 16.10 | 62.10 |
+| SlhDsaShake128s | Calldata | 1 | 7988.00 | 8074 | 8098 | 8074.00 | 1.0108 | 16.10 | 62.10 |
+| SlhDsaShake128s | Blob | 10 | 7988.00 | 79997 | 131072 | 7999.70 | 1.0015 | 16.25 | 61.53 |
+| SlhDsaShake128s | Calldata | 10 | 7988.00 | 79997 | 80021 | 7999.70 | 1.0015 | 16.25 | 61.53 |
+| SlhDsaShake128s | Blob | 100 | 7988.00 | 799187 | 917504 | 7991.87 | 1.0005 | 16.27 | 61.47 |
+| SlhDsaShake128s | Calldata | 100 | 7988.00 | 799187 | 799355 | 7991.87 | 1.0005 | 16.27 | 61.47 |
+| SlhDsaShake128f | Blob | 1 | 17220.00 | 17302 | 131072 | 17302.00 | 1.0048 | 7.51 | 133.07 |
+| SlhDsaShake128f | Calldata | 1 | 17220.00 | 17302 | 17326 | 17302.00 | 1.0048 | 7.51 | 133.07 |
+| SlhDsaShake128f | Blob | 10 | 17220.00 | 172317 | 262144 | 17231.70 | 1.0007 | 7.55 | 132.53 |
+| SlhDsaShake128f | Calldata | 10 | 17220.00 | 172317 | 172365 | 17231.70 | 1.0007 | 7.55 | 132.53 |
+| SlhDsaShake128f | Blob | 100 | 17220.00 | 1722390 | 1835008 | 17223.90 | 1.0002 | 7.55 | 132.47 |
+| SlhDsaShake128f | Calldata | 100 | 17220.00 | 1722390 | 1722726 | 17223.90 | 1.0002 | 7.55 | 132.47 |
+| Faest128s | Blob | 1 | 4638.00 | 4724 | 131072 | 4724.00 | 1.0185 | 27.52 | 36.33 |
+| Faest128s | Calldata | 1 | 4638.00 | 4724 | 4748 | 4724.00 | 1.0185 | 27.52 | 36.33 |
+| Faest128s | Blob | 10 | 4638.00 | 45812 | 131072 | 4581.20 | 0.9878 | 28.38 | 35.23 |
+| Faest128s | Calldata | 10 | 4638.00 | 45812 | 45836 | 4581.20 | 0.9878 | 28.38 | 35.23 |
+| Faest128s | Blob | 100 | 4638.00 | 456791 | 524288 | 4567.91 | 0.9849 | 28.46 | 35.13 |
+| Faest128s | Calldata | 100 | 4638.00 | 456791 | 456887 | 4567.91 | 0.9849 | 28.46 | 35.13 |
+| Faest128f | Blob | 1 | 6056.00 | 6142 | 131072 | 6142.00 | 1.0142 | 21.17 | 47.24 |
+| Faest128f | Calldata | 1 | 6056.00 | 6142 | 6166 | 6142.00 | 1.0142 | 21.17 | 47.24 |
+| Faest128f | Blob | 10 | 6056.00 | 59690 | 131072 | 5969.00 | 0.9856 | 21.78 | 45.91 |
+| Faest128f | Calldata | 10 | 6056.00 | 59690 | 59714 | 5969.00 | 0.9856 | 21.78 | 45.91 |
+| Faest128f | Blob | 100 | 6056.00 | 594600 | 655360 | 5946.00 | 0.9818 | 21.87 | 45.73 |
+| Faest128f | Calldata | 100 | 6056.00 | 594600 | 594720 | 5946.00 | 0.9818 | 21.87 | 45.73 |
 
-At N=100, the baseline is 88.63 compressed frame bytes per transfer; bare and named Base k1 transfers are 87.71 and 109.08 B/tx. Named Falcon reaches 1,600.26 B/tx (about 18× baseline), Falcon sponsorship 1,665.44 B/tx (about 19×), and leanSPHINCS 7,875.87 B/tx (about 89×). The 100-transfer EIP-1559, Falcon, and leanSPHINCS batches physically post 1, 2, and 7 blobs, respectively; leanSPHINCS barely compresses at all, so denser batching chiefly amortizes framing and unused blob capacity. Larger authorization data raises the DA component of fees at like-for-like prices and packing; these byte counts are not a fee quote and do not price L1 execution or calldata byte composition.
+At N=100, the baseline is 88.63 compressed frame bytes per transfer; bare and named Base k1 transfers are 87.71 and 109.08 B/tx. Named Falcon reaches 1,600.26 B/tx (about 18× baseline), Falcon sponsorship 1,665.44 B/tx (about 19×), and leanSPHINCS 7,875.87 B/tx (about 89×). The 100-transfer EIP-1559, Falcon, and leanSPHINCS batches physically post 1, 2, and 7 blobs, respectively; leanSPHINCS barely compresses at all, so denser batching chiefly amortizes framing and unused blob capacity. At N=100 the NIST schemes post 3,767.81 (ML-DSA-44), 5,298.97 (ML-DSA-65) and 7,255.79 (ML-DSA-87) B/tx, 4,567.91 (FAEST-128s) and 5,946.00 (FAEST-128f) B/tx, 7,991.87 B/tx for SLH-DSA-SHAKE-128s and 17,223.90 B/tx for SLH-DSA-SHA2-128f and SLH-DSA-SHAKE-128f, which share a signature size. That is about 43×, 60× and 82× baseline for ML-DSA, 52× and 67× for FAEST, 90× for SLH-DSA-128s and 194× for SLH-DSA-128f. None of them compresses: their N=100 frame data is within 2% of the raw bytes. Their 100-transfer blob batches physically post 3 (ML-DSA-44), 5 (ML-DSA-65), 6 (ML-DSA-87), 4 (FAEST-128s), 5 (FAEST-128f), 7 (SLH-DSA-SHAKE-128s) and 14 (both SLH-DSA-128f sets) blobs. Larger authorization data raises the DA component of fees at like-for-like prices and packing; these byte counts are not a fee quote and do not price L1 execution or calldata byte composition.
 
 ## Computed, not posted
 

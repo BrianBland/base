@@ -282,6 +282,30 @@ pub enum TxTypeConfig {
     /// Native transfer using SLH-DSA-SHA2-128s sender authentication.
     #[serde(rename = "eip8430_transfer_slhdsa_sha2_128s")]
     Eip8430TransferSlhDsaSha2128s,
+    /// Native transfer using ML-DSA-44 sender authentication.
+    #[serde(rename = "eip8430_transfer_mldsa44")]
+    Eip8430TransferMlDsa44,
+    /// Native transfer using ML-DSA-65 sender authentication.
+    #[serde(rename = "eip8430_transfer_mldsa65")]
+    Eip8430TransferMlDsa65,
+    /// Native transfer using ML-DSA-87 sender authentication.
+    #[serde(rename = "eip8430_transfer_mldsa87")]
+    Eip8430TransferMlDsa87,
+    /// Native transfer using SLH-DSA-SHA2-128f sender authentication.
+    #[serde(rename = "eip8430_transfer_slhdsa_sha2_128f")]
+    Eip8430TransferSlhDsaSha2128f,
+    /// Native transfer using SLH-DSA-SHAKE-128s sender authentication.
+    #[serde(rename = "eip8430_transfer_slhdsa_shake_128s")]
+    Eip8430TransferSlhDsaShake128s,
+    /// Native transfer using SLH-DSA-SHAKE-128f sender authentication.
+    #[serde(rename = "eip8430_transfer_slhdsa_shake_128f")]
+    Eip8430TransferSlhDsaShake128f,
+    /// Native transfer using FAEST-128s sender authentication.
+    #[serde(rename = "eip8430_transfer_faest_128s")]
+    Eip8430TransferFaest128s,
+    /// Native transfer using FAEST-128f sender authentication.
+    #[serde(rename = "eip8430_transfer_faest_128f")]
+    Eip8430TransferFaest128f,
     /// Native transfer using secp256k1 + Falcon-512 2-of-2 sender authentication.
     #[serde(rename = "eip8430_transfer_config_2of2_falcon512")]
     Eip8430TransferConfig2of2Falcon512,
@@ -505,6 +529,14 @@ impl TxTypeConfig {
             | Self::Eip8430TransferFalcon512Registered
             | Self::Eip8430TransferLeansphincs
             | Self::Eip8430TransferSlhDsaSha2128s
+            | Self::Eip8430TransferMlDsa44
+            | Self::Eip8430TransferMlDsa65
+            | Self::Eip8430TransferMlDsa87
+            | Self::Eip8430TransferSlhDsaSha2128f
+            | Self::Eip8430TransferSlhDsaShake128s
+            | Self::Eip8430TransferSlhDsaShake128f
+            | Self::Eip8430TransferFaest128s
+            | Self::Eip8430TransferFaest128f
             | Self::Eip8430TransferConfig2of2Falcon512
             | Self::Calldata { .. }
             | Self::Erc20 { .. }
@@ -894,6 +926,30 @@ impl TestConfig {
             }
             TxTypeConfig::Eip8430TransferSlhDsaSha2128s => {
                 TxType::Eip8430NamedTransfer(crate::NamedAuthKind::SlhDsaSha2128s)
+            }
+            TxTypeConfig::Eip8430TransferMlDsa44 => {
+                TxType::Eip8430NamedTransfer(crate::NamedAuthKind::MlDsa44)
+            }
+            TxTypeConfig::Eip8430TransferMlDsa65 => {
+                TxType::Eip8430NamedTransfer(crate::NamedAuthKind::MlDsa65)
+            }
+            TxTypeConfig::Eip8430TransferMlDsa87 => {
+                TxType::Eip8430NamedTransfer(crate::NamedAuthKind::MlDsa87)
+            }
+            TxTypeConfig::Eip8430TransferSlhDsaSha2128f => {
+                TxType::Eip8430NamedTransfer(crate::NamedAuthKind::SlhDsaSha2128f)
+            }
+            TxTypeConfig::Eip8430TransferSlhDsaShake128s => {
+                TxType::Eip8430NamedTransfer(crate::NamedAuthKind::SlhDsaShake128s)
+            }
+            TxTypeConfig::Eip8430TransferSlhDsaShake128f => {
+                TxType::Eip8430NamedTransfer(crate::NamedAuthKind::SlhDsaShake128f)
+            }
+            TxTypeConfig::Eip8430TransferFaest128s => {
+                TxType::Eip8430NamedTransfer(crate::NamedAuthKind::Faest128s)
+            }
+            TxTypeConfig::Eip8430TransferFaest128f => {
+                TxType::Eip8430NamedTransfer(crate::NamedAuthKind::Faest128f)
             }
             TxTypeConfig::Eip8430TransferConfig2of2Falcon512 => {
                 TxType::Eip8430NamedTransfer(crate::NamedAuthKind::Config2Of2Falcon512)

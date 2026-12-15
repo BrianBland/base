@@ -24,10 +24,18 @@ enum Kind {
     FalconRegistered,
     LeanSphincs,
     FalconPayer,
+    MlDsa44,
+    MlDsa65,
+    MlDsa87,
+    SlhDsaSha2128f,
+    SlhDsaShake128s,
+    SlhDsaShake128f,
+    Faest128s,
+    Faest128f,
 }
 
 impl Kind {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 15] = [
         Self::Eip1559,
         Self::BareK1,
         Self::NamedK1,
@@ -35,10 +43,43 @@ impl Kind {
         Self::FalconRegistered,
         Self::LeanSphincs,
         Self::FalconPayer,
+        Self::MlDsa44,
+        Self::MlDsa65,
+        Self::MlDsa87,
+        Self::SlhDsaSha2128f,
+        Self::SlhDsaShake128s,
+        Self::SlhDsaShake128f,
+        Self::Faest128s,
+        Self::Faest128f,
     ];
 
     /// Registrations per block before a [`Self::FalconRegistered`] measurement.
     const REGISTRATIONS_PER_BLOCK: usize = 20;
+
+    /// Block gas kept free beyond the transfers' declared gas, for the L1-info deposit.
+    const GAS_HEADROOM: u64 = 1_000_000;
+
+    /// The single-key sender scheme of a kind measured with
+    /// [`Transfer::pq_sender_covering_auth`].
+    const fn covering_scheme(self) -> Option<PqScheme> {
+        match self {
+            Self::MlDsa44 => Some(PqScheme::MlDsa44),
+            Self::MlDsa65 => Some(PqScheme::MlDsa65),
+            Self::MlDsa87 => Some(PqScheme::MlDsa87),
+            Self::SlhDsaSha2128f => Some(PqScheme::SlhDsaSha2128f),
+            Self::SlhDsaShake128s => Some(PqScheme::SlhDsaShake128s),
+            Self::SlhDsaShake128f => Some(PqScheme::SlhDsaShake128f),
+            Self::Faest128s => Some(PqScheme::Faest128s),
+            Self::Faest128f => Some(PqScheme::Faest128f),
+            Self::Eip1559
+            | Self::BareK1
+            | Self::NamedK1
+            | Self::Falcon
+            | Self::FalconRegistered
+            | Self::LeanSphincs
+            | Self::FalconPayer => None,
+        }
+    }
 
     async fn measure(self, n: usize) -> Option<f64> {
         let batcher = BatcherConfig::default();
@@ -52,6 +93,12 @@ impl Kind {
             let k1 = PrivateKeySigner::from_bytes(&seed(1)).unwrap();
             let recipient = Address::from_slice(&seed(2)[12..]);
             let transfer = Transfer::new(chain_id, recipient);
+            if let Some(scheme) = self.covering_scheme() {
+                let pq = PqSigner::from_seed(scheme, seed(3).0);
+                funded.push(pq.address());
+                txs.push(transfer.pq_sender_covering_auth(&pq));
+                continue;
+            }
             match self {
                 Self::Falcon | Self::LeanSphincs => {
                     let scheme = if matches!(self, Self::Falcon) {
@@ -86,12 +133,18 @@ impl Kind {
             }
         }
         let raw: usize = txs.iter().map(Encodable2718::encode_2718_len).sum();
+        // Everest blocks are filled by declared gas, which the batch does not carry: raise the
+        // block gas limit so all N transfers fit one block.
+        let declared: u64 = txs.iter().map(Transaction::gas_limit).sum();
         for da_type in [DaType::Blob, DaType::Calldata] {
             let batcher = BatcherConfig {
                 encoder: EncoderConfig { da_type, ..Default::default() },
                 ..Default::default()
             };
-            let mut env = PqTestEnv::with_batcher(Some(0), funded.iter().copied(), batcher);
+            let mut config = PqTestEnv::config(Some(0), &batcher);
+            let system_config = config.genesis.system_config.as_mut().unwrap();
+            system_config.gas_limit = system_config.gas_limit.max(declared + Self::GAS_HEADROOM);
+            let mut env = PqTestEnv::from_config(config, funded.iter().copied(), batcher);
             for chunk in registrations.chunks(Self::REGISTRATIONS_PER_BLOCK) {
                 let block = env.sequencer.build_next_block_with_transactions(chunk.to_vec()).await;
                 let receipts = env.user_receipts(&block);

@@ -15,6 +15,7 @@ use base_common_consensus::{
 use base_common_genesis::RollupConfig;
 use base_common_pq::{PqKeyRegistry, PqSigner};
 use base_common_precompiles::IPqKeyRegistry;
+use base_execution_base_tx::TxBaseGasSchedule;
 
 pub(crate) const FUNDING: U256 = U256::from_limbs([1_000_000_000_000_000_000, 0, 0, 0]);
 pub(crate) const TRANSFER: U256 = U256::from_limbs([1_000_000, 0, 0, 0]);
@@ -31,17 +32,18 @@ pub(crate) struct PqTestEnv {
 
 impl PqTestEnv {
     pub(crate) fn new(zenith: Option<u64>, funded: impl IntoIterator<Item = Address>) -> Self {
-        Self::with_batcher(zenith, funded, BatcherConfig::default())
+        let batcher = BatcherConfig::default();
+        Self::from_config(Self::config(zenith, &batcher), funded, batcher)
     }
 
-    pub(crate) fn with_batcher(
-        zenith: Option<u64>,
+    pub(crate) fn from_config(
+        config: RollupConfig,
         funded: impl IntoIterator<Item = Address>,
         batcher: BatcherConfig,
     ) -> Self {
         let harness = ActionTestHarness::with_funded_accounts(
             L1MinerConfig::default(),
-            Self::config(zenith, &batcher),
+            config,
             funded.into_iter().map(|address| (address, FUNDING)),
         );
         let chain = SharedL1Chain::from_blocks(harness.l1.chain().to_vec());
@@ -62,7 +64,7 @@ impl PqTestEnv {
         .build()
     }
 
-    pub(crate) fn chain_id(&self) -> u64 {
+    pub(crate) const fn chain_id(&self) -> u64 {
         self.harness.rollup_config.l2_chain_id.id()
     }
 
@@ -146,7 +148,22 @@ impl Transfer {
     }
 
     pub(crate) fn pq_sender(&self, signer: &PqSigner) -> BaseTxEnvelope {
-        let tx = self.base(Some(signer.address()), None);
+        Self::pq_signed(self.base(Some(signer.address()), None), signer)
+    }
+
+    /// [`Self::pq_sender`] declaring the transfer ceiling plus the authentication gas of the
+    /// signer's full-form auth blob, for schemes whose authentication alone may exceed the ceiling.
+    pub(crate) fn pq_sender_covering_auth(&self, signer: &PqSigner) -> BaseTxEnvelope {
+        let scheme = signer.scheme();
+        let auth_len = size_of::<Address>() + scheme.public_key_len() + scheme.signature_len();
+        let mut tx = self.base(Some(signer.address()), None);
+        tx.gas_limit += TxBaseGasSchedule::auth_exec(scheme)
+            + TxBaseGasSchedule::COLD_SLOAD
+            + TxBaseGasSchedule::AUTH_BYTE_COST * auth_len as u64;
+        Self::pq_signed(tx, signer)
+    }
+
+    fn pq_signed(tx: TxBase, signer: &PqSigner) -> BaseTxEnvelope {
         let auth = Self::pq_auth(signer, &tx.sender_signature_hash());
         TxBaseSigned::new(tx, auth, Bytes::new()).into()
     }

@@ -28,6 +28,22 @@ pub enum NamedAuthKind {
     LeanSphincs,
     /// SLH-DSA-SHA2-128s.
     SlhDsaSha2128s,
+    /// ML-DSA-44.
+    MlDsa44,
+    /// ML-DSA-65.
+    MlDsa65,
+    /// ML-DSA-87.
+    MlDsa87,
+    /// SLH-DSA-SHA2-128f.
+    SlhDsaSha2128f,
+    /// SLH-DSA-SHAKE-128s.
+    SlhDsaShake128s,
+    /// SLH-DSA-SHAKE-128f.
+    SlhDsaShake128f,
+    /// FAEST-128s.
+    Faest128s,
+    /// FAEST-128f.
+    Faest128f,
     /// Configurable account requiring both secp256k1 and Falcon-512.
     Config2Of2Falcon512,
 }
@@ -41,6 +57,14 @@ impl NamedAuthKind {
             Self::Falcon512Registered => "eip8430_transfer_falcon512_registered",
             Self::LeanSphincs => "eip8430_transfer_leansphincs",
             Self::SlhDsaSha2128s => "eip8430_transfer_slhdsa_sha2_128s",
+            Self::MlDsa44 => "eip8430_transfer_mldsa44",
+            Self::MlDsa65 => "eip8430_transfer_mldsa65",
+            Self::MlDsa87 => "eip8430_transfer_mldsa87",
+            Self::SlhDsaSha2128f => "eip8430_transfer_slhdsa_sha2_128f",
+            Self::SlhDsaShake128s => "eip8430_transfer_slhdsa_shake_128s",
+            Self::SlhDsaShake128f => "eip8430_transfer_slhdsa_shake_128f",
+            Self::Faest128s => "eip8430_transfer_faest_128s",
+            Self::Faest128f => "eip8430_transfer_faest_128f",
             Self::Config2Of2Falcon512 => "eip8430_transfer_config_2of2_falcon512",
         }
     }
@@ -106,6 +130,14 @@ impl NamedSenderSigner {
         let scheme = match kind {
             NamedAuthKind::LeanSphincs => PqScheme::LeanSphincs,
             NamedAuthKind::SlhDsaSha2128s => PqScheme::SlhDsaSha2128s,
+            NamedAuthKind::MlDsa44 => PqScheme::MlDsa44,
+            NamedAuthKind::MlDsa65 => PqScheme::MlDsa65,
+            NamedAuthKind::MlDsa87 => PqScheme::MlDsa87,
+            NamedAuthKind::SlhDsaSha2128f => PqScheme::SlhDsaSha2128f,
+            NamedAuthKind::SlhDsaShake128s => PqScheme::SlhDsaShake128s,
+            NamedAuthKind::SlhDsaShake128f => PqScheme::SlhDsaShake128f,
+            NamedAuthKind::Faest128s => PqScheme::Faest128s,
+            NamedAuthKind::Faest128f => PqScheme::Faest128f,
             _ => PqScheme::Falcon512,
         };
         let pq = PqSigner::from_seed(scheme, seed.0);
