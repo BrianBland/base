@@ -709,7 +709,21 @@ impl LoadRunner {
 
         let (signed_chunk_tx, mut signed_chunk_rx) = mpsc::channel(PRESIGN_CHANNEL_BUFFER);
         let (nonce_reset_tx, nonce_reset_rx) = mpsc::channel(sender_count.max(1));
+        let warmup_gas = floor_gas.min(capacity as u128 * u128::from(initial_avg_gas));
+        let presign_count = if self.config.presign_run {
+            let gps = self.config.target_gps.expect("validated presign rate");
+            let duration = self.config.duration.expect("validated presign duration");
+            let gas = u128::from(gps)
+                .saturating_mul(duration.as_nanos())
+                .div_ceil(Duration::from_secs(1).as_nanos());
+            // Warmup and measurement each round up to a whole transaction independently.
+            let estimate = u128::from(initial_avg_gas);
+            Some(warmup_gas.div_ceil(estimate) + gas.div_ceil(estimate))
+        } else {
+            None
+        };
         let producer_task = tokio::spawn(Self::stream_presigned_transactions(
+            presign_count,
             PresignProducerState {
                 generator: producer_generator,
                 lead_payload,
@@ -756,7 +770,6 @@ impl LoadRunner {
         if let Some(display) = self.display.as_ref() {
             display.set_stage(LoadTestStage::Prefill);
         }
-        let prefill_deadline = Instant::now() + PREFILL_TIMEOUT;
         let prefill_result = Self::enqueue_prefill_transactions(
             &mut PresignEnqueueState {
                 submission_pipeline: &submission_pipeline,
@@ -768,10 +781,10 @@ impl LoadRunner {
                 progress: &mut progress,
                 gas_estimate: &gas_estimate,
             },
-            floor_gas.min(u128::from(capacity as u64).saturating_mul(u128::from(initial_avg_gas))),
+            warmup_gas,
+            presign_count,
             max_in_flight_per_sender,
             capacity,
-            prefill_deadline,
             &self.stop,
             &mut EnqueueDrainState {
                 submit_event_rx: &mut submit_event_rx,
@@ -894,9 +907,13 @@ impl LoadRunner {
                     fallback_block_gas_limit: block_gas_limit,
                     block_time: self.config.block_time,
                     steady_submission_interval: self.config.steady_submission_interval,
-                    presign_target_gas: floor_gas.saturating_mul(2).min(
-                        u128::from(capacity as u64).saturating_mul(u128::from(initial_avg_gas)),
-                    ),
+                    presign_target_gas: if presign_count.is_some() {
+                        0
+                    } else {
+                        floor_gas.saturating_mul(2).min(
+                            u128::from(capacity as u64).saturating_mul(u128::from(initial_avg_gas)),
+                        )
+                    },
                     max_in_flight_per_sender,
                     max_total_in_flight: capacity,
                     deadline: enqueue_deadline,
@@ -1482,6 +1499,7 @@ impl LoadRunner {
     }
 
     async fn stream_presigned_transactions(
+        presign_count: Option<u128>,
         mut producer_state: PresignProducerState,
         mut config: PresignConfig,
     ) -> Result<PresignProducerState> {
@@ -1492,10 +1510,9 @@ impl LoadRunner {
         let sender_count = config.sender_addresses.len();
         let chunk_per_sender = (SIGNED_BATCH_SIZE / sender_count).max(1);
 
-        // The producer streams indefinitely and only stops when the consumer drops
-        // `signed_chunk_rx` (detected below via the `send(...).is_err()` check), which
-        // happens once the enqueue loop returns (deadline reached or channel closed).
-        loop {
+        // Finish the last round for all senders so the buffer stays balanced.
+        while presign_count.is_none_or(|count| (producer_state.signed_transactions as u128) < count)
+        {
             // Terminal rejections create a local nonce gap for already-presigned work. Drain reset
             // requests before building the next chunk so affected senders resume from the node's
             // pending nonce instead of being removed from the active sender set.
@@ -2058,18 +2075,24 @@ impl LoadRunner {
     async fn enqueue_prefill_transactions(
         enqueue_state: &mut PresignEnqueueState<'_>,
         target_gas: u128,
+        presign_count: Option<u128>,
         max_in_flight_per_sender: usize,
         max_total_in_flight: usize,
-        deadline: Instant,
         stop: &CancellationToken,
         drain_state: &mut EnqueueDrainState<'_>,
     ) -> Result<()> {
-        while enqueue_state.buffer.buffered_gas() < target_gas {
+        let mut deadline = Instant::now() + PREFILL_TIMEOUT;
+        while presign_count.is_some() || enqueue_state.buffer.buffered_gas() < target_gas {
             drain_state.drain_run_events();
             if stop.is_cancelled() {
                 return Err(BaselineError::Transaction("stopped during open-loop enqueue".into()));
             }
             if Instant::now() >= deadline {
+                if presign_count.is_some() {
+                    return Err(BaselineError::Transaction(
+                        "timed out waiting for presigned transfers".into(),
+                    ));
+                }
                 break;
             }
             let chunk = match tokio::time::timeout(
@@ -2083,6 +2106,17 @@ impl LoadRunner {
                 Err(_) => continue,
             };
             Self::buffer_presigned_chunk(enqueue_state.buffer, enqueue_state.progress, chunk);
+            if presign_count.is_some() {
+                // A full run can take longer than the normal warmup timeout. Bound stalls instead.
+                deadline = Instant::now() + PREFILL_TIMEOUT;
+            }
+        }
+        if let Some(count) = presign_count {
+            let signed = enqueue_state.progress.presigned_generated;
+            if u128::from(signed) < count {
+                return Err(BaselineError::Transaction("presign producer stopped early".into()));
+            }
+            info!(signed, "finished signing before warmup");
         }
 
         let mut sender_slots = vec![

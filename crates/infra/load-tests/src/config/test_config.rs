@@ -94,6 +94,10 @@ pub struct TestConfig {
     #[serde(default)]
     pub target_gps: Option<u64>,
 
+    /// Sign the entire named transfer run in memory before submitting warmup transactions.
+    #[serde(default)]
+    pub presign_run: bool,
+
     /// Expected cadence between canonical blocks (for example, "2s" or "200ms").
     #[serde(default = "default_block_time")]
     pub block_time: String,
@@ -179,6 +183,7 @@ impl Default for TestConfig {
             duration: Some("60s".to_string()),
             measurement_blocks: None,
             target_gps: Some(20_000_000),
+            presign_run: false,
             block_time: default_block_time(),
             steady_submission_interval: None,
             seed: 12345,
@@ -212,6 +217,7 @@ impl fmt::Debug for TestConfig {
             .field("duration", &self.duration)
             .field("measurement_blocks", &self.measurement_blocks)
             .field("target_gps", &self.target_gps)
+            .field("presign_run", &self.presign_run)
             .field("block_time", &self.block_time)
             .field("steady_submission_interval", &self.steady_submission_interval)
             .field("seed", &self.seed)
@@ -766,6 +772,7 @@ impl TestConfig {
             duration: self.duration.clone(),
             measurement_blocks: self.measurement_blocks,
             target_gps: self.target_gps,
+            presign_run: self.presign_run,
             block_time: self.block_time.clone(),
             steady_submission_interval: self.steady_submission_interval.clone(),
             seed: self.seed,
@@ -839,6 +846,7 @@ impl TestConfig {
             sender_offset: self.sender_offset as usize,
             transactions,
             target_gps: self.target_gps,
+            presign_run: self.presign_run,
             block_gas_limit: None,
             block_time,
             steady_submission_interval,
@@ -1139,6 +1147,22 @@ mod tests {
     /// Minimal valid config with the primary RPC set, plus `extra`.
     fn config_yaml(extra: &str) -> String {
         format!("transaction_submission_rpcs: http://localhost:8545\n{extra}")
+    }
+
+    #[test]
+    fn presigning_requires_a_finite_named_transfer_budget() {
+        let yaml = include_str!("../../examples/eip8430-slhdsa-sha2-128s.yaml");
+        let profile = TestConfig::from_yaml(&format!("{yaml}\npresign_run: true")).unwrap();
+        let mut load = profile.to_load_config(Some(901)).unwrap();
+        load.validate().unwrap();
+        assert!(profile.to_summary().presign_run);
+        load.duration = None;
+        assert!(load.validate().unwrap_err().to_string().contains("presign_run"));
+        load.duration = Some(Duration::from_secs(30));
+        load.target_gps = None;
+        assert!(load.validate().unwrap_err().to_string().contains("presign_run"));
+        let default = TestConfig::from_yaml(yaml).unwrap();
+        assert!(!default.to_load_config(Some(901)).unwrap().presign_run);
     }
 
     #[test]

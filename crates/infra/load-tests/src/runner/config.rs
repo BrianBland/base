@@ -295,6 +295,8 @@ pub struct LoadConfig {
     pub transactions: Vec<TxConfig>,
     /// Optional gas-per-second target used to size each block's mempool floor.
     pub target_gps: Option<u64>,
+    /// Sign the entire named transfer run before warmup submission.
+    pub presign_run: bool,
     /// Optional block gas limit override used to size uncapped mempool inventory.
     pub block_gas_limit: Option<u64>,
     /// Expected cadence between canonical blocks.
@@ -370,6 +372,7 @@ impl LoadConfig {
             sender_offset: 0,
             transactions: vec![TxConfig { weight: 100, tx_type: TxType::Transfer }],
             target_gps: None,
+            presign_run: false,
             block_gas_limit: None,
             block_time: Duration::from_secs(2),
             steady_submission_interval: None,
@@ -516,6 +519,16 @@ impl LoadConfig {
         }
         if self.target_gps == Some(0) {
             return Err(BaselineError::Config("target_gps must be > 0 when set".into()));
+        }
+        if self.presign_run
+            && (self.duration.is_none()
+                || self.target_gps.is_none()
+                || self.measurement_blocks.is_some()
+                || self.sender_workloads()?.is_none())
+        {
+            return Err(BaselineError::Config(
+                "presign_run requires named transfers, target_gps and duration without measurement_blocks".into(),
+            ));
         }
         if self.block_gas_limit == Some(0) {
             return Err(BaselineError::Config("block_gas_limit must be > 0 when set".into()));
