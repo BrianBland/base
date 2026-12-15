@@ -1151,17 +1151,22 @@ mod tests {
 
     #[test]
     fn presigning_requires_a_finite_named_transfer_budget() {
-        let yaml = include_str!("../../examples/eip8430-slhdsa-sha2-128s.yaml");
-        let profile = TestConfig::from_yaml(&format!("{yaml}\npresign_run: true")).unwrap();
+        let profile = TestConfig::from_yaml(include_str!(
+            "../../examples/eip8430-slhdsa-sha2-128s-presigned.yaml"
+        ))
+        .unwrap();
         let mut load = profile.to_load_config(Some(901)).unwrap();
         load.validate().unwrap();
         assert!(profile.to_summary().presign_run);
+        assert_eq!(load.effective_in_flight_capacity(load.account_count), 1_150);
         load.duration = None;
         assert!(load.validate().unwrap_err().to_string().contains("presign_run"));
         load.duration = Some(Duration::from_secs(30));
         load.target_gps = None;
         assert!(load.validate().unwrap_err().to_string().contains("presign_run"));
-        let default = TestConfig::from_yaml(yaml).unwrap();
+        let default =
+            TestConfig::from_yaml(include_str!("../../examples/eip8430-slhdsa-sha2-128s.yaml"))
+                .unwrap();
         assert!(!default.to_load_config(Some(901)).unwrap().presign_run);
     }
 

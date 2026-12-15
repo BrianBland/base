@@ -1,0 +1,23 @@
+# Disposable 200 ms Zenith devnet, 400M gas, DA scalar 100, no batcher throttle.
+# Requires 1,000 devnet ETH plus fees and room for about 85,000 signed transfers.
+transaction_submission_rpcs:
+  - "http://127.0.0.1:7545"
+query_rpc: "http://127.0.0.1:7545"
+
+sender_count: 100
+block_time: "200ms"
+target_gps: 864000000  # Request 2,400 transfers/s at 360,000 gas each.
+steady_submission_interval: "20ms"
+presign_run: true
+in_flight_per_sender: 16
+# About three blocks at 1,850 included TPS. Retune for the measured builder rate.
+max_total_in_flight: 1150
+max_concurrent_submit_requests: 32
+batch_size: 20
+duration: "35s"
+seed: 12356
+funding_amount: "10000000000000000000"
+
+skip_drain: true
+transactions:
+  - {weight: 100, type: eip8430_transfer_slhdsa_sha2_128s}
