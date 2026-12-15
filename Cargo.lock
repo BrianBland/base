@@ -13205,11 +13205,8 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 
 [[package]]
 name = "mach205"
-version = "0.1.0"
-source = "git+https://github.com/BrianBland/mach205?rev=ada2cd4c63fce5b75e781d1cff2d8bb9a5bbf595#ada2cd4c63fce5b75e781d1cff2d8bb9a5bbf595"
-dependencies = [
- "sha2 0.10.9",
-]
+version = "0.0.1-alpha.1"
+source = "git+https://github.com/BrianBland/mach205?rev=b2c2cb1405bcd94a61e5edd50cfe6cf2e09225e0#b2c2cb1405bcd94a61e5edd50cfe6cf2e09225e0"
 
 [[package]]
 name = "macro-string"

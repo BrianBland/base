@@ -128,6 +128,30 @@ fn epoch(c: &mut Criterion) {
     }
 }
 
+/// Direct block (and handshake) signing (section 7) with the signer the sequencer builds: the
+/// SLH-DSA-128 sets on one thread and on [`PqSigner::DEFAULT_SIGN_THREADS`] (with the `mach205`
+/// feature, a persistent pool with cached top hypertree layers; without it, `slh-dsa` on one thread
+/// either way), and ML-DSA, which ignores the thread count.
+fn block_signing(c: &mut Criterion) {
+    let mut group = c.benchmark_group("block_sign");
+    for (name, scheme) in SCHEMES {
+        let thread_counts: &[usize] = if scheme.is_slh_dsa() {
+            &[1, PqSigner::DEFAULT_SIGN_THREADS]
+        } else if matches!(scheme, PqScheme::MlDsa44 | PqScheme::MlDsa65 | PqScheme::MlDsa87) {
+            &[1]
+        } else {
+            continue;
+        };
+        for &threads in thread_counts {
+            let signer = PqSigner::from_seed_with_threads(scheme, SEED, threads);
+            group.bench_function(format!("{name}/threads_{threads}"), |b| {
+                b.iter(|| signer.sign(black_box(&MESSAGE)))
+            });
+        }
+    }
+    group.finish();
+}
+
 /// ML-KEM-768 (section 7.2): the post-quantum key exchange run once per `/base/pq-transport/1`
 /// connection.
 fn ml_kem_768(c: &mut Criterion) {
@@ -144,5 +168,5 @@ fn ml_kem_768(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, secp256k1, pq, epoch, ml_kem_768);
+criterion_group!(benches, secp256k1, pq, epoch, block_signing, ml_kem_768);
 criterion_main!(benches);

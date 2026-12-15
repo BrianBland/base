@@ -293,7 +293,12 @@ _build-rust-images group profile='dev':
         esac
         ;;
     esac
-    PROFILE="{{ profile }}" ZK_HOST_PROFILE=release BASE_SUCCINCT_ELF_REQUIRE="${elf_require}" docker buildx bake -f etc/docker/docker-bake.hcl "{{ group }}" --load
+    # The devnet sequencer signs SLH-DSA blocks with `mach205` (docs/pq/SPEC.md section 7).
+    base_features=""
+    case "{{ group }}" in
+      devnet|tx-observability) base_features="base/mach205,base-consensus/mach205" ;;
+    esac
+    PROFILE="{{ profile }}" ZK_HOST_PROFILE=release BASE_SUCCINCT_ELF_REQUIRE="${elf_require}" BASE_FEATURES="${base_features}" docker buildx bake -f etc/docker/docker-bake.hcl "{{ group }}" --load
 
 [private]
 _build-nitro-images profile='dev':
@@ -389,13 +394,33 @@ _up-devnet compose_profile mode:
     # Optional post-quantum consensus p2p (docs/pq/SPEC.md section 7.2). Only the single-sequencer
     # profile gives every consensus node a PQ identity; the HA sequencers have none, so a required PQ
     # transport would cut them off.
+    # L2_PQ_P2P_EPOCH=1 signs each handshake with a certified epoch tree, which FAEST requires.
     pq_p2p_scheme="${L2_PQ_P2P_SCHEME:-}"
     pq_p2p_required="${L2_PQ_P2P_REQUIRED:-0}"
+    pq_p2p_epoch="${L2_PQ_P2P_EPOCH:-0}"
+    case "$pq_p2p_epoch" in
+      0) export L2_PQ_P2P_EPOCH_ENABLED=false ;;
+      1)
+        if [[ -z "$pq_p2p_scheme" ]]; then
+          echo "ERROR: L2_PQ_P2P_EPOCH=1 requires L2_PQ_P2P_SCHEME" >&2
+          exit 1
+        fi
+        export L2_PQ_P2P_EPOCH_ENABLED=true
+        ;;
+      *)
+        echo "ERROR: L2_PQ_P2P_EPOCH must be 0 or 1 (got '${pq_p2p_epoch}')" >&2
+        exit 1
+        ;;
+    esac
     case "$pq_p2p_scheme" in
       "") ;;
       falcon512|leansphincs|slh-dsa-sha2-128s|slh-dsa-sha2-128f|slh-dsa-shake-128s|slh-dsa-shake-128f|ml-dsa-44|ml-dsa-65|ml-dsa-87|faest-128s|faest-128f)
         if [[ "$compose_profile" != base ]]; then
           echo "ERROR: L2_PQ_P2P_SCHEME requires 'just devnet up-single'" >&2
+          exit 1
+        fi
+        if [[ "$pq_p2p_scheme" == faest-* && "$pq_p2p_epoch" != 1 ]]; then
+          echo "ERROR: L2_PQ_P2P_SCHEME=${pq_p2p_scheme} requires L2_PQ_P2P_EPOCH=1" >&2
           exit 1
         fi
         ;;

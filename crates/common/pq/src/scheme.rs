@@ -112,6 +112,19 @@ impl PqScheme {
         !matches!(self, Self::P521 | Self::Faest128s | Self::Faest128f)
     }
 
+    /// Whether the scheme is one of the four SLH-DSA-128 sets (FIPS 205), which
+    /// [`crate::PqSigner::from_seed_with_threads`] signs on a thread pool with the `mach205`
+    /// feature.
+    pub const fn is_slh_dsa(self) -> bool {
+        matches!(
+            self,
+            Self::SlhDsaSha2128s
+                | Self::SlhDsaSha2128f
+                | Self::SlhDsaShake128s
+                | Self::SlhDsaShake128f
+        )
+    }
+
     /// Whether the scheme may certify an epoch tree that signs unsafe blocks or p2p handshakes
     /// (section 7.1): every post-quantum scheme. Signing happens once per epoch, off the critical
     /// path, so slow signers qualify.

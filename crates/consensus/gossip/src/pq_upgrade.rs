@@ -481,7 +481,7 @@ mod tests {
 
     fn falcon_upgrade(seed: u8, chain_id: u64) -> PqSecurityUpgrade {
         upgrade(
-            PqPeerIdentity::from_seed(PqScheme::Falcon512, [seed; 32], chain_id).unwrap(),
+            PqPeerIdentity::from_seed(PqScheme::Falcon512, [seed; 32], chain_id, false).unwrap(),
             chain_id,
         )
     }
@@ -562,7 +562,7 @@ mod tests {
 
     /// Length of the responder's `Resp` message for a Falcon-512 identity, prefix included.
     const FALCON_RESP_LEN: usize =
-        2 + 32 + MlKem768::CIPHERTEXT_LEN + PqPeerIdentity::DIRECT_BUNDLE_LEN;
+        2 + 32 + MlKem768::CIPHERTEXT_LEN + PqPeerIdentity::direct_bundle_len(PqScheme::Falcon512);
 
     #[tokio::test]
     async fn the_handshake_authenticates_both_sides_and_encrypts_both_directions() {
@@ -587,6 +587,24 @@ mod tests {
         responder_stream.flush().await.unwrap();
         initiator_stream.read_exact(&mut received).await.unwrap();
         assert_eq!(&received, b"pong");
+    }
+
+    /// Every scheme that signs directly authenticates handshakes with direct bundles, without
+    /// spending epoch leaves.
+    #[tokio::test]
+    async fn direct_ml_dsa_and_slh_dsa_identities_complete_the_handshake() {
+        for scheme in [PqScheme::MlDsa44, PqScheme::SlhDsaSha2128f] {
+            let identity = PqPeerIdentity::from_seed(scheme, [2; 32], CHAIN_ID, false).unwrap();
+            let (initiator, responder) = (falcon_upgrade(1, CHAIN_ID), upgrade(identity, CHAIN_ID));
+            while responder.responder_leaves.try_acquire(Instant::now()) {}
+            let (initiated, responded) =
+                handshake(&initiator, &responder, relayed_pair(None).await).await;
+            let (_, authenticated_responder) = initiated.unwrap();
+            let (_, authenticated_initiator) = responded.unwrap();
+            assert_eq!(authenticated_responder.scheme, scheme);
+            assert_eq!(authenticated_responder.node_id, responder.identity.node_id());
+            assert_eq!(authenticated_initiator.node_id, initiator.identity.node_id());
+        }
     }
 
     #[tokio::test]
@@ -697,7 +715,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_epoch_signed_responder_refuses_handshakes_beyond_its_leaf_rate() {
-        let identity = PqPeerIdentity::from_seed(PqScheme::LeanSphincs, [2; 32], CHAIN_ID).unwrap();
+        let identity =
+            PqPeerIdentity::from_seed(PqScheme::LeanSphincs, [2; 32], CHAIN_ID, true).unwrap();
         let (initiator, responder) = (falcon_upgrade(1, CHAIN_ID), upgrade(identity, CHAIN_ID));
         let leaves_claimed = || match &*responder.identity {
             PqPeerIdentity::Epoch(signer) => signer.current().leaves_claimed(),

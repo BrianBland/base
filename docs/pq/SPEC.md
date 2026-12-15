@@ -478,9 +478,7 @@ sign with cannot become a direct sequencer key by accident: their `scheme_id`s (
 `0x0d`) are unknown to the v5 decoder, the encoder refuses their signatures, and
 `--p2p.sequencer.pq-scheme` accepts FAEST only with `--p2p.sequencer.pq-epoch` (section 7.1) and does
 not accept P-521. The largest direct prefix, `1 + 32 + 17088` bytes for SLH-DSA-128f, is far below the
-10 MiB gossip message limit. Receivers verify SLH-DSA with `slh-dsa`; fast SLH-DSA signing on the
-sequencer (`mach205`) is not wired in yet, so direct SLH-DSA signing currently costs the `slh-dsa`
-signing time per block.
+10 MiB gossip message limit. Receivers verify SLH-DSA with `slh-dsa`.
 
 A receiver computes the signer address (recovery for secp256k1, `address(public_key)` otherwise),
 requires it to equal the expected unsafe block signer, and for PQ schemes verifies the signature. An
@@ -521,6 +519,41 @@ stays secp256k1-only; combining them is a startup error. The seed is never print
 of the parsed arguments redacts it, and a malformed value (for example the seed with a trailing
 newline) fails with an error that does not echo it. `--p2p.sequencer.key` uses the same parser.
 
+Sequencer key options, by scheme:
+
+| Key | Direct signing (default) | `--p2p.sequencer.pq-epoch` (section 7.1) |
+|---|---|---|
+| Falcon-512, ML-DSA-44/65/87 | the key signs each block (`PqSigner`) | the key certifies epoch trees |
+| SLH-DSA-128 sets (`0x03`, `0x09`, `0x0a`, `0x0b`) | the key signs each block, with `mach205` in builds that enable it | the key certifies epoch trees |
+| leanSPHINCS | the key signs each block | the key certifies epoch trees |
+| FAEST-128s/f | refused at startup | the key certifies epoch trees |
+
+**SLH-DSA signing implementation.** With the opt-in `mach205` cargo feature (`base-common-pq/mach205`,
+passed through by `base-consensus-cli`, `base` and `base-consensus`; the devnet image enables it), a
+direct SLH-DSA key signs with `mach205` (`PqSigner::from_seed_with_threads`): at startup the node
+builds a persistent `FastPool` of `--p2p.pq-sign-threads` threads (environment
+`BASE_NODE_P2P_PQ_SIGN_THREADS`, default 8; 0 or 1 signs on the calling thread) and a
+`CachedHypertree` of the top hypertree layers (depth 2 for the 128s sets, 5 for the 128f sets, the
+fastest depths in `mach205`'s benchmarks), then signs each block on the pool, skipping the cached
+layers. Signing stays deterministic (`opt_rand = PK.seed`, empty context), so signatures are
+byte-identical to `slh-dsa`'s, and a test checks this for every set at several thread counts.
+Without the feature the key signs with `slh-dsa` on one thread and the node logs a warning at
+startup with one measured signing time. `mach205` is unaudited and its signing is not hardened
+against timing or fault side channels; it is opt-in and only signs: every node, including the
+sequencer, verifies with `slh-dsa`, so a `mach205` bug can only produce signatures that peers
+reject. Measured on an Apple M-series Mac (release build, criterion `block_sign`; setup is a
+one-off timing):
+
+| Set | `slh-dsa`, 1 thread | `mach205` cached, 1 thread | `mach205` cached, 8 threads | Setup (8 threads) |
+|---|---|---|---|---|
+| SLH-DSA-SHA2-128s | 82.5 ms | 25.8 ms | 3.49 ms | 334 ms |
+| SLH-DSA-SHA2-128f | 3.94 ms | 1.40 ms | 0.20 ms | 56 ms |
+| SLH-DSA-SHAKE-128s | 317 ms | 87.1 ms | 12.9 ms | 1.27 s |
+| SLH-DSA-SHAKE-128f | 15.0 ms | 4.86 ms | 1.10 ms | 175 ms |
+
+ML-DSA signs on the calling thread in 0.20 to 0.42 ms per block on the same Mac (one fixed message;
+rejection sampling makes the cost vary by message).
+
 Known exposure: any peer can replay the sequencer's public key with an invalid signature on `v5` and
 make a node run one PQ verification before the message is rejected; this is the same exposure as
 secp256k1 recovery today. By default the rejected message is dropped and not forwarded, but the
@@ -536,7 +569,8 @@ to 0.91 ms per message; the SLH-DSA-SHAKE-128f worst case is the largest per-mes
 force this way, and rate limiting remains unadded.
 
 Known limitation: the network actor signs synchronously on its event loop, which costs about
-0.13 ms per block for Falcon-512 and about 127 ms for leanSPHINCS (same machine and build).
+0.13 ms per block for Falcon-512 and about 127 ms for leanSPHINCS (same machine and build), and for
+SLH-DSA the times in the table above.
 
 Peers report `gossip_blocks` in the p2p peers RPC when they are subscribed to any block topic
 version, `v1` to `v5`; a peer subscribed to `v5` alone, after `v4` retires, gossips blocks.
@@ -635,14 +669,22 @@ keys authenticate transport connections, never gossip frames. Without forking `l
 **Pluggable PQ peer identity (`PqPeerIdentity`).** Configured via
 `--p2p.pq-identity-scheme <name>` (any post-quantum scheme name of section 7) and `--p2p.pq-identity-seed <32-byte hex>`
 (or generated ephemerally when `--p2p.pq-identity-scheme` is set without a seed), plus `--p2p.pq-required`
-to reject peers that do not complete `/base/pq-transport/1`.
+to reject peers that do not complete `/base/pq-transport/1`, and `--p2p.pq-identity-epoch`
+(environment `BASE_NODE_P2P_PQ_IDENTITY_EPOCH`) to sign handshakes through epoch trees.
 
 - Canonical node identifier: `PqNodeId = keccak256("base:p2p-node-id:v1" || scheme_id(1) || root_pk)` (32 bytes).
-- **Applying fast epoch signing to P2P:** `Falcon-512` signs handshake transcripts directly (~105 µs).
-  Every other peer identity (leanSPHINCS, ML-DSA, SLH-DSA, FAEST) certifies an in-memory `EpochXmss`
+- **Direct or epoch signing, chosen like the sequencer's.** By default the root key signs handshake
+  transcripts directly; this requires a scheme that signs blocks directly (`PqScheme::signs_blocks`:
+  Falcon-512 ~105 µs, ML-DSA, the SLH-DSA-128 sets, leanSPHINCS), and a FAEST identity without
+  `--p2p.pq-identity-epoch` is a startup error. A direct SLH-DSA identity signs with the same
+  `mach205` pooled signer as the sequencer (section 7, `--p2p.pq-sign-threads`) when built with the
+  feature. With `--p2p.pq-identity-epoch`, any post-quantum root certifies an in-memory `EpochXmss`
   tree (`domain = "base:p2p-epoch-cert:v1"`, `chain_id`, `root_scheme`, `height = 10`, `valid_from`,
-  `valid_until`, `pub_seed`, `epoch_root`, rotated automatically in the background) so inbound connection
-  bursts cannot force 100–560 ms hash-based signatures on the handshake path.
+  `valid_until`, `pub_seed`, `epoch_root`, rotated automatically in the background) whose one-time
+  leaves sign handshakes, so inbound connection bursts cannot force slow signatures on the
+  handshake path; inbound handshakes to an epoch identity are rate-limited to protect its leaves.
+  Direct identities are not rate-limited, so each inbound handshake costs the responder one root
+  signature: choose epoch signing for the slow schemes (leanSPHINCS, SLH-DSA without `mach205`).
 
 **Encryption model (hybrid `X25519 + ML-KEM-768`).** Noise's symmetric `ChaCha20-Poly1305` cipher (256-bit
 key, ~128-bit Grover security) remains post-quantum sound, whereas Noise's `X25519` Diffie-Hellman key
@@ -652,7 +694,7 @@ stream:
 1. Initiator sends `Init { nonce_i(32), mlkem768_ek(1184), pq_node_id_i(32) }`.
 2. Responder encapsulates `(mlkem768_ct(1088), shared_secret(32))`, computes the transcript hash
    `th = SHA256("base:pq-transport:v1" || chain_id(8 BE) || len_u16_be(initiator_peer_id_bytes) || initiator_peer_id_bytes || len_u16_be(responder_peer_id_bytes) || responder_peer_id_bytes || nonce_i(32) || nonce_r(32) || mlkem768_ek(1184) || mlkem768_ct(1088) || pq_node_id_i(32) || pq_node_id_r(32))`,
-   signs `SHA256(th || "responder")`, and sends `Resp { nonce_r(32), mlkem768_ct(1088), identity_bundle_r }` (`identity_bundle` embeds both key and signature: `0x01 || falcon_pk(897) || falcon_sig(666)` for direct Falcon-512, or `0x10 || EpochSignature` under `"base:p2p-epoch-cert:v1"` for every other scheme; the longest bundle, under an SLH-DSA-128f root, is 19,702 bytes).
+   signs `SHA256(th || "responder")`, and sends `Resp { nonce_r(32), mlkem768_ct(1088), identity_bundle_r }` (`identity_bundle` embeds both key and signature: `scheme_id(1) || root_pk || sig` for a direct signature, at the scheme's exact section 7 lengths, for example `0x01 || falcon_pk(897) || falcon_sig(666)` for Falcon-512 and `0x09 || pk(32) || sig(17088)` for SLH-DSA-SHA2-128f; or `0x10 || EpochSignature` under `"base:p2p-epoch-cert:v1"` for an epoch signature. The tag `0x10` is no direct scheme's id; a decoder rejects any other tag, including the ids of P-521 and FAEST, and any length other than the scheme's exact one. The longest bundle, an epoch signature under an SLH-DSA-128f root, is 19,702 bytes; the longest direct bundle, SLH-DSA-128f, is 17,121 bytes).
 3. Initiator decapsulates `shared_secret`, verifies `identity_bundle_r` (matching `pq_node_id_r` and `SHA256(th || "responder")`), signs `SHA256(th || "initiator")`, and sends `Confirm { identity_bundle_i }`.
 4. Both sides derive directional `ChaCha20-Poly1305` 32-byte keys and 4-byte IV prefixes via `HKDF-SHA256` from `shared_secret` salted with `th` (`info = "i2r"` / `"r2i"`), wrapping all subsequent `Yamux` traffic in length-prefixed AEAD records (2-byte BE plaintext length `1..=16384`, authenticated header + sequence number, monotonic 64-bit counter nonces refusing wraparound, plus an authenticated zero-length close record on clean shutdown). Confidentiality holds if *either* `X25519` (outer Noise) or `ML-KEM-768` (inner tunnel) remains unbroken.
 

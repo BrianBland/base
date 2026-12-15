@@ -76,6 +76,8 @@ default = [
 	"reth-commands",
 ]
 batcher = [ "dep:base-batcher-cli" ]
+# Fast SLH-DSA sequencer and p2p handshake signing (`docs/pq/SPEC.md` section 7).
+mach205 = [ "base-consensus-cli/mach205" ]
 reth-commands = []
 asm-keccak = [ "base-execution-cli/asm-keccak" ]
 keccak-cache-global = [ "base-execution-cli/keccak-cache-global" ]

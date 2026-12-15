@@ -261,9 +261,12 @@ and is the only way to use FAEST, which does not sign blocks directly:
 L2_PQ_SEQUENCER_SCHEME=faest-128f L2_PQ_SEQUENCER_EPOCH=1 just devnet up-single zenith
 ```
 
-Direct SLH-DSA block signing is accepted, but the builder signs with `slh-dsa` (hundreds of
-milliseconds per block for the `s` sets); use epoch signing for SLH-DSA until the sequencer signs
-with `mach205`.
+Direct SLH-DSA block signing uses `mach205`, which the devnet `base` image enables (`BASE_FEATURES`
+in `docker-bake.hcl`, set by `just devnet`): `base-builder` signs each block on a persistent pool of
+`L2_PQ_SEQUENCER_SIGN_THREADS` threads (default 8, `BASE_NODE_P2P_PQ_SIGN_THREADS`) with the top
+hypertree layers cached, and logs `signing SLH-DSA with mach205` with the setup and one signing time
+at startup. An image built without the feature signs with `slh-dsa` and logs a warning with its
+signing time instead. Followers verify with `slh-dsa` either way.
 
 #### Post-quantum system addresses
 
@@ -323,7 +326,9 @@ L2_PQ_P2P_SCHEME=falcon512 just devnet up-single
 `base-shadow-validator`, each with its own deterministic seed from `devnet-env`
 (`L2_*_PQ_P2P_SEED`). Each node advertises its identity in a `"pq"` ENR entry. Peers that do not
 offer `/base/pq-transport/1` still connect over plain Noise unless `L2_PQ_P2P_REQUIRED=1` is set,
-which sets `BASE_NODE_P2P_PQ_REQUIRED=true` and refuses them. The discovery-only `base-bootnode` has
+which sets `BASE_NODE_P2P_PQ_REQUIRED=true` and refuses them. Each identity key signs handshakes
+itself unless `L2_PQ_P2P_EPOCH=1` (`BASE_NODE_P2P_PQ_IDENTITY_EPOCH=true`) has it certify epoch trees
+instead, which `faest-128s` and `faest-128f` require. The discovery-only `base-bootnode` has
 no consensus TCP transport and no PQ identity; discovery itself stays secp256k1 (`discv5`).
 Each node logs `Authenticated PQ peer` with the peer's `PqNodeId` (target `gossip`, debug level).
 

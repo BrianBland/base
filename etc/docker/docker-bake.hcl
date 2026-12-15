@@ -6,6 +6,13 @@ variable "RUST_VERSION" {
   default = "1.96.0"
 }
 
+# Extra comma-separated cargo features of the `base` image, for example
+# `base/mach205,base-consensus/mach205` (fast SLH-DSA sequencer signing, docs/pq/SPEC.md section 7),
+# which `just devnet` sets for its images. Release builds leave it empty.
+variable "BASE_FEATURES" {
+  default = ""
+}
+
 variable "BASE_SUCCINCT_ELF_REQUIRE" {
   default = "1"
 }
@@ -78,7 +85,7 @@ target "base" {
   target = "base"
   args = {
     CARGO_CHEF_ARGS = "--package base --package base-reth-node --package base-consensus --package base-snapshotter-bin"
-    CARGO_FEATURES = PROFILE == "profiling" ? "--features=base/jemalloc-prof,base-reth-node/jemalloc-prof" : ""
+    CARGO_FEATURES = BASE_FEATURES == "" ? (PROFILE == "profiling" ? "--features=base/jemalloc-prof,base-reth-node/jemalloc-prof" : "") : (PROFILE == "profiling" ? "--features=${BASE_FEATURES},base/jemalloc-prof,base-reth-node/jemalloc-prof" : "--features=${BASE_FEATURES}")
     SCCACHE_CACHE_ID = "rust-services-base-sccache"
   }
   tags = ["base:local"]

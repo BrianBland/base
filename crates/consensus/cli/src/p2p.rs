@@ -81,6 +81,16 @@ pub struct P2PNetworkArgs {
         hide_env_values = true
     )]
     pub pq_identity_seed: Option<PqSeed>,
+    /// Sign each handshake with a one-time key of an in-memory epoch tree that the identity key
+    /// certifies, instead of with the identity key itself (`docs/pq/SPEC.md` section 7.2).
+    /// Required for `faest-128s` and `faest-128f`. Requires `p2p.pq-identity-scheme`.
+    #[arg(
+        long = "p2p.pq-identity-epoch",
+        env = "BASE_NODE_P2P_PQ_IDENTITY_EPOCH",
+        default_value_t = false,
+        requires = "pq_identity_scheme"
+    )]
+    pub pq_identity_epoch: bool,
     /// Refuse peers that do not complete `/base/pq-transport/1`, and do not dial ENRs without a
     /// `"pq"` entry. Requires `p2p.pq-identity-scheme`.
     #[arg(
@@ -761,20 +771,20 @@ impl P2PArgs {
     }
 
     /// The `/base/pq-transport/1` settings, if `p2p.pq-identity-scheme` is set, pinning the
-    /// [`Self::trusted_pq_pins`]. Hash-based identities build and certify their first epoch tree for
-    /// `l2_chain_id` here.
+    /// [`Self::trusted_pq_pins`]. With `p2p.pq-identity-epoch`, the identity builds and certifies
+    /// its first epoch tree for `l2_chain_id` here; without it, the identity key signs each
+    /// handshake and fails for a scheme that cannot sign directly.
     pub fn pq_transport(&self, l2_chain_id: u64) -> Result<Option<PqTransportConfig>> {
         let Some(scheme) = self.pq_identity_scheme else {
             return Ok(None);
         };
         let pins = self.trusted_pq_pins()?;
-        let identity = self
-            .pq_identity_seed
-            .map_or_else(
-                || PqPeerIdentity::ephemeral(scheme, l2_chain_id),
-                |seed| PqPeerIdentity::from_seed(scheme, seed.0.0, l2_chain_id),
-            )
-            .expect("p2p.pq-identity-scheme accepts only post-quantum schemes");
+        let seed = self.pq_identity_seed.map_or_else(PqPeerIdentity::random_seed, |seed| seed.0.0);
+        let epoch = self.pq_identity_epoch;
+        let root = Arc::new(self.signer.pq_signer(scheme, seed, !epoch));
+        let identity = PqPeerIdentity::new(root, l2_chain_id, epoch).ok_or_else(|| {
+            eyre::eyre!("--p2p.pq-identity-scheme {scheme:?} requires --p2p.pq-identity-epoch")
+        })?;
         Ok(Some(PqTransportConfig {
             identity: Arc::new(identity),
             required: self.pq_required,
@@ -1573,6 +1583,33 @@ mod tests {
         assert!(args.p2p.pq_required);
     }
 
+    /// Like the sequencer's key, the identity key signs handshakes directly unless
+    /// `--p2p.pq-identity-epoch` is set, which FAEST requires.
+    #[tokio::test]
+    async fn pq_identity_epoch_flag_selects_direct_or_epoch_signing() {
+        assert!(MockCommand::try_parse_from(["test", "--p2p.pq-identity-epoch"]).is_err());
+        let transport = |scheme: &str, epoch: bool| {
+            let mut args = vec!["test", "--p2p.pq-identity-scheme", scheme];
+            args.extend(["--p2p.pq-identity-seed", PQ_SEED]);
+            if epoch {
+                args.push("--p2p.pq-identity-epoch");
+            }
+            MockCommand::parse_from(args).p2p.pq_transport(8453)
+        };
+        for (name, scheme) in
+            [("ml-dsa-44", PqScheme::MlDsa44), ("slh-dsa-sha2-128f", PqScheme::SlhDsaSha2128f)]
+        {
+            let direct = transport(name, false).unwrap().unwrap();
+            assert!(matches!(*direct.identity, PqPeerIdentity::Direct(_)), "{name}");
+            let expected = PqPeerIdentity::from_seed(scheme, [1; 32], 8453, false).unwrap();
+            assert_eq!(direct.identity.node_id(), expected.node_id(), "{name}");
+        }
+        let epoch = transport("faest-128f", true).unwrap().unwrap();
+        assert!(matches!(*epoch.identity, PqPeerIdentity::Epoch(_)));
+        let error = transport("faest-128f", false).unwrap_err().to_string();
+        assert!(error.contains("--p2p.pq-identity-epoch"), "{error}");
+    }
+
     #[test]
     fn debug_output_and_parse_errors_never_show_the_pq_identity_seed() {
         let args = MockCommand::parse_from([
@@ -1614,7 +1651,8 @@ mod tests {
             .await
             .unwrap();
         let pq_transport = config.pq_transport.expect("PQ transport configured");
-        let expected = PqPeerIdentity::from_seed(PqScheme::Falcon512, [1; 32], 8453).unwrap();
+        let expected =
+            PqPeerIdentity::from_seed(PqScheme::Falcon512, [1; 32], 8453, false).unwrap();
         assert_eq!(pq_transport.identity.node_id(), expected.node_id());
         assert!(pq_transport.required);
         let enr = config.discovery_address.build_enr(8453).unwrap();
