@@ -1539,6 +1539,14 @@ mod tests {
     #[case::falcon512("falcon512", PqScheme::Falcon512)]
     #[case::leansphincs("leansphincs", PqScheme::LeanSphincs)]
     #[case::slh_dsa("slh-dsa-sha2-128s", PqScheme::SlhDsaSha2128s)]
+    #[case::ml_dsa_44("ml-dsa-44", PqScheme::MlDsa44)]
+    #[case::ml_dsa_65("ml-dsa-65", PqScheme::MlDsa65)]
+    #[case::ml_dsa_87("ml-dsa-87", PqScheme::MlDsa87)]
+    #[case::slh_dsa_sha2_128f("slh-dsa-sha2-128f", PqScheme::SlhDsaSha2128f)]
+    #[case::slh_dsa_shake_128s("slh-dsa-shake-128s", PqScheme::SlhDsaShake128s)]
+    #[case::slh_dsa_shake_128f("slh-dsa-shake-128f", PqScheme::SlhDsaShake128f)]
+    #[case::faest_128s("faest-128s", PqScheme::Faest128s)]
+    #[case::faest_128f("faest-128f", PqScheme::Faest128f)]
     fn pq_identity_scheme_flag_parses_every_post_quantum_scheme(
         #[case] name: &str,
         #[case] scheme: PqScheme,

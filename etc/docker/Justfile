@@ -330,7 +330,7 @@ _up-devnet compose_profile mode:
     # Optional post-quantum unsafe block signer. PQ-signed blocks gossip only once Zenith (PQ block
     # signing) is active, so this requires zenith mode and the single-sequencer profile.
     # L2_PQ_SEQUENCER_EPOCH=1 signs each block with a certified epoch tree (docs/pq/SPEC.md section
-    # 7.1), which also admits slh-dsa-sha2-128s as the root key.
+    # 7.1), which also admits faest-128s and faest-128f as the root key.
     pq_sequencer_scheme="${L2_PQ_SEQUENCER_SCHEME:-}"
     pq_sequencer_epoch="${L2_PQ_SEQUENCER_EPOCH:-0}"
     case "$pq_sequencer_epoch" in
@@ -359,15 +359,26 @@ _up-devnet compose_profile mode:
       case "$pq_sequencer_scheme" in
         falcon512) export SEQUENCER_ADDR="$SEQUENCER_PQ_FALCON512_ADDR" ;;
         leansphincs) export SEQUENCER_ADDR="$SEQUENCER_PQ_LEANSPHINCS_ADDR" ;;
-        slh-dsa-sha2-128s)
+        slh-dsa-sha2-128s) export SEQUENCER_ADDR="$SEQUENCER_PQ_SLH_DSA_ADDR" ;;
+        ml-dsa-44) export SEQUENCER_ADDR="$SEQUENCER_PQ_ML_DSA_44_ADDR" ;;
+        ml-dsa-65) export SEQUENCER_ADDR="$SEQUENCER_PQ_ML_DSA_65_ADDR" ;;
+        ml-dsa-87) export SEQUENCER_ADDR="$SEQUENCER_PQ_ML_DSA_87_ADDR" ;;
+        slh-dsa-sha2-128f) export SEQUENCER_ADDR="$SEQUENCER_PQ_SLH_DSA_SHA2_128F_ADDR" ;;
+        slh-dsa-shake-128s) export SEQUENCER_ADDR="$SEQUENCER_PQ_SLH_DSA_SHAKE_128S_ADDR" ;;
+        slh-dsa-shake-128f) export SEQUENCER_ADDR="$SEQUENCER_PQ_SLH_DSA_SHAKE_128F_ADDR" ;;
+        faest-128s|faest-128f)
           if [[ "$pq_sequencer_epoch" != 1 ]]; then
-            echo "ERROR: L2_PQ_SEQUENCER_SCHEME=slh-dsa-sha2-128s requires L2_PQ_SEQUENCER_EPOCH=1" >&2
+            echo "ERROR: L2_PQ_SEQUENCER_SCHEME=${pq_sequencer_scheme} requires L2_PQ_SEQUENCER_EPOCH=1" >&2
             exit 1
           fi
-          export SEQUENCER_ADDR="$SEQUENCER_PQ_SLH_DSA_ADDR"
+          if [[ "$pq_sequencer_scheme" == faest-128s ]]; then
+            export SEQUENCER_ADDR="$SEQUENCER_PQ_FAEST_128S_ADDR"
+          else
+            export SEQUENCER_ADDR="$SEQUENCER_PQ_FAEST_128F_ADDR"
+          fi
           ;;
         *)
-          echo "ERROR: L2_PQ_SEQUENCER_SCHEME must be 'falcon512', 'leansphincs' or 'slh-dsa-sha2-128s' (got '${pq_sequencer_scheme}')" >&2
+          echo "ERROR: L2_PQ_SEQUENCER_SCHEME must be a post-quantum scheme of --p2p.sequencer.pq-scheme (falcon512, leansphincs, slh-dsa-*, ml-dsa-*, faest-*; got '${pq_sequencer_scheme}')" >&2
           exit 1
           ;;
       esac
@@ -382,14 +393,14 @@ _up-devnet compose_profile mode:
     pq_p2p_required="${L2_PQ_P2P_REQUIRED:-0}"
     case "$pq_p2p_scheme" in
       "") ;;
-      falcon512|leansphincs|slh-dsa-sha2-128s)
+      falcon512|leansphincs|slh-dsa-sha2-128s|slh-dsa-sha2-128f|slh-dsa-shake-128s|slh-dsa-shake-128f|ml-dsa-44|ml-dsa-65|ml-dsa-87|faest-128s|faest-128f)
         if [[ "$compose_profile" != base ]]; then
           echo "ERROR: L2_PQ_P2P_SCHEME requires 'just devnet up-single'" >&2
           exit 1
         fi
         ;;
       *)
-        echo "ERROR: L2_PQ_P2P_SCHEME must be 'falcon512', 'leansphincs' or 'slh-dsa-sha2-128s' (got '${pq_p2p_scheme}')" >&2
+        echo "ERROR: L2_PQ_P2P_SCHEME must be a post-quantum scheme of --p2p.pq-identity-scheme (falcon512, leansphincs, slh-dsa-*, ml-dsa-*, faest-*; got '${pq_p2p_scheme}')" >&2
         exit 1
         ;;
     esac

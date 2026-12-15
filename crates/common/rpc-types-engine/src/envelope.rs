@@ -786,6 +786,13 @@ mod tests {
             (BlockSignature::from(Signature::test_signature()), 1 + 65),
             (pq_signature(PqScheme::Falcon512, &message), 1 + 897 + 666),
             (pq_signature(PqScheme::LeanSphincs, &message), 1 + 32 + 7740),
+            (pq_signature(PqScheme::MlDsa44, &message), 1 + 1312 + 2420),
+            (pq_signature(PqScheme::MlDsa65, &message), 1 + 1952 + 3309),
+            (pq_signature(PqScheme::MlDsa87, &message), 1 + 2592 + 4627),
+            (pq_signature(PqScheme::SlhDsaSha2128s, &message), 1 + 32 + 7856),
+            (pq_signature(PqScheme::SlhDsaSha2128f, &message), 1 + 32 + 17088),
+            (pq_signature(PqScheme::SlhDsaShake128s, &message), 1 + 32 + 7856),
+            (pq_signature(PqScheme::SlhDsaShake128f, &message), 1 + 32 + 17088),
         ];
         let v4_prefix_len = 65;
         let v4_decompressed_len =
@@ -832,6 +839,14 @@ mod tests {
             (PqScheme::Falcon512, 1 + 4_144),
             (PqScheme::LeanSphincs, 1 + 10_353),
             (PqScheme::SlhDsaSha2128s, 1 + 10_469),
+            (PqScheme::MlDsa44, 1 + 6_313),
+            (PqScheme::MlDsa65, 1 + 7_842),
+            (PqScheme::MlDsa87, 1 + 9_800),
+            (PqScheme::SlhDsaSha2128f, 1 + 19_701),
+            (PqScheme::SlhDsaShake128s, 1 + 10_469),
+            (PqScheme::SlhDsaShake128f, 1 + 19_701),
+            (PqScheme::Faest128s, 1 + 7_119),
+            (PqScheme::Faest128f, 1 + 8_537),
         ] {
             envelope.signature = epoch_signature(root_scheme);
             let encoded = envelope.encode_v5().unwrap();
@@ -939,7 +954,7 @@ mod tests {
         let body = [0u8; 64];
         let cases: [(Vec<u8>, PayloadEnvelopeError); 5] = [
             (vec![], PayloadEnvelopeError::InvalidLength),
-            ([&[0x03][..], &body].concat(), PayloadEnvelopeError::UnknownSignatureScheme(0x03)),
+            ([&[0x0c][..], &body].concat(), PayloadEnvelopeError::UnknownSignatureScheme(0x0c)),
             (
                 [&[falcon.id()][..], &vec![0; falcon.public_key_len() - 1]].concat(),
                 PayloadEnvelopeError::InvalidLength,
@@ -1000,12 +1015,12 @@ mod tests {
         }
     }
 
-    /// Block signing is restricted to Falcon-512 and leanSPHINCS: v5 neither encodes nor decodes a
-    /// signature of any other scheme, even one of exact lengths.
+    /// Block signing is restricted to Falcon-512, leanSPHINCS, ML-DSA and SLH-DSA: v5 neither
+    /// encodes nor decodes a signature of FAEST or P-521, even one of exact lengths.
     #[test]
     #[cfg(feature = "std")]
     fn test_v5_rejects_schemes_that_do_not_sign_blocks() {
-        for scheme in [PqScheme::SlhDsaSha2128s, PqScheme::P521] {
+        for scheme in PqScheme::ALL.into_iter().filter(|scheme| !scheme.signs_blocks()) {
             let mut envelope = v4_fixture();
             envelope.signature = BlockSignature::Pq {
                 scheme,

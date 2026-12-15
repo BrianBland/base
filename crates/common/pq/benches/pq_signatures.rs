@@ -12,6 +12,21 @@ use criterion::{Criterion, criterion_group, criterion_main};
 
 const SEED: [u8; 32] = [42; 32];
 const MESSAGE: B256 = B256::repeat_byte(0xab);
+/// Every scheme with its benchmark group name.
+const SCHEMES: [(&str, PqScheme); 12] = [
+    ("falcon512", PqScheme::Falcon512),
+    ("leansphincs", PqScheme::LeanSphincs),
+    ("slhdsa_sha2_128s", PqScheme::SlhDsaSha2128s),
+    ("p521", PqScheme::P521),
+    ("mldsa44", PqScheme::MlDsa44),
+    ("mldsa65", PqScheme::MlDsa65),
+    ("mldsa87", PqScheme::MlDsa87),
+    ("slhdsa_sha2_128f", PqScheme::SlhDsaSha2128f),
+    ("slhdsa_shake_128s", PqScheme::SlhDsaShake128s),
+    ("slhdsa_shake_128f", PqScheme::SlhDsaShake128f),
+    ("faest128s", PqScheme::Faest128s),
+    ("faest128f", PqScheme::Faest128f),
+];
 
 fn secp256k1(c: &mut Criterion) {
     let secret = B256::repeat_byte(0x11);
@@ -25,16 +40,18 @@ fn secp256k1(c: &mut Criterion) {
 }
 
 fn pq(c: &mut Criterion) {
-    for (name, scheme) in [
-        ("falcon512", PqScheme::Falcon512),
-        ("leansphincs", PqScheme::LeanSphincs),
-        ("slhdsa_sha2_128s", PqScheme::SlhDsaSha2128s),
-        ("p521", PqScheme::P521),
-    ] {
+    for (name, scheme) in SCHEMES {
         let signer = PqSigner::from_seed(scheme, SEED);
         let signature = signer.sign(&MESSAGE);
         let mut group = c.benchmark_group(name);
-        if matches!(scheme, PqScheme::LeanSphincs | PqScheme::SlhDsaSha2128s) {
+        if matches!(
+            scheme,
+            PqScheme::LeanSphincs
+                | PqScheme::SlhDsaSha2128s
+                | PqScheme::SlhDsaSha2128f
+                | PqScheme::SlhDsaShake128s
+                | PqScheme::SlhDsaShake128f
+        ) {
             group.sample_size(10);
         }
         group.bench_function("keygen", |b| {
@@ -71,11 +88,7 @@ fn epoch(c: &mut Criterion) {
     group.finish();
 
     let tree = EpochXmss::new(SEED, MESSAGE);
-    for (name, scheme) in [
-        ("falcon512", PqScheme::Falcon512),
-        ("leansphincs", PqScheme::LeanSphincs),
-        ("slhdsa_sha2_128s", PqScheme::SlhDsaSha2128s),
-    ] {
+    for (name, scheme) in SCHEMES.into_iter().filter(|(_, scheme)| scheme.certifies_epochs()) {
         let root = PqSigner::from_seed(scheme, SEED);
         let mut certificate = EpochCertificate {
             root_scheme: scheme,

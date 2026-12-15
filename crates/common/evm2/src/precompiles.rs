@@ -147,6 +147,78 @@ impl BaseEvmTypes {
         Self::run_pq_verify(PqScheme::P521, message, gas)
     }
 
+    /// Verifies an ML-DSA-44 signature over a 32-byte digest.
+    pub fn run_ml_dsa_44_verify(
+        _evm: &mut Evm<'_, Self>,
+        message: &Message<Self>,
+        gas: &mut GasTracker,
+    ) -> PrecompileResult {
+        Self::run_pq_verify(PqScheme::MlDsa44, message, gas)
+    }
+
+    /// Verifies an ML-DSA-65 signature over a 32-byte digest.
+    pub fn run_ml_dsa_65_verify(
+        _evm: &mut Evm<'_, Self>,
+        message: &Message<Self>,
+        gas: &mut GasTracker,
+    ) -> PrecompileResult {
+        Self::run_pq_verify(PqScheme::MlDsa65, message, gas)
+    }
+
+    /// Verifies an ML-DSA-87 signature over a 32-byte digest.
+    pub fn run_ml_dsa_87_verify(
+        _evm: &mut Evm<'_, Self>,
+        message: &Message<Self>,
+        gas: &mut GasTracker,
+    ) -> PrecompileResult {
+        Self::run_pq_verify(PqScheme::MlDsa87, message, gas)
+    }
+
+    /// Verifies an SLH-DSA-SHA2-128f signature over a 32-byte digest.
+    pub fn run_slh_dsa_sha2_128f_verify(
+        _evm: &mut Evm<'_, Self>,
+        message: &Message<Self>,
+        gas: &mut GasTracker,
+    ) -> PrecompileResult {
+        Self::run_pq_verify(PqScheme::SlhDsaSha2128f, message, gas)
+    }
+
+    /// Verifies an SLH-DSA-SHAKE-128s signature over a 32-byte digest.
+    pub fn run_slh_dsa_shake_128s_verify(
+        _evm: &mut Evm<'_, Self>,
+        message: &Message<Self>,
+        gas: &mut GasTracker,
+    ) -> PrecompileResult {
+        Self::run_pq_verify(PqScheme::SlhDsaShake128s, message, gas)
+    }
+
+    /// Verifies an SLH-DSA-SHAKE-128f signature over a 32-byte digest.
+    pub fn run_slh_dsa_shake_128f_verify(
+        _evm: &mut Evm<'_, Self>,
+        message: &Message<Self>,
+        gas: &mut GasTracker,
+    ) -> PrecompileResult {
+        Self::run_pq_verify(PqScheme::SlhDsaShake128f, message, gas)
+    }
+
+    /// Verifies a FAEST-128s signature over a 32-byte digest.
+    pub fn run_faest_128s_verify(
+        _evm: &mut Evm<'_, Self>,
+        message: &Message<Self>,
+        gas: &mut GasTracker,
+    ) -> PrecompileResult {
+        Self::run_pq_verify(PqScheme::Faest128s, message, gas)
+    }
+
+    /// Verifies a FAEST-128f signature over a 32-byte digest.
+    pub fn run_faest_128f_verify(
+        _evm: &mut Evm<'_, Self>,
+        message: &Message<Self>,
+        gas: &mut GasTracker,
+    ) -> PrecompileResult {
+        Self::run_pq_verify(PqScheme::Faest128f, message, gas)
+    }
+
     fn run_pq_verify(
         scheme: PqScheme,
         message: &Message<Self>,
@@ -168,7 +240,9 @@ impl BaseEvmTypes {
     /// - **Isthmus** caps the BLS12-381 G1/G2 MSM and pairing (`0x0c`/`0x0e`/`0x0f`) inputs;
     ///   **Jovian** tightens those caps.
     /// - **Zenith** enables Falcon-512 (`0x0201`), leanSPHINCS (`0x0202`), SLH-DSA-SHA2-128s
-    ///   (`0x0203`) and P-521 (`0x0205`) verification.
+    ///   (`0x0203`), P-521 (`0x0205`), ML-DSA-44/65/87 (`0x0206` to `0x0208`), SLH-DSA-SHA2-128f
+    ///   and SLH-DSA-SHAKE-128s/f (`0x0209` to `0x020b`) and FAEST-128s/f (`0x020c`, `0x020d`)
+    ///   verification.
     ///
     /// The Beryl/Cobalt dynamic precompiles (B20 factory, registries, `TxContext`, `NonceManager`)
     /// remain follow-up work.
@@ -188,6 +262,14 @@ impl BaseEvmTypes {
                 (PqScheme::LeanSphincs, Self::run_leansphincs_verify),
                 (PqScheme::SlhDsaSha2128s, Self::run_slh_dsa_sha2_128s_verify),
                 (PqScheme::P521, Self::run_p521_verify),
+                (PqScheme::MlDsa44, Self::run_ml_dsa_44_verify),
+                (PqScheme::MlDsa65, Self::run_ml_dsa_65_verify),
+                (PqScheme::MlDsa87, Self::run_ml_dsa_87_verify),
+                (PqScheme::SlhDsaSha2128f, Self::run_slh_dsa_sha2_128f_verify),
+                (PqScheme::SlhDsaShake128s, Self::run_slh_dsa_shake_128s_verify),
+                (PqScheme::SlhDsaShake128f, Self::run_slh_dsa_shake_128f_verify),
+                (PqScheme::Faest128s, Self::run_faest_128s_verify),
+                (PqScheme::Faest128f, Self::run_faest_128f_verify),
             ] {
                 map.insert(Precompile::new(
                     scheme.authenticator(),
@@ -383,6 +465,14 @@ mod tests {
             (PqScheme::LeanSphincs, 17_000),
             (PqScheme::SlhDsaSha2128s, 175_000),
             (PqScheme::P521, 40_000),
+            (PqScheme::MlDsa44, 3_000),
+            (PqScheme::MlDsa65, 4_000),
+            (PqScheme::MlDsa87, 7_000),
+            (PqScheme::SlhDsaSha2128f, 81_000),
+            (PqScheme::SlhDsaShake128s, 106_000),
+            (PqScheme::SlhDsaShake128f, 317_000),
+            (PqScheme::Faest128s, 2_273_000),
+            (PqScheme::Faest128f, 599_000),
         ] {
             let address = scheme.authenticator();
             assert!(!BaseEvmTypes::precompiles(before.into()).as_map().contains(&address));
@@ -390,7 +480,16 @@ mod tests {
             assert!(table.as_map().contains(&address), "Zenith must install PQ verify");
             let mut evm = evm(active);
             let valid = match scheme {
-                PqScheme::Falcon512 | PqScheme::P521 => {
+                PqScheme::Falcon512
+                | PqScheme::P521
+                | PqScheme::MlDsa44
+                | PqScheme::MlDsa65
+                | PqScheme::MlDsa87
+                | PqScheme::SlhDsaSha2128f
+                | PqScheme::SlhDsaShake128s
+                | PqScheme::SlhDsaShake128f
+                | PqScheme::Faest128s
+                | PqScheme::Faest128f => {
                     let signer = PqSigner::from_seed(scheme, [42; 32]);
                     let digest = B256::repeat_byte(0xab);
                     [digest.as_slice(), signer.public_key(), &signer.sign(&digest)].concat()

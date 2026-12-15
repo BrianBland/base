@@ -552,7 +552,7 @@ mod tests {
                 _ => TestPrecompiles::azul(),
             };
             let selected = TestPrecompiles::new_with_spec(upgrade);
-            let new_entries = if upgrade == BaseUpgrade::Zenith { 4 } else { 0 };
+            let new_entries = if upgrade == BaseUpgrade::Zenith { 12 } else { 0 };
             assert_eq!(selected.precompiles().len(), historical.len() + new_entries);
             for address in historical.addresses() {
                 let expected = historical.get(address).unwrap();
@@ -740,13 +740,30 @@ mod tests {
             (PqScheme::LeanSphincs, 17_000),
             (PqScheme::SlhDsaSha2128s, 175_000),
             (PqScheme::P521, 40_000),
+            (PqScheme::MlDsa44, 3_000),
+            (PqScheme::MlDsa65, 4_000),
+            (PqScheme::MlDsa87, 7_000),
+            (PqScheme::SlhDsaSha2128f, 81_000),
+            (PqScheme::SlhDsaShake128s, 106_000),
+            (PqScheme::SlhDsaShake128f, 317_000),
+            (PqScheme::Faest128s, 2_273_000),
+            (PqScheme::Faest128f, 599_000),
         ] {
             let address = scheme.authenticator();
             assert!(!BasePrecompiles::new_with_spec(before).precompiles().contains(&address));
             let table = BasePrecompiles::new_with_spec(active).precompiles();
             let verify = table.get(&address).expect("Zenith must install PQ verify");
             let valid = match scheme {
-                PqScheme::Falcon512 | PqScheme::P521 => {
+                PqScheme::Falcon512
+                | PqScheme::P521
+                | PqScheme::MlDsa44
+                | PqScheme::MlDsa65
+                | PqScheme::MlDsa87
+                | PqScheme::SlhDsaSha2128f
+                | PqScheme::SlhDsaShake128s
+                | PqScheme::SlhDsaShake128f
+                | PqScheme::Faest128s
+                | PqScheme::Faest128f => {
                     let signer = PqSigner::from_seed(scheme, [42; 32]);
                     let digest = B256::repeat_byte(0xab);
                     [digest.as_slice(), signer.public_key(), &signer.sign(&digest)].concat()

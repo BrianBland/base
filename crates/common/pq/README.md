@@ -1,8 +1,8 @@
 # base-common-pq
 
 Alternative signature schemes accepted by Base besides secp256k1: the post-quantum (PQ) schemes FN-DSA-512
-(Falcon-512), leanSPHINCS and SLH-DSA-SHA2-128s (FIPS 205), and classical P-521 ECDSA, which is **not**
-post-quantum. This crate is the single API the rest of the node uses to verify these signatures, derive their
+(Falcon-512), leanSPHINCS, ML-DSA-44/65/87 (FIPS 204), SLH-DSA-SHA2-128s/f and SLH-DSA-SHAKE-128s/f
+(FIPS 205) and FAEST-128s/f, and classical P-521 ECDSA, which is **not** post-quantum. This crate is the single API the rest of the node uses to verify these signatures, derive their
 account addresses, and sign with a local key.
 
 ## Schemes
@@ -11,24 +11,33 @@ account addresses, and sign with a local key.
 |---|---|---|---|---|---|---|
 | `Falcon512` | [`fn-dsa`] 0.4, `logn = 9` | `0x0000000000000000000000000000000000000201` | `0x01` | 897 bytes | 666 bytes | 32 bytes |
 | `LeanSphincs` | [`lean_sphincs`] at leanVM rev `b813e679` | `0x0000000000000000000000000000000000000202` | `0x02` | 32 bytes | 7740 bytes | 32 bytes |
-| `SlhDsaSha2128s` | [`fips205`] 0.5 | `0x0000000000000000000000000000000000000203` | `0x03` | 32 bytes | 7856 bytes | 32 bytes |
+| `SlhDsaSha2128s` | `slh-dsa` 0.2 | `0x0000000000000000000000000000000000000203` | `0x03` | 32 bytes | 7856 bytes | 32 bytes |
 | `P521` | [`p521`] 0.13 (signing; verification on `no_std` and wasm), `aws-lc-rs` 1.17.3 (verification on native `std`) | `0x0000000000000000000000000000000000000205` | `0x05` | 67 bytes | 132 bytes | 32 bytes |
+| `MlDsa44` | `fips204` 0.5 (signing; verification on `no_std` and wasm), `aws-lc-rs` 1.17.3 (verification on native `std`) | `0x0000000000000000000000000000000000000206` | `0x06` | 1312 bytes | 2420 bytes | 32 bytes |
+| `MlDsa65` | same | `0x0000000000000000000000000000000000000207` | `0x07` | 1952 bytes | 3309 bytes | 32 bytes |
+| `MlDsa87` | same | `0x0000000000000000000000000000000000000208` | `0x08` | 2592 bytes | 4627 bytes | 32 bytes |
+| `SlhDsaSha2128f` | `slh-dsa` 0.2 | `0x0000000000000000000000000000000000000209` | `0x09` | 32 bytes | 17088 bytes | 32 bytes |
+| `SlhDsaShake128s` | `slh-dsa` 0.2 | `0x000000000000000000000000000000000000020a` | `0x0a` | 32 bytes | 7856 bytes | 32 bytes |
+| `SlhDsaShake128f` | `slh-dsa` 0.2 | `0x000000000000000000000000000000000000020b` | `0x0b` | 32 bytes | 17088 bytes | 32 bytes |
+| `Faest128s` | `faest` 0.3.0 | `0x000000000000000000000000000000000000020c` | `0x0c` | 32 bytes | 4506 bytes | 32 bytes |
+| `Faest128f` | `faest` 0.3.0 | `0x000000000000000000000000000000000000020d` | `0x0d` | 32 bytes | 5924 bytes | 32 bytes |
 
 - FN-DSA signs the 32-byte message as raw data: no context string (`DOMAIN_NONE`) and the raw hash identifier
   (`HASH_ID_RAW`). Signatures use the crate's fixed-size 666-byte format.
 - leanSPHINCS uses the upstream `key_gen`, `sign`, and `verify` unchanged.
-- SLH-DSA-SHA2-128s is pure (non-prehash) FIPS 205 SLH-DSA with an empty context. `fips205` builds `no_std`
-  and adds no crate besides itself (`sha2` 0.10, `sha3` 0.10, `rand_core` 0.6 and `zeroize` were already in
-  the workspace); the `RustCrypto` `slh-dsa` 0.2 crate depends on the newer `digest` 0.11 / `signature` 3 / `pkcs8` 0.11
-  stack and `shake`.
+- Every SLH-DSA set is pure (non-prehash) FIPS 205 SLH-DSA with an empty context, verified and signed with
+  `slh-dsa` 0.2; the `mach205` feature signs with `mach205` instead (byte-identical). Tests cross-check both
+  against `fips205` 0.5.
+- ML-DSA is pure FIPS 204 ML-DSA with an empty context. Native `std` builds verify with `aws-lc-rs` and
+  every other build with `fips204`; tests compare the two on NIST ACVP vectors and on mutated signatures.
+- FAEST signs the 32-byte message directly with the `faest` crate's deterministic signer.
 - P-521 is ECDSA with SHA-512 over the 32-byte message. The public key is a 67-byte SEC1 compressed point and
   the signature is fixed-size `r || s`. A signature with `s > n / 2` is invalid (only the low-`s` form of a
   signature verifies), so a third party cannot derive a second valid signature from a valid one.
 - Identifier `0x04` and address `0x…0204` are reserved for SHRINCS, which is not supported (see
   `docs/pq/SPEC.md`, section 9).
-- Only Falcon-512 and leanSPHINCS sign unsafe blocks directly ([`PqScheme::signs_blocks`]). Every
-  post-quantum scheme, including SLH-DSA-SHA2-128s, may certify an epoch tree
-  ([`PqScheme::certifies_epochs`]).
+- Every scheme but FAEST and P-521 may sign unsafe blocks directly ([`PqScheme::signs_blocks`]). Every
+  post-quantum scheme, including FAEST, may certify an epoch tree ([`PqScheme::certifies_epochs`]).
 
 ## Contract
 
@@ -41,11 +50,16 @@ account addresses, and sign with a local key.
 - [`PqSigner::from_seed`] is deterministic: the same scheme and seed give the same key pair.
   - leanSPHINCS uses the seed as its 32-byte secret key (`SK.seed`).
   - FN-DSA feeds `SHAKE256("base-pq/falcon512/keygen" || seed)` to key generation as its random source.
-  - SLH-DSA feeds `SHAKE256("base-pq/slh-dsa-sha2-128s/keygen" || seed)` to key generation, which draws
+  - SLH-DSA feeds `SHAKE256("base-pq/<set>/keygen" || seed)` (`<set>` is `slh-dsa-sha2-128s`,
+    `slh-dsa-sha2-128f`, `slh-dsa-shake-128s` or `slh-dsa-shake-128f`) to key generation, which draws
     `SK.seed`, `SK.prf` and `PK.seed` from it.
+  - ML-DSA takes its 32-byte key generation seed `ξ` from `SHAKE256("base-pq/ml-dsa-<44|65|87>/keygen" ||
+    seed)`.
+  - FAEST draws its 16-byte AES key (redrawn while its first byte's two low bits are set) and then its
+    16-byte AES input from `SHAKE256("base-pq/faest-128<s|f>/keygen" || seed)`.
   - P-521 draws its secret scalar from `SHAKE256("base-pq/p521/keygen" || seed)`.
 - [`PqSigner::sign`] is deterministic per key and message. leanSPHINCS signing is deterministic upstream, and
-  SLH-DSA uses the deterministic (not hedged) variant of FIPS 205. FN-DSA draws its signing randomness from
+  SLH-DSA, ML-DSA and FAEST use their deterministic (not hedged) variants. FN-DSA draws its signing randomness from
   `SHAKE256("base-pq/falcon512/sign" || signing_key || message)` and P-521 its nonce from
   `SHAKE256("base-pq/p521/sign" || secret_scalar || message)`, so each message gets its own nonce and repeating
   a message repeats the signature. P-521 signatures are normalized to low `s`.
@@ -96,11 +110,11 @@ by a one-time leaf of an in-memory SHA-256 tree, costing hashes only.
 cryptography of the `/base/pq-transport/1` connection upgrade (`docs/pq/SPEC.md`, section 7.2), which
 `base-consensus-gossip` runs over libp2p:
 
-- [`PqPeerIdentity::from_seed`] derives a node's identity for `falcon512`, `leansphincs` or
-  `slh-dsa-sha2-128s` (`None` for P-521, which is not post-quantum). Its `PqNodeId` is
+- [`PqPeerIdentity::from_seed`] derives a node's identity for any post-quantum scheme (`None` for P-521,
+  which is not post-quantum). Its `PqNodeId` is
   `keccak256("base:p2p-node-id:v1" || scheme_id || root_pk)` ([`PqPeerIdentity::node_id_of`]).
 - [`PqPeerIdentity::sign_bundle`] returns `0x01 || root_pk(897) || sig(666)` for Falcon-512, which signs
-  directly, and `0x10 || EpochSignature::encode(..)` for the hash-based schemes, whose root certifies
+  directly, and `0x10 || EpochSignature::encode(..)` for every other scheme, whose root certifies
   [`RotatingEpochSigner`] epochs under [`EpochCertificate::P2P_DOMAIN`], so a handshake costs one leaf
   signature instead of a 100–560 ms hash-based signature. An epoch that expired while the node was idle is
   rebuilt synchronously before signing.
@@ -131,6 +145,5 @@ verification with and without a cached certificate, and ML-KEM-768 key generatio
 decapsulation (`ml_kem_768/*`).
 
 [`fn-dsa`]: https://crates.io/crates/fn-dsa
-[`fips205`]: https://crates.io/crates/fips205
 [`p521`]: https://crates.io/crates/p521
 [`lean_sphincs`]: https://github.com/leanEthereum/leanVM/tree/b813e6792f81be77b6b6bef8baae539a0426fe48/crates/lean_sphincs

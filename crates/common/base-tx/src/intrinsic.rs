@@ -543,6 +543,14 @@ mod tests {
             (PqScheme::LeanSphincs, 17_000, 143_772),
             (PqScheme::SlhDsaSha2128s, 175_000, 303_628),
             (PqScheme::P521, 40_000, 45_604),
+            (PqScheme::MlDsa44, 3_000, 65_132),
+            (PqScheme::MlDsa65, 4_000, 90_596),
+            (PqScheme::MlDsa87, 7_000, 124_924),
+            (PqScheme::SlhDsaSha2128f, 81_000, 357_340),
+            (PqScheme::SlhDsaShake128s, 106_000, 234_628),
+            (PqScheme::SlhDsaShake128f, 317_000, 593_340),
+            (PqScheme::Faest128s, 2_273_000, 2_348_028),
+            (PqScheme::Faest128f, 599_000, 696_716),
         ] {
             let auth = pq_auth(scheme);
             assert_eq!(expected, auth_exec + 2_100 + 16 * auth.len() as u64);

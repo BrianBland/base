@@ -84,10 +84,26 @@ check_unsafe_block_signer() {
     falcon512) expected="$SEQUENCER_PQ_FALCON512_ADDR" ;;
     leansphincs) expected="$SEQUENCER_PQ_LEANSPHINCS_ADDR" ;;
     slh-dsa-sha2-128s) expected="$SEQUENCER_PQ_SLH_DSA_ADDR" ;;
+    ml-dsa-44) expected="$SEQUENCER_PQ_ML_DSA_44_ADDR" ;;
+    ml-dsa-65) expected="$SEQUENCER_PQ_ML_DSA_65_ADDR" ;;
+    ml-dsa-87) expected="$SEQUENCER_PQ_ML_DSA_87_ADDR" ;;
+    slh-dsa-sha2-128f) expected="$SEQUENCER_PQ_SLH_DSA_SHA2_128F_ADDR" ;;
+    slh-dsa-shake-128s) expected="$SEQUENCER_PQ_SLH_DSA_SHAKE_128S_ADDR" ;;
+    slh-dsa-shake-128f) expected="$SEQUENCER_PQ_SLH_DSA_SHAKE_128F_ADDR" ;;
+    faest-128s) expected="$SEQUENCER_PQ_FAEST_128S_ADDR" ;;
+    faest-128f) expected="$SEQUENCER_PQ_FAEST_128F_ADDR" ;;
     *)
       # The scheme the devnet started with is unknown here, so any PQ sequencer key matches.
       expected="$SEQUENCER_PQ_FALCON512_ADDR"
-      for candidate in "$SEQUENCER_PQ_LEANSPHINCS_ADDR" "$SEQUENCER_PQ_SLH_DSA_ADDR"; do
+      for candidate in "$SEQUENCER_PQ_LEANSPHINCS_ADDR" "$SEQUENCER_PQ_SLH_DSA_ADDR" \
+        "$SEQUENCER_PQ_ML_DSA_44_ADDR" \
+        "$SEQUENCER_PQ_ML_DSA_65_ADDR" \
+        "$SEQUENCER_PQ_ML_DSA_87_ADDR" \
+        "$SEQUENCER_PQ_SLH_DSA_SHA2_128F_ADDR" \
+        "$SEQUENCER_PQ_SLH_DSA_SHAKE_128S_ADDR" \
+        "$SEQUENCER_PQ_SLH_DSA_SHAKE_128F_ADDR" \
+        "$SEQUENCER_PQ_FAEST_128S_ADDR" \
+        "$SEQUENCER_PQ_FAEST_128F_ADDR"; do
         [[ "$(lower "$actual")" != "$(lower "$candidate")" ]] || expected="$candidate"
       done
       ;;

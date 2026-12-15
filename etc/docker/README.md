@@ -235,14 +235,17 @@ just devnet up zenith
 ```
 
 To run the single-sequencer devnet with a post-quantum unsafe block signer (Falcon-512,
-leanSPHINCS, or SLH-DSA-SHA2-128s with epoch signing, see [`docs/pq/SPEC.md`](../../docs/pq/SPEC.md) section 7):
+leanSPHINCS, ML-DSA, SLH-DSA, or FAEST with epoch signing, see [`docs/pq/SPEC.md`](../../docs/pq/SPEC.md) section 7):
 
 ```bash
 L2_PQ_SEQUENCER_SCHEME=falcon512 just devnet up-single zenith
 ```
 
-This names the PQ address from `devnet-env` (`SEQUENCER_PQ_FALCON512_ADDR` or
-`SEQUENCER_PQ_LEANSPHINCS_ADDR`) as the unsafe block signer in genesis and SystemConfig, and starts
+The scheme is any name `--p2p.sequencer.pq-scheme` accepts (`falcon512`, `leansphincs`, `ml-dsa-44`,
+`ml-dsa-65`, `ml-dsa-87`, `slh-dsa-sha2-128s`, `slh-dsa-sha2-128f`, `slh-dsa-shake-128s`,
+`slh-dsa-shake-128f`, `faest-128s`, `faest-128f`). This names the scheme's PQ address from
+`devnet-env` (`SEQUENCER_PQ_<SCHEME>_ADDR`; `SEQUENCER_PQ_SLH_DSA_ADDR` for SLH-DSA-SHA2-128s) as
+the unsafe block signer in genesis and SystemConfig, and starts
 `base-builder` with `--p2p.sequencer.pq-seed` and `BASE_NODE_P2P_SEQUENCER_PQ_SCHEME` (from
 `docker-compose.pq-sequencer.yml`). PQ-signed blocks gossip only on the v5 topic, once Zenith is
 active: before that block (100 by default) the builder cannot publish, and the other nodes follow
@@ -252,13 +255,15 @@ builder gossip from genesis; that combination has not been tried.
 Add `L2_PQ_SEQUENCER_EPOCH=1` to sign each block with a one-time key of an in-memory epoch tree that
 the PQ key certifies (`v5` `scheme_id = 0x10`, section 7.1), which takes well under a millisecond per
 block whatever the root scheme. It sets `BASE_NODE_P2P_SEQUENCER_PQ_EPOCH=true` on `base-builder`
-and is the only way to use SLH-DSA-SHA2-128s, whose direct signing is too slow per block:
+and is the only way to use FAEST, which does not sign blocks directly:
 
 ```bash
-L2_PQ_SEQUENCER_SCHEME=slh-dsa-sha2-128s L2_PQ_SEQUENCER_EPOCH=1 just devnet up-single zenith
+L2_PQ_SEQUENCER_SCHEME=faest-128f L2_PQ_SEQUENCER_EPOCH=1 just devnet up-single zenith
 ```
 
-The SLH-DSA unsafe block signer is `SEQUENCER_PQ_SLH_DSA_ADDR` in `devnet-env`.
+Direct SLH-DSA block signing is accepted, but the builder signs with `slh-dsa` (hundreds of
+milliseconds per block for the `s` sets); use epoch signing for SLH-DSA until the sequencer signs
+with `mach205`.
 
 #### Post-quantum system addresses
 
@@ -312,7 +317,7 @@ Noise and ML-KEM-768 tunnel with post-quantum peer authentication, see
 L2_PQ_P2P_SCHEME=falcon512 just devnet up-single
 ```
 
-`L2_PQ_P2P_SCHEME` is `falcon512`, `leansphincs` or `slh-dsa-sha2-128s` and works in any mode of
+`L2_PQ_P2P_SCHEME` is any post-quantum scheme name `--p2p.pq-identity-scheme` accepts and works in any mode of
 `up-single`; `docker-compose.pq-p2p.yml` then sets `BASE_NODE_P2P_PQ_IDENTITY_SCHEME` and
 `BASE_NODE_P2P_PQ_IDENTITY_SEED` on `base-builder`, `base-client`, `base-rpc` and
 `base-shadow-validator`, each with its own deterministic seed from `devnet-env`

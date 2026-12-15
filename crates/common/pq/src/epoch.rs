@@ -516,6 +516,14 @@ mod tests {
             (PqScheme::Falcon512, 4_144),
             (PqScheme::LeanSphincs, 10_353),
             (PqScheme::SlhDsaSha2128s, 10_469),
+            (PqScheme::MlDsa44, 6_313),
+            (PqScheme::MlDsa65, 7_842),
+            (PqScheme::MlDsa87, 9_800),
+            (PqScheme::SlhDsaSha2128f, 19_701),
+            (PqScheme::SlhDsaShake128s, 10_469),
+            (PqScheme::SlhDsaShake128f, 19_701),
+            (PqScheme::Faest128s, 7_119),
+            (PqScheme::Faest128f, 8_537),
         ] {
             let root = PqSigner::from_seed(scheme, [3; 32]);
             let signature = tree().sign(&certificate(&root), 7, &MESSAGE).unwrap();

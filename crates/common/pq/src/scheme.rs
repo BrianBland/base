@@ -1,6 +1,13 @@
 use alloy_primitives::{Address, B256, Keccak256, address, hex};
 #[cfg(all(feature = "std", not(target_family = "wasm")))]
-use aws_lc_rs::signature::{ECDSA_P521_SHA512_FIXED, UnparsedPublicKey};
+use aws_lc_rs::{
+    signature::{ECDSA_P521_SHA512_FIXED, UnparsedPublicKey},
+    unstable::signature::{ML_DSA_44, ML_DSA_65, ML_DSA_87},
+};
+use faest::{FAEST128fVerificationKey, FAEST128sVerificationKey, SignatureRef, Verifier as _};
+#[cfg(any(test, not(all(feature = "std", not(target_family = "wasm")))))]
+use fips204::traits::{SerDes, Verifier as MlDsaVerifier};
+use fips204::{ml_dsa_44, ml_dsa_65, ml_dsa_87};
 use fn_dsa::{
     DOMAIN_NONE, FN_DSA_LOGN_512, HASH_ID_RAW, VerifyingKey, VerifyingKey512, signature_size,
     vrfy_key_size,
@@ -10,14 +17,31 @@ use lean_sphincs::{LeanSphincsPublicKey, LeanSphincsSignature, PUB_KEY_SIZE, SIG
 use p521::ecdsa::{
     Signature as P521Signature, VerifyingKey as P521VerifyingKey, signature::Verifier as _,
 };
-use slh_dsa::{Sha2_128s, Signature as SlhDsaSignature, VerifyingKey as SlhDsaVerifyingKey};
+use slh_dsa::{
+    ParameterSet, Sha2_128f, Sha2_128s, Shake128f, Shake128s, Signature as SlhDsaSignature,
+    VerifyingKey as SlhDsaVerifyingKey,
+};
 
 const FALCON512_PUBLIC_KEY_LEN: usize = vrfy_key_size(FN_DSA_LOGN_512);
 const FALCON512_SIGNATURE_LEN: usize = signature_size(FN_DSA_LOGN_512);
 const _: () = assert!(FALCON512_PUBLIC_KEY_LEN == 897 && FALCON512_SIGNATURE_LEN == 666);
 const _: () = assert!(PUB_KEY_SIZE == 32 && SIG_SIZE == 7740);
-const SLH_DSA_SHA2_128S_PUBLIC_KEY_LEN: usize = 32;
-const SLH_DSA_SHA2_128S_SIGNATURE_LEN: usize = 7856;
+/// Every SLH-DSA-128 set: `PK.seed || PK.root`, 16 bytes each.
+const SLH_DSA_128_PUBLIC_KEY_LEN: usize = 32;
+const SLH_DSA_128S_SIGNATURE_LEN: usize = 7856;
+const SLH_DSA_128F_SIGNATURE_LEN: usize = 17088;
+const _: () = assert!(
+    ml_dsa_44::PK_LEN == 1312
+        && ml_dsa_44::SIG_LEN == 2420
+        && ml_dsa_65::PK_LEN == 1952
+        && ml_dsa_65::SIG_LEN == 3309
+        && ml_dsa_87::PK_LEN == 2592
+        && ml_dsa_87::SIG_LEN == 4627
+);
+/// Both FAEST-128 sets: the 16-byte AES input and its 16-byte output.
+const FAEST_128_PUBLIC_KEY_LEN: usize = 32;
+const FAEST_128S_SIGNATURE_LEN: usize = 4506;
+const FAEST_128F_SIGNATURE_LEN: usize = 5924;
 /// SEC1 compressed point: a `0x02`/`0x03` tag and the 66-byte x coordinate.
 const P521_PUBLIC_KEY_LEN: usize = 67;
 /// Fixed-size `r || s`, 66 bytes each.
@@ -45,31 +69,54 @@ pub enum PqScheme {
     SlhDsaSha2128s,
     /// ECDSA over NIST P-521 with SHA-512, low-`s` only. Classical: **not** post-quantum.
     P521,
+    /// ML-DSA-44 (FIPS 204), pure signing with an empty context.
+    MlDsa44,
+    /// ML-DSA-65 (FIPS 204), pure signing with an empty context.
+    MlDsa65,
+    /// ML-DSA-87 (FIPS 204), pure signing with an empty context.
+    MlDsa87,
+    /// SLH-DSA-SHA2-128f (FIPS 205), pure signing with an empty context.
+    SlhDsaSha2128f,
+    /// SLH-DSA-SHAKE-128s (FIPS 205), pure signing with an empty context.
+    SlhDsaShake128s,
+    /// SLH-DSA-SHAKE-128f (FIPS 205), pure signing with an empty context.
+    SlhDsaShake128f,
+    /// FAEST-128s (NIST additional signatures round 2), signing the raw 32-byte message.
+    Faest128s,
+    /// FAEST-128f (NIST additional signatures round 2), signing the raw 32-byte message.
+    Faest128f,
 }
 
 impl PqScheme {
-    /// Every supported scheme.
-    pub const ALL: [Self; 4] =
-        [Self::Falcon512, Self::LeanSphincs, Self::SlhDsaSha2128s, Self::P521];
+    /// Every supported scheme, in the order of their wire ids.
+    pub const ALL: [Self; 12] = [
+        Self::Falcon512,
+        Self::LeanSphincs,
+        Self::SlhDsaSha2128s,
+        Self::P521,
+        Self::MlDsa44,
+        Self::MlDsa65,
+        Self::MlDsa87,
+        Self::SlhDsaSha2128f,
+        Self::SlhDsaShake128s,
+        Self::SlhDsaShake128f,
+        Self::Faest128s,
+        Self::Faest128f,
+    ];
 
-    /// Whether the scheme may sign unsafe blocks on consensus p2p. Only Falcon-512 and leanSPHINCS
-    /// do: a scheme must be stateless and fast to sign to become a sequencer key, and every other
-    /// scheme is refused by the block-signature encoding and the sequencer's key selection.
+    /// Whether the scheme may sign unsafe blocks directly on consensus p2p: Falcon-512, leanSPHINCS,
+    /// ML-DSA and the SLH-DSA sets. FAEST and P-521 are refused by the block-signature encoding and
+    /// the sequencer's key selection; FAEST may still certify epoch trees
+    /// ([`Self::certifies_epochs`]).
     pub const fn signs_blocks(self) -> bool {
-        match self {
-            Self::Falcon512 | Self::LeanSphincs => true,
-            Self::SlhDsaSha2128s | Self::P521 => false,
-        }
+        !matches!(self, Self::P521 | Self::Faest128s | Self::Faest128f)
     }
 
     /// Whether the scheme may certify an epoch tree that signs unsafe blocks or p2p handshakes
     /// (section 7.1): every post-quantum scheme. Signing happens once per epoch, off the critical
     /// path, so slow signers qualify.
     pub const fn certifies_epochs(self) -> bool {
-        match self {
-            Self::Falcon512 | Self::LeanSphincs | Self::SlhDsaSha2128s => true,
-            Self::P521 => false,
-        }
+        !matches!(self, Self::P521)
     }
 
     /// Authenticator selector, which is also the address of the scheme's verify precompile.
@@ -79,6 +126,14 @@ impl PqScheme {
             Self::LeanSphincs => address!("0x0000000000000000000000000000000000000202"),
             Self::SlhDsaSha2128s => address!("0x0000000000000000000000000000000000000203"),
             Self::P521 => address!("0x0000000000000000000000000000000000000205"),
+            Self::MlDsa44 => address!("0x0000000000000000000000000000000000000206"),
+            Self::MlDsa65 => address!("0x0000000000000000000000000000000000000207"),
+            Self::MlDsa87 => address!("0x0000000000000000000000000000000000000208"),
+            Self::SlhDsaSha2128f => address!("0x0000000000000000000000000000000000000209"),
+            Self::SlhDsaShake128s => address!("0x000000000000000000000000000000000000020a"),
+            Self::SlhDsaShake128f => address!("0x000000000000000000000000000000000000020b"),
+            Self::Faest128s => address!("0x000000000000000000000000000000000000020c"),
+            Self::Faest128f => address!("0x000000000000000000000000000000000000020d"),
         }
     }
 
@@ -94,6 +149,14 @@ impl PqScheme {
             Self::LeanSphincs => 0x02,
             Self::SlhDsaSha2128s => 0x03,
             Self::P521 => 0x05,
+            Self::MlDsa44 => 0x06,
+            Self::MlDsa65 => 0x07,
+            Self::MlDsa87 => 0x08,
+            Self::SlhDsaSha2128f => 0x09,
+            Self::SlhDsaShake128s => 0x0a,
+            Self::SlhDsaShake128f => 0x0b,
+            Self::Faest128s => 0x0c,
+            Self::Faest128f => 0x0d,
         }
     }
 
@@ -104,6 +167,14 @@ impl PqScheme {
             0x02 => Some(Self::LeanSphincs),
             0x03 => Some(Self::SlhDsaSha2128s),
             0x05 => Some(Self::P521),
+            0x06 => Some(Self::MlDsa44),
+            0x07 => Some(Self::MlDsa65),
+            0x08 => Some(Self::MlDsa87),
+            0x09 => Some(Self::SlhDsaSha2128f),
+            0x0a => Some(Self::SlhDsaShake128s),
+            0x0b => Some(Self::SlhDsaShake128f),
+            0x0c => Some(Self::Faest128s),
+            0x0d => Some(Self::Faest128f),
             _ => None,
         }
     }
@@ -113,8 +184,15 @@ impl PqScheme {
         match self {
             Self::Falcon512 => FALCON512_PUBLIC_KEY_LEN,
             Self::LeanSphincs => PUB_KEY_SIZE,
-            Self::SlhDsaSha2128s => SLH_DSA_SHA2_128S_PUBLIC_KEY_LEN,
+            Self::SlhDsaSha2128s
+            | Self::SlhDsaSha2128f
+            | Self::SlhDsaShake128s
+            | Self::SlhDsaShake128f => SLH_DSA_128_PUBLIC_KEY_LEN,
             Self::P521 => P521_PUBLIC_KEY_LEN,
+            Self::MlDsa44 => ml_dsa_44::PK_LEN,
+            Self::MlDsa65 => ml_dsa_65::PK_LEN,
+            Self::MlDsa87 => ml_dsa_87::PK_LEN,
+            Self::Faest128s | Self::Faest128f => FAEST_128_PUBLIC_KEY_LEN,
         }
     }
 
@@ -123,8 +201,14 @@ impl PqScheme {
         match self {
             Self::Falcon512 => FALCON512_SIGNATURE_LEN,
             Self::LeanSphincs => SIG_SIZE,
-            Self::SlhDsaSha2128s => SLH_DSA_SHA2_128S_SIGNATURE_LEN,
+            Self::SlhDsaSha2128s | Self::SlhDsaShake128s => SLH_DSA_128S_SIGNATURE_LEN,
+            Self::SlhDsaSha2128f | Self::SlhDsaShake128f => SLH_DSA_128F_SIGNATURE_LEN,
             Self::P521 => P521_SIGNATURE_LEN,
+            Self::MlDsa44 => ml_dsa_44::SIG_LEN,
+            Self::MlDsa65 => ml_dsa_65::SIG_LEN,
+            Self::MlDsa87 => ml_dsa_87::SIG_LEN,
+            Self::Faest128s => FAEST_128S_SIGNATURE_LEN,
+            Self::Faest128f => FAEST_128F_SIGNATURE_LEN,
         }
     }
 
@@ -133,33 +217,111 @@ impl PqScheme {
         if public_key.len() != self.public_key_len() || signature.len() != self.signature_len() {
             return false;
         }
+        let message = message.as_slice();
         match self {
-            Self::Falcon512 => VerifyingKey512::decode(public_key).is_some_and(|key| {
-                key.verify(signature, &DOMAIN_NONE, &HASH_ID_RAW, message.as_slice())
-            }),
+            Self::Falcon512 => VerifyingKey512::decode(public_key)
+                .is_some_and(|key| key.verify(signature, &DOMAIN_NONE, &HASH_ID_RAW, message)),
             Self::LeanSphincs => {
-                let (Ok(public_key), Ok(signature)) =
-                    (public_key.try_into(), <&[u8; SIG_SIZE]>::try_from(signature))
-                else {
+                let (Ok(public_key), Ok(message), Ok(signature)) = (
+                    public_key.try_into(),
+                    message.try_into(),
+                    <&[u8; SIG_SIZE]>::try_from(signature),
+                ) else {
                     return false;
                 };
                 lean_sphincs::verify(
                     &LeanSphincsPublicKey::from_bytes(public_key),
-                    &message.0,
+                    message,
                     &LeanSphincsSignature::from_bytes(signature),
                 )
             }
             Self::SlhDsaSha2128s => {
-                let (Ok(public_key), Ok(signature)) = (
-                    SlhDsaVerifyingKey::<Sha2_128s>::try_from(public_key),
-                    SlhDsaSignature::<Sha2_128s>::try_from(signature),
-                ) else {
-                    return false;
-                };
-                public_key.try_verify_with_context(message.as_slice(), &[], &signature).is_ok()
+                Self::verify_slh_dsa::<Sha2_128s>(public_key, message, signature)
             }
-            Self::P521 => Self::verify_p521(public_key, message.as_slice(), signature),
+            Self::SlhDsaSha2128f => {
+                Self::verify_slh_dsa::<Sha2_128f>(public_key, message, signature)
+            }
+            Self::SlhDsaShake128s => {
+                Self::verify_slh_dsa::<Shake128s>(public_key, message, signature)
+            }
+            Self::SlhDsaShake128f => {
+                Self::verify_slh_dsa::<Shake128f>(public_key, message, signature)
+            }
+            Self::P521 => Self::verify_p521(public_key, message, signature),
+            Self::MlDsa44 | Self::MlDsa65 | Self::MlDsa87 => {
+                self.verify_ml_dsa(public_key, message, signature)
+            }
+            Self::Faest128s => FAEST128sVerificationKey::try_from(public_key)
+                .is_ok_and(|key| key.verify(message, &SignatureRef::from(signature)).is_ok()),
+            Self::Faest128f => FAEST128fVerificationKey::try_from(public_key)
+                .is_ok_and(|key| key.verify(message, &SignatureRef::from(signature)).is_ok()),
         }
+    }
+
+    /// Pure SLH-DSA verification with an empty context.
+    fn verify_slh_dsa<P: ParameterSet>(
+        public_key: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> bool {
+        let (Ok(public_key), Ok(signature)) = (
+            SlhDsaVerifyingKey::<P>::try_from(public_key),
+            SlhDsaSignature::<P>::try_from(signature),
+        ) else {
+            return false;
+        };
+        public_key.try_verify_with_context(message, &[], &signature).is_ok()
+    }
+
+    /// Native `std` builds verify ML-DSA with `aws-lc-rs`, pure with an empty context; the others
+    /// use `fips204`. Callers have checked both lengths.
+    #[cfg(all(feature = "std", not(target_family = "wasm")))]
+    fn verify_ml_dsa(self, public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+        let algorithm = match self {
+            Self::MlDsa44 => &ML_DSA_44,
+            Self::MlDsa65 => &ML_DSA_65,
+            Self::MlDsa87 => &ML_DSA_87,
+            _ => return false,
+        };
+        UnparsedPublicKey::new(algorithm, public_key).verify(message, signature).is_ok()
+    }
+
+    #[cfg(not(all(feature = "std", not(target_family = "wasm"))))]
+    fn verify_ml_dsa(self, public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+        self.verify_ml_dsa_fips204(public_key, message, signature)
+    }
+
+    /// `fips204` ML-DSA verification, pure with an empty context.
+    #[cfg(any(test, not(all(feature = "std", not(target_family = "wasm")))))]
+    fn verify_ml_dsa_fips204(self, public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+        match self {
+            Self::MlDsa44 => {
+                Self::fips204_verify::<ml_dsa_44::PublicKey>(public_key, message, signature)
+            }
+            Self::MlDsa65 => {
+                Self::fips204_verify::<ml_dsa_65::PublicKey>(public_key, message, signature)
+            }
+            Self::MlDsa87 => {
+                Self::fips204_verify::<ml_dsa_87::PublicKey>(public_key, message, signature)
+            }
+            _ => false,
+        }
+    }
+
+    #[cfg(any(test, not(all(feature = "std", not(target_family = "wasm")))))]
+    fn fips204_verify<K>(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool
+    where
+        K: SerDes + MlDsaVerifier,
+        K::ByteArray: for<'a> TryFrom<&'a [u8]>,
+        <K as MlDsaVerifier>::Signature: for<'a> TryFrom<&'a [u8]>,
+    {
+        let (Ok(public_key), Ok(signature)) = (
+            K::ByteArray::try_from(public_key),
+            <K as MlDsaVerifier>::Signature::try_from(signature),
+        ) else {
+            return false;
+        };
+        K::try_from_bytes(public_key).is_ok_and(|key| key.verify(message, &signature, &[]))
     }
 
     fn verify_p521(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
@@ -234,6 +396,31 @@ mod tests {
             PqScheme::P521.authenticator(),
             address!("0x0000000000000000000000000000000000000205")
         );
+        for (scheme, id, address) in [
+            (PqScheme::MlDsa44, 0x06, address!("0x0000000000000000000000000000000000000206")),
+            (PqScheme::MlDsa65, 0x07, address!("0x0000000000000000000000000000000000000207")),
+            (PqScheme::MlDsa87, 0x08, address!("0x0000000000000000000000000000000000000208")),
+            (
+                PqScheme::SlhDsaSha2128f,
+                0x09,
+                address!("0x0000000000000000000000000000000000000209"),
+            ),
+            (
+                PqScheme::SlhDsaShake128s,
+                0x0a,
+                address!("0x000000000000000000000000000000000000020a"),
+            ),
+            (
+                PqScheme::SlhDsaShake128f,
+                0x0b,
+                address!("0x000000000000000000000000000000000000020b"),
+            ),
+            (PqScheme::Faest128s, 0x0c, address!("0x000000000000000000000000000000000000020c")),
+            (PqScheme::Faest128f, 0x0d, address!("0x000000000000000000000000000000000000020d")),
+        ] {
+            assert_eq!(scheme.id(), id, "{scheme:?}");
+            assert_eq!(scheme.authenticator(), address, "{scheme:?}");
+        }
         assert_eq!(PqScheme::from_authenticator(Address::ZERO), None);
         assert_eq!(
             PqScheme::from_authenticator(address!("0x0000000000000000000000000000000000000204")),
@@ -241,7 +428,8 @@ mod tests {
         );
         assert_eq!(PqScheme::from_id(0x00), None);
         assert_eq!(PqScheme::from_id(0x04), None);
-        assert_eq!(PqScheme::from_id(0x06), None);
+        assert_eq!(PqScheme::from_id(0x0e), None);
+        assert_eq!(PqScheme::from_id(0x10), None);
     }
 
     #[test]
@@ -254,22 +442,32 @@ mod tests {
         assert_eq!(PqScheme::SlhDsaSha2128s.signature_len(), 7856);
         assert_eq!(PqScheme::P521.public_key_len(), 67);
         assert_eq!(PqScheme::P521.signature_len(), 132);
+        for (scheme, public_key_len, signature_len) in [
+            (PqScheme::MlDsa44, 1312, 2420),
+            (PqScheme::MlDsa65, 1952, 3309),
+            (PqScheme::MlDsa87, 2592, 4627),
+            (PqScheme::SlhDsaSha2128f, 32, 17088),
+            (PqScheme::SlhDsaShake128s, 32, 7856),
+            (PqScheme::SlhDsaShake128f, 32, 17088),
+            (PqScheme::Faest128s, 32, 4506),
+            (PqScheme::Faest128f, 32, 5924),
+        ] {
+            assert_eq!(scheme.public_key_len(), public_key_len, "{scheme:?}");
+            assert_eq!(scheme.signature_len(), signature_len, "{scheme:?}");
+        }
     }
 
     #[test]
-    fn only_falcon_and_lean_sphincs_sign_blocks() {
-        let signing: Vec<_> = PqScheme::ALL.into_iter().filter(|s| s.signs_blocks()).collect();
-        assert_eq!(signing, [PqScheme::Falcon512, PqScheme::LeanSphincs]);
+    fn every_scheme_but_faest_and_p521_signs_blocks() {
+        let refused: Vec<_> = PqScheme::ALL.into_iter().filter(|s| !s.signs_blocks()).collect();
+        assert_eq!(refused, [PqScheme::P521, PqScheme::Faest128s, PqScheme::Faest128f]);
     }
 
     #[test]
     fn only_post_quantum_schemes_certify_epochs() {
-        let certifying: Vec<_> =
-            PqScheme::ALL.into_iter().filter(|s| s.certifies_epochs()).collect();
-        assert_eq!(
-            certifying,
-            [PqScheme::Falcon512, PqScheme::LeanSphincs, PqScheme::SlhDsaSha2128s]
-        );
+        let not_certifying: Vec<_> =
+            PqScheme::ALL.into_iter().filter(|s| !s.certifies_epochs()).collect();
+        assert_eq!(not_certifying, [PqScheme::P521]);
     }
 
     #[test]
@@ -507,6 +705,124 @@ mod tests {
                 expected,
                 "RustCrypto tcId {id}",
             );
+        }
+    }
+
+    /// One NIST ACVP vector set per ML-DSA level, from `usnistgov/ACVP-Server`
+    /// `gen-val/json-files` (`internalProjection.json`, pure external interface), one value per line:
+    /// a `keyGen` seed and public key; a deterministic `sigGen` public key, private key, message and
+    /// signature with an empty context; a valid `sigVer` public key, message, context and
+    /// signature; an invalid `sigVer` public key, message and signature with an empty context.
+    /// The cases are, for ML-DSA-44, -65 and -87: `keyGen` tcId 1, 26, 51; `sigGen` tcId 8, 45, 66;
+    /// valid `sigVer` tcId 3, 32, 63; invalid `sigVer` tcId 6, 40, 72.
+    fn ml_dsa_acvp(scheme: PqScheme) -> Vec<Vec<u8>> {
+        let vectors = match scheme {
+            PqScheme::MlDsa44 => include_str!("../testdata/ml_dsa_44_acvp.hex"),
+            PqScheme::MlDsa65 => include_str!("../testdata/ml_dsa_65_acvp.hex"),
+            PqScheme::MlDsa87 => include_str!("../testdata/ml_dsa_87_acvp.hex"),
+            _ => unreachable!("not an ML-DSA scheme"),
+        };
+        vectors.lines().map(|line| hex::decode(line).unwrap()).collect()
+    }
+
+    const ML_DSA: [PqScheme; 3] = [PqScheme::MlDsa44, PqScheme::MlDsa65, PqScheme::MlDsa87];
+
+    /// Both verifiers, which must agree on every input; returns their common answer.
+    fn verify_ml_dsa_both(scheme: PqScheme, key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+        let reference = scheme.verify_ml_dsa_fips204(key, message, signature);
+        assert_eq!(scheme.verify_ml_dsa(key, message, signature), reference, "{scheme:?}");
+        reference
+    }
+
+    #[test]
+    fn ml_dsa_acvp_key_generation() {
+        use fips204::traits::KeyGen;
+
+        for scheme in ML_DSA {
+            let vectors = ml_dsa_acvp(scheme);
+            let seed: [u8; 32] = vectors[0].as_slice().try_into().unwrap();
+            let public_key = match scheme {
+                PqScheme::MlDsa44 => ml_dsa_44::KG::keygen_from_seed(&seed).0.into_bytes().to_vec(),
+                PqScheme::MlDsa65 => ml_dsa_65::KG::keygen_from_seed(&seed).0.into_bytes().to_vec(),
+                _ => ml_dsa_87::KG::keygen_from_seed(&seed).0.into_bytes().to_vec(),
+            };
+            assert_eq!(public_key, vectors[1], "{scheme:?}");
+        }
+    }
+
+    #[test]
+    fn ml_dsa_acvp_signatures() {
+        use fips204::traits::{SerDes, Verifier};
+
+        for scheme in ML_DSA {
+            let vectors = ml_dsa_acvp(scheme);
+            let (key, message, signature) = (&vectors[2], &vectors[4], &vectors[5]);
+            assert!(verify_ml_dsa_both(scheme, key, message, signature), "{scheme:?} sigGen");
+            let mut mutated = signature.clone();
+            mutated[0] ^= 1;
+            assert!(!verify_ml_dsa_both(scheme, key, message, &mutated), "{scheme:?} mutated");
+
+            // The valid `sigVer` vector has a context, which only `fips204` takes.
+            let (key, message, context, signature) =
+                (&vectors[6], &vectors[7], &vectors[8], &vectors[9]);
+            assert!(!context.is_empty());
+            let accepted = match scheme {
+                PqScheme::MlDsa44 => {
+                    ml_dsa_44::PublicKey::try_from_bytes(key.as_slice().try_into().unwrap())
+                        .unwrap()
+                        .verify(message, signature.as_slice().try_into().unwrap(), context)
+                }
+                PqScheme::MlDsa65 => {
+                    ml_dsa_65::PublicKey::try_from_bytes(key.as_slice().try_into().unwrap())
+                        .unwrap()
+                        .verify(message, signature.as_slice().try_into().unwrap(), context)
+                }
+                _ => ml_dsa_87::PublicKey::try_from_bytes(key.as_slice().try_into().unwrap())
+                    .unwrap()
+                    .verify(message, signature.as_slice().try_into().unwrap(), context),
+            };
+            assert!(accepted, "{scheme:?} sigVer");
+            assert!(!verify_ml_dsa_both(scheme, key, message, signature), "{scheme:?} no context");
+
+            let (key, message, signature) = (&vectors[10], &vectors[11], &vectors[12]);
+            assert!(!verify_ml_dsa_both(scheme, key, message, signature), "{scheme:?} sigVer");
+        }
+    }
+
+    /// `aws-lc-rs` (native `std` builds) and `fips204` (every other build) agree on generated
+    /// signatures and on mutations of the key, signature and message.
+    #[cfg(feature = "std")]
+    #[test]
+    fn ml_dsa_generated_signatures_and_mutations_match_fips204() {
+        for scheme in ML_DSA {
+            for i in 0..=63usize {
+                let signer = crate::PqSigner::from_seed(scheme, [i as u8; 32]);
+                let key = signer.public_key().to_vec();
+                let message = keccak256((i as u64).to_be_bytes());
+                let signature = signer.sign(&message);
+                assert!(verify_ml_dsa_both(scheme, &key, message.as_slice(), &signature));
+                assert!(scheme.verify(&key, &message, &signature));
+
+                let mut mutated_key = key.clone();
+                mutated_key[(97 * i) % key.len()] ^= 1 << (i % 8);
+                verify_ml_dsa_both(scheme, &mutated_key, message.as_slice(), &signature);
+                for index in [i, (131 * i) % signature.len(), signature.len() - 1 - i] {
+                    let mut mutated_sig = signature.clone();
+                    mutated_sig[index] ^= 1 << (i % 8);
+                    verify_ml_dsa_both(scheme, &key, message.as_slice(), &mutated_sig);
+                }
+                // The hint encoding at the end of a signature must be canonical.
+                let mut hints = signature.clone();
+                *hints.last_mut().unwrap() = 0xff;
+                verify_ml_dsa_both(scheme, &key, message.as_slice(), &hints);
+                let mut mutated_msg = message;
+                mutated_msg[i % 32] ^= 1 << (i % 8);
+                assert!(!verify_ml_dsa_both(scheme, &key, mutated_msg.as_slice(), &signature));
+                for filler in [0x00, 0xff] {
+                    let junk = vec![filler; signature.len()];
+                    assert!(!verify_ml_dsa_both(scheme, &key, message.as_slice(), &junk));
+                }
+            }
         }
     }
 

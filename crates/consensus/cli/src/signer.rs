@@ -39,8 +39,8 @@ pub struct SignerArgs {
     )]
     pub sequencer_key_path: Option<PathBuf>,
     /// The post-quantum scheme of the sequencer's local block signing key, used in place of
-    /// `p2p.sequencer.key`. Requires `p2p.sequencer.pq-seed`. `slh-dsa-sha2-128s` signs too slowly
-    /// to sign each block and requires `p2p.sequencer.pq-epoch`.
+    /// `p2p.sequencer.key`. Requires `p2p.sequencer.pq-seed`. `faest-128s` and `faest-128f` cannot
+    /// sign blocks directly and require `p2p.sequencer.pq-epoch`.
     #[arg(
         long = "p2p.sequencer.pq-scheme",
         env = "BASE_NODE_P2P_SEQUENCER_PQ_SCHEME",
@@ -123,13 +123,36 @@ impl fmt::Debug for PqSeed {
     }
 }
 
-/// Parses a post-quantum scheme name: `falcon512`, `leansphincs` or `slh-dsa-sha2-128s`.
+/// Parses a post-quantum scheme name, one of [`PqSchemeParser::NAMES`].
 #[derive(Debug, Clone, Copy)]
 pub struct PqSchemeParser;
 
 impl PqSchemeParser {
+    /// The accepted names with their schemes, in the order of their wire ids: every post-quantum
+    /// scheme.
+    pub const SCHEMES: [(&'static str, PqScheme); 11] = [
+        ("falcon512", PqScheme::Falcon512),
+        ("leansphincs", PqScheme::LeanSphincs),
+        ("slh-dsa-sha2-128s", PqScheme::SlhDsaSha2128s),
+        ("ml-dsa-44", PqScheme::MlDsa44),
+        ("ml-dsa-65", PqScheme::MlDsa65),
+        ("ml-dsa-87", PqScheme::MlDsa87),
+        ("slh-dsa-sha2-128f", PqScheme::SlhDsaSha2128f),
+        ("slh-dsa-shake-128s", PqScheme::SlhDsaShake128s),
+        ("slh-dsa-shake-128f", PqScheme::SlhDsaShake128f),
+        ("faest-128s", PqScheme::Faest128s),
+        ("faest-128f", PqScheme::Faest128f),
+    ];
     /// The accepted names, in the order of their schemes' wire ids.
-    pub const NAMES: [&'static str; 3] = ["falcon512", "leansphincs", "slh-dsa-sha2-128s"];
+    pub const NAMES: [&'static str; 11] = {
+        let mut names = [""; 11];
+        let mut index = 0;
+        while index < names.len() {
+            names[index] = Self::SCHEMES[index].0;
+            index += 1;
+        }
+        names
+    };
 }
 
 impl TypedValueParser for PqSchemeParser {
@@ -142,11 +165,10 @@ impl TypedValueParser for PqSchemeParser {
         value: &OsStr,
     ) -> Result<PqScheme, clap::Error> {
         let name = PossibleValuesParser::new(Self::NAMES).parse_ref(cmd, arg, value)?;
-        Ok(match name.as_str() {
-            "falcon512" => PqScheme::Falcon512,
-            "leansphincs" => PqScheme::LeanSphincs,
-            _ => PqScheme::SlhDsaSha2128s,
-        })
+        Ok(Self::SCHEMES
+            .into_iter()
+            .find_map(|(known, scheme)| (known == name).then_some(scheme))
+            .expect("the possible values are the known names"))
     }
 
     fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
@@ -351,9 +373,17 @@ mod tests {
 
     #[test]
     fn pq_flags_configure_a_local_pq_signer() {
-        for (name, scheme) in
-            [("falcon512", PqScheme::Falcon512), ("leansphincs", PqScheme::LeanSphincs)]
-        {
+        for (name, scheme) in [
+            ("falcon512", PqScheme::Falcon512),
+            ("leansphincs", PqScheme::LeanSphincs),
+            ("ml-dsa-44", PqScheme::MlDsa44),
+            ("ml-dsa-65", PqScheme::MlDsa65),
+            ("ml-dsa-87", PqScheme::MlDsa87),
+            ("slh-dsa-sha2-128s", PqScheme::SlhDsaSha2128s),
+            ("slh-dsa-sha2-128f", PqScheme::SlhDsaSha2128f),
+            ("slh-dsa-shake-128s", PqScheme::SlhDsaShake128s),
+            ("slh-dsa-shake-128f", PqScheme::SlhDsaShake128f),
+        ] {
             let args = SignerArgs::try_parse_from([
                 "test",
                 "--p2p.sequencer.pq-scheme",
@@ -370,36 +400,32 @@ mod tests {
         }
     }
 
-    /// SLH-DSA signs too slowly for each block ([`PqScheme::signs_blocks`]), so it is accepted only
-    /// as the root key of epoch signing.
+    /// FAEST does not sign blocks directly ([`PqScheme::signs_blocks`]), so it is accepted only as
+    /// the root key of epoch signing.
     #[test]
-    fn slh_dsa_requires_epoch_signing() {
-        let pq = [
-            "test",
-            "--p2p.sequencer.pq-scheme",
-            "slh-dsa-sha2-128s",
-            "--p2p.sequencer.pq-seed",
-            SEED,
-        ];
-        let direct = SignerArgs::try_parse_from(pq).unwrap();
-        assert!(!direct.sequencer_pq_epoch);
-        let error = direct.config(8453).unwrap_err();
-        assert!(matches!(
-            error,
-            SignerArgsParseError::PqSchemeRequiresEpoch(PqScheme::SlhDsaSha2128s)
-        ));
-        assert!(error.to_string().contains("--p2p.sequencer.pq-epoch"), "{error}");
+    fn faest_requires_epoch_signing() {
+        for (name, scheme) in
+            [("faest-128s", PqScheme::Faest128s), ("faest-128f", PqScheme::Faest128f)]
+        {
+            let pq = ["test", "--p2p.sequencer.pq-scheme", name, "--p2p.sequencer.pq-seed", SEED];
+            let direct = SignerArgs::try_parse_from(pq).unwrap();
+            assert!(!direct.sequencer_pq_epoch);
+            let error = direct.config(8453).unwrap_err();
+            assert!(
+                matches!(error, SignerArgsParseError::PqSchemeRequiresEpoch(s) if s == scheme),
+                "{name}"
+            );
+            assert!(error.to_string().contains("--p2p.sequencer.pq-epoch"), "{error}");
 
-        let epoch =
-            SignerArgs::try_parse_from([&pq[..], &["--p2p.sequencer.pq-epoch"]].concat()).unwrap();
-        assert!(epoch.sequencer_pq_epoch);
-        let Some(BlockSigner::LocalPqEpoch(signer)) = epoch.config(8453).unwrap() else {
-            panic!("expected a local epoch signer");
-        };
-        assert_eq!(
-            signer.root().address(),
-            PqSigner::from_seed(PqScheme::SlhDsaSha2128s, [1; 32]).address()
-        );
+            let epoch =
+                SignerArgs::try_parse_from([&pq[..], &["--p2p.sequencer.pq-epoch"]].concat())
+                    .unwrap();
+            assert!(epoch.sequencer_pq_epoch);
+            let Some(BlockSigner::LocalPqEpoch(signer)) = epoch.config(8453).unwrap() else {
+                panic!("expected a local epoch signer for {name}");
+            };
+            assert_eq!(signer.root().address(), PqSigner::from_seed(scheme, [1; 32]).address());
+        }
     }
 
     #[test]
@@ -470,6 +496,14 @@ mod tests {
             ("SEQUENCER_PQ_FALCON512_ADDR", PqScheme::Falcon512),
             ("SEQUENCER_PQ_LEANSPHINCS_ADDR", PqScheme::LeanSphincs),
             ("SEQUENCER_PQ_SLH_DSA_ADDR", PqScheme::SlhDsaSha2128s),
+            ("SEQUENCER_PQ_ML_DSA_44_ADDR", PqScheme::MlDsa44),
+            ("SEQUENCER_PQ_ML_DSA_65_ADDR", PqScheme::MlDsa65),
+            ("SEQUENCER_PQ_ML_DSA_87_ADDR", PqScheme::MlDsa87),
+            ("SEQUENCER_PQ_SLH_DSA_SHA2_128F_ADDR", PqScheme::SlhDsaSha2128f),
+            ("SEQUENCER_PQ_SLH_DSA_SHAKE_128S_ADDR", PqScheme::SlhDsaShake128s),
+            ("SEQUENCER_PQ_SLH_DSA_SHAKE_128F_ADDR", PqScheme::SlhDsaShake128f),
+            ("SEQUENCER_PQ_FAEST_128S_ADDR", PqScheme::Faest128s),
+            ("SEQUENCER_PQ_FAEST_128F_ADDR", PqScheme::Faest128f),
         ] {
             let address: Address = devnet_env[variable].parse().unwrap();
             assert_eq!(address, PqSigner::from_seed(scheme, seed.0).address(), "{variable}");

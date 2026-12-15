@@ -117,6 +117,22 @@ impl TxBaseGasSchedule {
     /// P-521 ECDSA verification gas: the price of its verify precompile, which carries the
     /// measurement.
     pub const AUTH_EXEC_P521: u64 = PqScheme::P521_VERIFY_GAS;
+    /// ML-DSA-44 verification gas, matching the verify precompile.
+    pub const AUTH_EXEC_ML_DSA_44: u64 = PqScheme::ML_DSA_44_VERIFY_GAS;
+    /// ML-DSA-65 verification gas, matching the verify precompile.
+    pub const AUTH_EXEC_ML_DSA_65: u64 = PqScheme::ML_DSA_65_VERIFY_GAS;
+    /// ML-DSA-87 verification gas, matching the verify precompile.
+    pub const AUTH_EXEC_ML_DSA_87: u64 = PqScheme::ML_DSA_87_VERIFY_GAS;
+    /// SLH-DSA-SHA2-128f verification gas, matching the verify precompile.
+    pub const AUTH_EXEC_SLH_DSA_SHA2_128F: u64 = PqScheme::SLH_DSA_SHA2_128F_VERIFY_GAS;
+    /// SLH-DSA-SHAKE-128s verification gas, matching the verify precompile.
+    pub const AUTH_EXEC_SLH_DSA_SHAKE_128S: u64 = PqScheme::SLH_DSA_SHAKE_128S_VERIFY_GAS;
+    /// SLH-DSA-SHAKE-128f verification gas, matching the verify precompile.
+    pub const AUTH_EXEC_SLH_DSA_SHAKE_128F: u64 = PqScheme::SLH_DSA_SHAKE_128F_VERIFY_GAS;
+    /// FAEST-128s verification gas, matching the verify precompile.
+    pub const AUTH_EXEC_FAEST_128S: u64 = PqScheme::FAEST_128S_VERIFY_GAS;
+    /// FAEST-128f verification gas, matching the verify precompile.
+    pub const AUTH_EXEC_FAEST_128F: u64 = PqScheme::FAEST_128F_VERIFY_GAS;
     /// Gas per byte of a post-quantum auth blob, authenticator included: the
     /// EIP-2028 non-zero calldata byte, as the key and signature bytes are high
     /// entropy. A secp256k1 blob is not metered per byte.
@@ -143,6 +159,14 @@ impl TxBaseGasSchedule {
             PqScheme::LeanSphincs => Self::AUTH_EXEC_LEAN_SPHINCS,
             PqScheme::SlhDsaSha2128s => Self::AUTH_EXEC_SLH_DSA_SHA2_128S,
             PqScheme::P521 => Self::AUTH_EXEC_P521,
+            PqScheme::MlDsa44 => Self::AUTH_EXEC_ML_DSA_44,
+            PqScheme::MlDsa65 => Self::AUTH_EXEC_ML_DSA_65,
+            PqScheme::MlDsa87 => Self::AUTH_EXEC_ML_DSA_87,
+            PqScheme::SlhDsaSha2128f => Self::AUTH_EXEC_SLH_DSA_SHA2_128F,
+            PqScheme::SlhDsaShake128s => Self::AUTH_EXEC_SLH_DSA_SHAKE_128S,
+            PqScheme::SlhDsaShake128f => Self::AUTH_EXEC_SLH_DSA_SHAKE_128F,
+            PqScheme::Faest128s => Self::AUTH_EXEC_FAEST_128S,
+            PqScheme::Faest128f => Self::AUTH_EXEC_FAEST_128F,
         }
     }
 }

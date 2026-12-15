@@ -36,6 +36,14 @@ impl PlaygroundScheme {
             Self::Pq(PqScheme::LeanSphincs) => "leansphincs",
             Self::Pq(PqScheme::SlhDsaSha2128s) => "slh-dsa-sha2-128s",
             Self::Pq(PqScheme::P521) => "p521",
+            Self::Pq(PqScheme::MlDsa44) => "ml-dsa-44",
+            Self::Pq(PqScheme::MlDsa65) => "ml-dsa-65",
+            Self::Pq(PqScheme::MlDsa87) => "ml-dsa-87",
+            Self::Pq(PqScheme::SlhDsaSha2128f) => "slh-dsa-sha2-128f",
+            Self::Pq(PqScheme::SlhDsaShake128s) => "slh-dsa-shake-128s",
+            Self::Pq(PqScheme::SlhDsaShake128f) => "slh-dsa-shake-128f",
+            Self::Pq(PqScheme::Faest128s) => "faest-128s",
+            Self::Pq(PqScheme::Faest128f) => "faest-128f",
         }
     }
 
@@ -48,6 +56,14 @@ impl PlaygroundScheme {
             Self::Pq(PqScheme::LeanSphincs) => "leanSPHINCS",
             Self::Pq(PqScheme::SlhDsaSha2128s) => "SLH-DSA-SHA2-128s",
             Self::Pq(PqScheme::P521) => "P-521 (classical, not post-quantum)",
+            Self::Pq(PqScheme::MlDsa44) => "ML-DSA-44",
+            Self::Pq(PqScheme::MlDsa65) => "ML-DSA-65",
+            Self::Pq(PqScheme::MlDsa87) => "ML-DSA-87",
+            Self::Pq(PqScheme::SlhDsaSha2128f) => "SLH-DSA-SHA2-128f",
+            Self::Pq(PqScheme::SlhDsaShake128s) => "SLH-DSA-SHAKE-128s",
+            Self::Pq(PqScheme::SlhDsaShake128f) => "SLH-DSA-SHAKE-128f",
+            Self::Pq(PqScheme::Faest128s) => "FAEST-128s",
+            Self::Pq(PqScheme::Faest128f) => "FAEST-128f",
         }
     }
 

@@ -1,7 +1,8 @@
 # Post-quantum Base prototype: specification
 
 This document specifies the post-quantum (PQ) prototype of Base: alternative signature schemes
-(the PQ schemes Falcon FN-DSA-512, leanSPHINCS and SLH-DSA-SHA2-128s, and classical P-521 ECDSA) for
+(the PQ schemes Falcon FN-DSA-512, leanSPHINCS, ML-DSA-44/65/87, four SLH-DSA-128 sets and FAEST-128s/f,
+and classical P-521 ECDSA) for
 Base transactions (type `0x79`, EIP-8430), verify precompiles for each, configurable multi-owner accounts (for example 2-of-2 secp256k1 + PQ), and PQ signing of
 unsafe blocks on consensus p2p. It is the source of truth for the implementation packets tracked in
 [TASKS.md](TASKS.md). Gas constants marked *provisional* are replaced by the measured values in
@@ -18,7 +19,7 @@ variants. `Zenith` already implies `Everest` (Base transactions). Run a devnet w
 | `BaseFeature` | Behavior |
 |---|---|
 | `PqTransactionAuth` | PQ and configurable-account authenticators in Base transactions (sections 3, 4, 6) |
-| `PqVerifyPrecompiles` | Verify precompiles at `0x0201`, `0x0202`, `0x0203` and `0x0205` (section 5) |
+| `PqVerifyPrecompiles` | Verify precompiles at `0x0201` to `0x0203` and `0x0205` to `0x020d` (section 5) |
 | `PqBlockSigning` | PQ-signed unsafe block gossip (section 7) |
 | `PqAccountRecovery` | Seed-ownership recovery of secp256k1 accounts and retirement of a recovered account's secp256k1 key (section 8.2) |
 | `PqSecp256k1Tripwire` | Optional chain-wide `secp256k1` and `ecrecover` tripwire (section 8.3) |
@@ -34,9 +35,18 @@ Before `Zenith`, every rule in this document is inactive and existing behavior i
 | leanSPHINCS | `0x02` | `0x…0202` | 32 bytes | 7740 bytes | `lean_sphincs` from leanVM at `b813e679` |
 | SLH-DSA-SHA2-128s | `0x03` | `0x…0203` | 32 bytes | 7856 bytes | `slh-dsa` 0.2 (FIPS 205), pure signing, empty context |
 | P-521 ECDSA (classical) | `0x05` | `0x…0205` | 67 bytes, SEC1 compressed | 132 bytes, `r || s` | SHA-512, low-`s` only. Verified with `aws-lc-rs` 1.17.3 on native `std` builds and RustCrypto `p521` 0.13 on `no_std` and WebAssembly builds |
+| ML-DSA-44 | `0x06` | `0x…0206` | 1312 bytes | 2420 bytes | FIPS 204, pure signing, empty context. Verified with `aws-lc-rs` 1.17.3 on native `std` builds and `fips204` 0.5 on `no_std` and WebAssembly builds; signed with `fips204` |
+| ML-DSA-65 | `0x07` | `0x…0207` | 1952 bytes | 3309 bytes | same |
+| ML-DSA-87 | `0x08` | `0x…0208` | 2592 bytes | 4627 bytes | same |
+| SLH-DSA-SHA2-128f | `0x09` | `0x…0209` | 32 bytes | 17088 bytes | `slh-dsa` 0.2 (FIPS 205), pure signing, empty context |
+| SLH-DSA-SHAKE-128s | `0x0a` | `0x…020a` | 32 bytes | 7856 bytes | same |
+| SLH-DSA-SHAKE-128f | `0x0b` | `0x…020b` | 32 bytes | 17088 bytes | same |
+| FAEST-128s | `0x0c` | `0x…020c` | 32 bytes | 4506 bytes | `faest` 0.3.0 (NIST additional signatures, round 2), raw message |
+| FAEST-128f | `0x0d` | `0x…020d` | 32 bytes | 5924 bytes | same |
 
-The signed message is always a 32-byte hash. SLH-DSA signs it as the message of pure (non-prehash)
-SLH-DSA with an empty context. P-521 signs it as the ECDSA message, hashed with SHA-512; a signature
+The signed message is always a 32-byte hash. ML-DSA and SLH-DSA sign it as the message of pure
+(non-prehash) ML-DSA or SLH-DSA with an empty context; ML-DSA signing is the deterministic variant
+(`rnd` all zeros). FAEST signs the 32 bytes directly. P-521 signs it as the ECDSA message, hashed with SHA-512; a signature
 whose `s` is above `n / 2` is invalid, so a third party cannot turn a valid signature into a second
 one. P-521 is not post-quantum (section 9). Identifier and address `0x04` / `0x…0204` are reserved
 for SHRINCS, which is not supported (section 9).
@@ -74,6 +84,7 @@ sender_auth = authenticator(20) || payload
 | `0x…0202` (leanSPHINCS) | `public_key(32) || signature(7740)` | same |
 | `0x…0203` (SLH-DSA-SHA2-128s) | `public_key(32) || signature(7856)` | same |
 | `0x…0205` (P-521) | `public_key(67) || signature(132)` | same |
+| `0x…0206` to `0x…020d` (ML-DSA, SLH-DSA, FAEST) | `public_key || signature` of the scheme's exact lengths (section 2) | same |
 | `0x…aa03` (configurable account) | `rlp([config, signatures])` | section 4 |
 | `0x…aa04` (recovery, named sender only) | `rlp([hash_id, new_config, proof])` | section 8.2 |
 
@@ -86,7 +97,7 @@ Rules:
   `payer_signature_hash(sender)` for the payer.
 - The payload length must be exact for its scheme (for Falcon-512, one of its two forms). Any other
   length is a structural error, rejected before any signature work.
-- An authenticator other than the seven above is rejected with `UnsupportedAuthenticator`, as today. The
+- An authenticator other than the fifteen above is rejected with `UnsupportedAuthenticator`, as today. The
   recovery authenticator is `UnsupportedAuthenticator` for a payer.
 - Before `PqTransactionAuth` is active, only `0x…0001` is accepted. The recovery authenticator also needs
   `PqAccountRecovery` (section 8.2).
@@ -129,6 +140,14 @@ auth_cost(recovery) = RECOVERY_VERIFY_GAS + 2,100 + CONFIG_STORE_COST + AUTH_BYT
 | `AUTH_EXEC[leansphincs]` | 17,000 | measured relative to `ECRECOVER` (same reference) |
 | `AUTH_EXEC[slhdsa-sha2-128s]` | 175,000 | measured relative to `ECRECOVER` and scaled to the worst-case hash count (same reference) |
 | `AUTH_EXEC[p521]` | 40,000 | measured relative to `ECRECOVER` (same reference), with the `aws-lc-rs` verifier |
+| `AUTH_EXEC[mldsa44]` | 3,000 | *provisional*, measured relative to `ECRECOVER` on the Mac only (section 5) |
+| `AUTH_EXEC[mldsa65]` | 4,000 | same |
+| `AUTH_EXEC[mldsa87]` | 7,000 | same |
+| `AUTH_EXEC[slhdsa-sha2-128f]` | 81,000 | same, scaled to the worst-case hash count |
+| `AUTH_EXEC[slhdsa-shake-128s]` | 106,000 | same, scaled to the worst-case hash count |
+| `AUTH_EXEC[slhdsa-shake-128f]` | 317,000 | same, scaled to the worst-case hash count |
+| `AUTH_EXEC[faest128s]` | 2,273,000 | same |
+| `AUTH_EXEC[faest128f]` | 599,000 | same |
 | `AUTH_BYTE_COST` | 16 | EIP-2028 non-zero calldata byte; PQ auth bytes are high-entropy |
 | `KEY_LOAD_COST` | 2,700 | one cold account access (2,600) plus copying the 899-byte registry entry (3 gas per word, rounded up) |
 | `CONFIG_SLOAD_COST` | 2,100 | one cold storage read of the configuration hash |
@@ -136,7 +155,7 @@ auth_cost(recovery) = RECOVERY_VERIFY_GAS + 2,100 + CONFIG_STORE_COST + AUTH_BYT
 | `RECOVERY_VERIFY_GAS` | 1,800,000 | about 13 ms of recovery-proof verification priced like `ECRECOVER` (3,000 gas for about 22 µs) |
 
 A secp256k1 auth blob stays unmetered per byte (its 85 bytes are covered by the 5,100). PQ auth bytes
-are metered because they are 2.6 to 93 times larger and would otherwise be free data availability.
+are metered because they are 2.6 to 202 times larger and would otherwise be free data availability.
 `auth_cost` is part of `sender_floor`, as `sender_auth` is today.
 
 `auth_cost` is priced from the blob alone, so admission, block gas reservation and settlement agree. Only a
@@ -382,6 +401,14 @@ configurable accounts, and accepts only the Falcon-512 and leanSPHINCS precompil
 | `0x…0202` | leanSPHINCS | `message(32) || public_key(32) || signature(7740)` = 7804 bytes | 17,000 |
 | `0x…0203` | SLH-DSA-SHA2-128s | `message(32) || public_key(32) || signature(7856)` = 7920 bytes | 175,000 |
 | `0x…0205` | P-521 ECDSA | `message(32) || public_key(67) || signature(132)` = 231 bytes | 40,000 |
+| `0x…0206` | ML-DSA-44 | `message(32) || public_key(1312) || signature(2420)` = 3764 bytes | 3,000 |
+| `0x…0207` | ML-DSA-65 | `message(32) || public_key(1952) || signature(3309)` = 5293 bytes | 4,000 |
+| `0x…0208` | ML-DSA-87 | `message(32) || public_key(2592) || signature(4627)` = 7251 bytes | 7,000 |
+| `0x…0209` | SLH-DSA-SHA2-128f | `message(32) || public_key(32) || signature(17088)` = 17152 bytes | 81,000 |
+| `0x…020a` | SLH-DSA-SHAKE-128s | `message(32) || public_key(32) || signature(7856)` = 7920 bytes | 106,000 |
+| `0x…020b` | SLH-DSA-SHAKE-128f | `message(32) || public_key(32) || signature(17088)` = 17152 bytes | 317,000 |
+| `0x…020c` | FAEST-128s | `message(32) || public_key(32) || signature(4506)` = 4570 bytes | 2,273,000 |
+| `0x…020d` | FAEST-128f | `message(32) || public_key(32) || signature(5924)` = 5988 bytes | 599,000 |
 
 - Output: 32 bytes with value 1 when the signature verifies; **empty** output otherwise, including for
   any input of the wrong length. This matches `P256VERIFY` (RIP-7212).
@@ -392,14 +419,23 @@ configurable accounts, and accepts only the Falcon-512 and leanSPHINCS precompil
   `base-common-precompiles` `pq_verify`) on an Apple Silicon Mac under load average 17 to 29: SLH-DSA
   642 µs and 528 µs, P-521 630 µs and 628 µs, against 18.7 µs for the `ECRECOVER` precompile; the
   slower measurement sets the price. The same constant is `AUTH_EXEC` of the scheme (section 3).
+- The `0x…0206` to `0x…020d` prices are *provisional*: `3,000 × t_verify / t_ecrecover` from the
+  `base-common-precompiles` `pq_verify` bench on an Apple Silicon Mac only (load average 7 to 13,
+  `ECRECOVER` 16.3 µs), rounded up to a thousand and never below 3,000: ML-DSA-44/65/87 14.4, 21.5
+  and 35.0 µs; SLH-DSA-SHA2-128f 232.6 µs; SLH-DSA-SHAKE-128s and -128f 314.9 µs and 913.9 µs;
+  FAEST-128s and -128f 12.35 ms and 3.25 ms. The SLH-DSA prices are scaled like SLH-DSA-SHA2-128s
+  to the worst-case hash count, plus 2%: the 128s sets do about 2,143 hashes on average and 3,823 at
+  most (a factor of 1.78), the 128f sets (22 layers of height 3, 33 FORS trees of height 6) about
+  6,260 and 11,540 (a factor of 1.84). ML-DSA and FAEST verification do a fixed amount of work. They
+  are to be re-measured on the x86 devbox.
 
 ## 6. Transaction pool and block building
 
 - A transaction carries at most two auth blobs (sender and payer). Each single-key PQ blob is at most
-  7,908 bytes (15,816 for an SLH-DSA-SHA2-128s sender and payer). A configurable-account blob is at most
-  64,469 bytes (48 owners, 8 SLH-DSA-SHA2-128s signatures), so two maximal ones (128,938 bytes) come close
-  to the pool's default 128 KiB input limit; a transaction over the limit is rejected by the pool as
-  today. A recovery's auth blob (section 8.2, about 223 KB) does not count towards that limit; the rest
+  17,140 bytes (34,280 for an SLH-DSA-128f sender and payer). A configurable-account blob with 8
+  SLH-DSA-128f signatures (about 137 KB with 48 owners) exceeds the pool's default 128 KiB input limit
+  on its own, as do two maximal SLH-DSA-128s ones (128,938 bytes); a transaction over the limit is
+  rejected by the pool as today. A recovery's auth blob (section 8.2, about 223 KB) does not count towards that limit; the rest
   of a recovery transaction does. The payer RPC (`payer_sendTransaction`) exempts it the same way from
   its 128 KiB decoded-transaction cap and, at two hex characters per byte, from its JSON request cap.
 - A key-omitted Falcon-512 blob (section 3) costs the pool one account read and one code read at
@@ -428,11 +464,23 @@ snappy( scheme_id(1) || public_key || signature || parent_beacon_block_root(32) 
 | `0x00` secp256k1 | absent | 65 bytes |
 | `0x01` Falcon-512 | 897 bytes | 666 bytes |
 | `0x02` leanSPHINCS | 32 bytes | 7740 bytes |
+| `0x03` SLH-DSA-SHA2-128s | 32 bytes | 7856 bytes |
+| `0x06` ML-DSA-44 | 1312 bytes | 2420 bytes |
+| `0x07` ML-DSA-65 | 1952 bytes | 3309 bytes |
+| `0x08` ML-DSA-87 | 2592 bytes | 4627 bytes |
+| `0x09` SLH-DSA-SHA2-128f | 32 bytes | 17088 bytes |
+| `0x0a` SLH-DSA-SHAKE-128s | 32 bytes | 7856 bytes |
+| `0x0b` SLH-DSA-SHAKE-128f | 32 bytes | 17088 bytes |
 
-Only Falcon-512 and leanSPHINCS sign blocks (`PqScheme::signs_blocks`). The other schemes of section 2
-are excluded on purpose, so that a slow-signing or classical scheme cannot become a sequencer key by
-accident: their `scheme_id`s (`0x03`, `0x05`) are unknown to the v5 decoder, the encoder refuses their
-signatures, and `--p2p.sequencer.pq-scheme` does not accept them.
+Falcon-512, leanSPHINCS, ML-DSA and the SLH-DSA sets sign blocks directly (`PqScheme::signs_blocks`).
+FAEST and P-521 are excluded on purpose, so that a classical scheme or one the sequencer path does not
+sign with cannot become a direct sequencer key by accident: their `scheme_id`s (`0x05`, `0x0c`,
+`0x0d`) are unknown to the v5 decoder, the encoder refuses their signatures, and
+`--p2p.sequencer.pq-scheme` accepts FAEST only with `--p2p.sequencer.pq-epoch` (section 7.1) and does
+not accept P-521. The largest direct prefix, `1 + 32 + 17088` bytes for SLH-DSA-128f, is far below the
+10 MiB gossip message limit. Receivers verify SLH-DSA with `slh-dsa`; fast SLH-DSA signing on the
+sequencer (`mach205`) is not wired in yet, so direct SLH-DSA signing currently costs the `slh-dsa`
+signing time per block.
 
 A receiver computes the signer address (recovery for secp256k1, `address(public_key)` otherwise),
 requires it to equal the expected unsafe block signer, and for PQ schemes verifies the signature. An
@@ -462,7 +510,9 @@ unchanged. The envelope encodings of `v1` to `v4` stay secp256k1-only: a sequenc
 cannot publish before `PqBlockSigning` is active, so it decides the topic from the block timestamp
 first and does not sign a block it cannot publish.
 
-The sequencer selects its key with `--p2p.sequencer.pq-scheme <falcon512|leansphincs>` and
+The sequencer selects its key with `--p2p.sequencer.pq-scheme <name>` (`falcon512`, `leansphincs`,
+`ml-dsa-44`, `ml-dsa-65`, `ml-dsa-87`, `slh-dsa-sha2-128s`, `slh-dsa-sha2-128f`,
+`slh-dsa-shake-128s`, `slh-dsa-shake-128f`; `faest-128s` and `faest-128f` with epoch signing only) and
 `--p2p.sequencer.pq-seed <32-byte hex>` (environment `BASE_NODE_P2P_SEQUENCER_PQ_SCHEME` and
 `BASE_NODE_P2P_SEQUENCER_PQ_SEED`) in place of `--p2p.sequencer.key`. The key is
 `PqSigner::from_seed(scheme, seed)`; the operator sets the unsafe block signer to its address. Both
@@ -481,7 +531,9 @@ including an invalid-message-delivery penalty, so repeated invalid blocks lower 
 until gossipsub prunes it from the mesh and ignores its gossip; it is not disconnected. Measured
 verification cost per message (criterion, release build, AMD Ryzen AI Max+ 395): 7.5 to 7.7 µs for
 Falcon-512 and 130 to 135 µs for leanSPHINCS, against 22.3 to 23.1 µs for secp256k1 recovery, so no
-rate limiting is added.
+rate limiting is added. On the Mac (section 5) ML-DSA verification takes 13 to 35 µs and SLH-DSA 84 µs
+to 0.91 ms per message; the SLH-DSA-SHAKE-128f worst case is the largest per-message cost a peer can
+force this way, and rate limiting remains unadded.
 
 Known limitation: the network actor signs synchronously on its event loop, which costs about
 0.13 ms per block for Falcon-512 and about 127 ms for leanSPHINCS (same machine and build).
@@ -514,7 +566,7 @@ grinding) and RFC 8391-style per-signature randomized message compression:
   `d = SHA256(0x05 || r || pub_seed || epoch_root || leaf(4 BE) || message)` (64 hex nibbles, big-endian
   per byte, followed by the 3-nibble big-endian Winternitz checksum `sum_{i=0..63}(15 - d_i)` in `0..960`).
 
-**Root certification.** The sequencer's long-term PQ key (`root_scheme` in `{0x01 Falcon-512, 0x02 leanSPHINCS, 0x03 SLH-DSA-SHA2-128s}`, whose 20-byte PQ address is `unsafeBlockSigner`) certifies the epoch root once off the critical path:
+**Root certification.** The sequencer's long-term PQ key (`root_scheme` any post-quantum scheme of section 2: `0x01` to `0x03` and `0x06` to `0x0d`, every scheme but P-521, whose 20-byte PQ address is `unsafeBlockSigner`) certifies the epoch root once off the critical path:
 
 ```text
 cert_digest = keccak256(
@@ -559,12 +611,14 @@ stateDiagram-v2
 
 Followed by `parent_beacon_block_root(32) || ssz(payload)` as in `v5`. Enabled on the sequencer via
 `--p2p.sequencer.pq-epoch` (`BASE_NODE_P2P_SEQUENCER_PQ_EPOCH=true`) alongside
-`--p2p.sequencer.pq-scheme <falcon512|leansphincs|slh-dsa-sha2-128s>` and `--p2p.sequencer.pq-seed`.
-(`slh-dsa-sha2-128s` is accepted for `--p2p.sequencer.pq-scheme` **only** when `--p2p.sequencer.pq-epoch`
-is enabled, since direct per-block SLH-DSA signing takes ~563 ms.)
+`--p2p.sequencer.pq-scheme <name>` (any post-quantum scheme) and `--p2p.sequencer.pq-seed`.
+(`faest-128s` and `faest-128f` are accepted for `--p2p.sequencer.pq-scheme` **only** when
+`--p2p.sequencer.pq-epoch` is enabled.) An epoch signature is `2,581 + len(root_pk) + len(cert_sig)`
+bytes: 4,144 for Falcon-512, 6,313 to 9,800 for ML-DSA, 7,119 and 8,537 for FAEST-128s/f, 10,469 for
+the SLH-DSA-128s sets and 19,701 for the 128f sets.
 
 **Receiver validation (cheapest first):**
-1. Prefix decode rejects unknown `root_scheme` (must be in `{0x01, 0x02, 0x03}`), `leaf_idx >= 1024`, `valid_until < valid_from`, or `valid_until - valid_from > 7200` before hashing the payload body; SSZ header decode then rejects `block.timestamp` outside `[valid_from, valid_until]` before body hashing or cryptography.
+1. Prefix decode rejects unknown `root_scheme` (must be a post-quantum scheme: `0x01` to `0x03` or `0x06` to `0x0d`), `leaf_idx >= 1024`, `valid_until < valid_from`, or `valid_until - valid_from > 7200` before hashing the payload body; SSZ header decode then rejects `block.timestamp` outside `[valid_from, valid_until]` before body hashing or cryptography.
 2. `PqAddress(root_scheme, root_pk) == expected_unsafe_block_signer`.
 3. Look up `(expected_signer, keccak256(cert_fields || cert_sig))` in a bounded 8-entry LRU cache; on a
    miss, verify `cert_sig` over `cert_digest` with `root_scheme` and insert on success.
@@ -579,13 +633,13 @@ keys authenticate transport connections, never gossip frames. Without forking `l
 (`/base/pq-transport/1`) immediately after `Noise_XX_25519` and before `Yamux`.
 
 **Pluggable PQ peer identity (`PqPeerIdentity`).** Configured via
-`--p2p.pq-identity-scheme <falcon512|leansphincs|slh-dsa-sha2-128s>` and `--p2p.pq-identity-seed <32-byte hex>`
+`--p2p.pq-identity-scheme <name>` (any post-quantum scheme name of section 7) and `--p2p.pq-identity-seed <32-byte hex>`
 (or generated ephemerally when `--p2p.pq-identity-scheme` is set without a seed), plus `--p2p.pq-required`
 to reject peers that do not complete `/base/pq-transport/1`.
 
 - Canonical node identifier: `PqNodeId = keccak256("base:p2p-node-id:v1" || scheme_id(1) || root_pk)` (32 bytes).
 - **Applying fast epoch signing to P2P:** `Falcon-512` signs handshake transcripts directly (~105 µs).
-  Hash-based peer identities (`leanSPHINCS`, `SLH-DSA-SHA2-128s`) certify an in-memory `EpochXmss`
+  Every other peer identity (leanSPHINCS, ML-DSA, SLH-DSA, FAEST) certifies an in-memory `EpochXmss`
   tree (`domain = "base:p2p-epoch-cert:v1"`, `chain_id`, `root_scheme`, `height = 10`, `valid_from`,
   `valid_until`, `pub_seed`, `epoch_root`, rotated automatically in the background) so inbound connection
   bursts cannot force 100–560 ms hash-based signatures on the handshake path.
@@ -598,7 +652,7 @@ stream:
 1. Initiator sends `Init { nonce_i(32), mlkem768_ek(1184), pq_node_id_i(32) }`.
 2. Responder encapsulates `(mlkem768_ct(1088), shared_secret(32))`, computes the transcript hash
    `th = SHA256("base:pq-transport:v1" || chain_id(8 BE) || len_u16_be(initiator_peer_id_bytes) || initiator_peer_id_bytes || len_u16_be(responder_peer_id_bytes) || responder_peer_id_bytes || nonce_i(32) || nonce_r(32) || mlkem768_ek(1184) || mlkem768_ct(1088) || pq_node_id_i(32) || pq_node_id_r(32))`,
-   signs `SHA256(th || "responder")`, and sends `Resp { nonce_r(32), mlkem768_ct(1088), identity_bundle_r }` (`identity_bundle` embeds both key and signature: `0x01 || falcon_pk(897) || falcon_sig(666)` for direct Falcon-512, or `0x10 || EpochSignature` under `"base:p2p-epoch-cert:v1"` for hash-based schemes).
+   signs `SHA256(th || "responder")`, and sends `Resp { nonce_r(32), mlkem768_ct(1088), identity_bundle_r }` (`identity_bundle` embeds both key and signature: `0x01 || falcon_pk(897) || falcon_sig(666)` for direct Falcon-512, or `0x10 || EpochSignature` under `"base:p2p-epoch-cert:v1"` for every other scheme; the longest bundle, under an SLH-DSA-128f root, is 19,702 bytes).
 3. Initiator decapsulates `shared_secret`, verifies `identity_bundle_r` (matching `pq_node_id_r` and `SHA256(th || "responder")`), signs `SHA256(th || "initiator")`, and sends `Confirm { identity_bundle_i }`.
 4. Both sides derive directional `ChaCha20-Poly1305` 32-byte keys and 4-byte IV prefixes via `HKDF-SHA256` from `shared_secret` salted with `th` (`info = "i2r"` / `"r2i"`), wrapping all subsequent `Yamux` traffic in length-prefixed AEAD records (2-byte BE plaintext length `1..=16384`, authenticated header + sequence number, monotonic 64-bit counter nonces refusing wraparound, plus an authenticated zero-length close record on clean shutdown). Confidentiality holds if *either* `X25519` (outer Noise) or `ML-KEM-768` (inner tunnel) remains unbroken.
 
@@ -917,6 +971,10 @@ stateDiagram-v2
 - SLH-DSA-SHA2-128s is the conservative choice: it is standardized (NIST FIPS 205) and relies only on
   SHA-2. It pays for that with the largest signature (7,856 bytes), slow signing (about 0.6 s per
   signature in a release build) and the highest verification price of the schemes here.
+- ML-DSA (FIPS 204) is the standardized lattice choice: small keys and signatures next to SLH-DSA, fast
+  verification, and deterministic signing here (`rnd` all zeros). FAEST (an AES-based VOLE-in-the-head
+  scheme, a NIST additional-signatures round-2 candidate, not standardized) has the smallest keys and
+  relies only on AES and SHAKE, but verifies slowest by far (section 5).
 - P-521 ECDSA is **classical**: a quantum computer breaks it as it breaks secp256k1. It is offered as
   a larger-curve option than secp256k1 against classical attacks only, and gives no post-quantum
   protection. Its signing nonce is derived from the secret key and the message, as for Falcon-512.

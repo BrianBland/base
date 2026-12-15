@@ -31,12 +31,21 @@ SEQUENCER_KEY=8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba
 # `PqSigner::from_seed(scheme, SEQUENCER_PQ_SEED).address()`. Opt in with
 # `L2_PQ_SEQUENCER_SCHEME=falcon512 just devnet up-single zenith` (or `leansphincs`): the builder
 # then signs with this key, and genesis and SystemConfig name its address as the unsafe block signer.
-# Add `L2_PQ_SEQUENCER_EPOCH=1` to sign each block with an epoch tree the key certifies (section
-# 7.1); only then is `L2_PQ_SEQUENCER_SCHEME=slh-dsa-sha2-128s` accepted.
+# Any post-quantum scheme name of `--p2p.sequencer.pq-scheme` works (`ml-dsa-44`, `slh-dsa-shake-128f`,
+# ...). Add `L2_PQ_SEQUENCER_EPOCH=1` to sign each block with an epoch tree the key certifies
+# (section 7.1); `faest-128s` and `faest-128f` are accepted only then.
 SEQUENCER_PQ_SEED=0x5151515151515151515151515151515151515151515151515151515151515151
 SEQUENCER_PQ_FALCON512_ADDR=0xd67796efbe6f9aaa2f7b1e1b54ca964a5574c506
 SEQUENCER_PQ_LEANSPHINCS_ADDR=0x13259c8ec2a87d055b2d0e36cff2f05b822dc27f
 SEQUENCER_PQ_SLH_DSA_ADDR=0x9cd25b1234230c72a1385fbc56a2b85fd47842de
+SEQUENCER_PQ_ML_DSA_44_ADDR=0xd5e5ae392579939b04d90c81ac309f0f2dc777a2
+SEQUENCER_PQ_ML_DSA_65_ADDR=0xb2c923c84645d0a4868abf0b637519c785a0436e
+SEQUENCER_PQ_ML_DSA_87_ADDR=0x4f62605eff91234de16ea4ded2877a913595fd8d
+SEQUENCER_PQ_SLH_DSA_SHA2_128F_ADDR=0x26f29b3ac0951f6065e3abde9edc424e6b041dc8
+SEQUENCER_PQ_SLH_DSA_SHAKE_128S_ADDR=0x42066d16b085afa59e4c9e75be8f24ba8cab5914
+SEQUENCER_PQ_SLH_DSA_SHAKE_128F_ADDR=0xac37b29335bf8f8cbd4b73c10d2634a6f212600b
+SEQUENCER_PQ_FAEST_128S_ADDR=0xbcc7150ce7a090c2843628f9a0db31fb4d10261f
+SEQUENCER_PQ_FAEST_128F_ADDR=0x73b3c4b270ac41385316d226ef30adfaa34caa45
 # L2_PQ_SEQUENCER_SCHEME=falcon512
 # L2_PQ_SEQUENCER_EPOCH=0
 # Post-quantum L2 system roles (docs/pq/SPEC.md section 2; etc/docker/README.md). Each address is
@@ -50,7 +59,7 @@ PQ_ACTIVATION_ADMIN_SEED=0x53535353535353535353535353535353535353535353535353535
 PQ_ACTIVATION_ADMIN_ADDR=0x833fd46b7083714823de8be2c200674506ebfe89
 # L2_PQ_SYSTEM_ADDRESSES=1
 # Post-quantum consensus p2p identities (docs/pq/SPEC.md section 7.2; etc/docker/README.md). Opt in
-# with `L2_PQ_P2P_SCHEME=falcon512 just devnet up-single` (or `leansphincs`, `slh-dsa-sha2-128s`):
+# with `L2_PQ_P2P_SCHEME=falcon512 just devnet up-single` (or any other post-quantum scheme name):
 # each consensus node derives its identity from its seed below, secures consensus connections with
 # `/base/pq-transport/1` and advertises a `"pq"` ENR entry. Add `L2_PQ_P2P_REQUIRED=1` to refuse
 # peers without it. The discovery-only cl-bootnode has no consensus TCP transport and no identity.

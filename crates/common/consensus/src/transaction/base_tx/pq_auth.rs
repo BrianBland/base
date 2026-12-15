@@ -124,7 +124,7 @@ mod tests {
             let auth = blob(PqScheme::Falcon512.authenticator(), len);
             assert_eq!(TxBaseRegisteredKeyAuth::parse(&auth), None, "payload of {len}");
         }
-        for scheme in [PqScheme::LeanSphincs, PqScheme::SlhDsaSha2128s, PqScheme::P521] {
+        for scheme in PqScheme::ALL.into_iter().filter(|scheme| *scheme != PqKeyRegistry::SCHEME) {
             let auth = blob(scheme.authenticator(), scheme.signature_len());
             assert_eq!(TxBaseRegisteredKeyAuth::parse(&auth), None, "{scheme:?}");
         }

@@ -11,14 +11,15 @@ use crate::{
 
 /// A node's post-quantum consensus p2p identity (`docs/pq/SPEC.md`, section 7.2).
 ///
-/// Falcon-512 signs each handshake directly. The hash-based schemes sign too slowly for the
-/// handshake path, so their root key certifies rotating [`crate::EpochXmss`] trees under
-/// [`EpochCertificate::P2P_DOMAIN`] and a one-time leaf signs each handshake.
+/// Falcon-512 signs each handshake directly. Every other post-quantum root key certifies rotating
+/// [`crate::EpochXmss`] trees under [`EpochCertificate::P2P_DOMAIN`] and a one-time leaf signs each
+/// handshake: the hash-based and FAEST schemes sign too slowly for the handshake path, and the
+/// direct bundle format is Falcon-512's alone.
 #[derive(Debug)]
 pub enum PqPeerIdentity {
     /// Falcon-512 signs each handshake with the root key.
     Direct(Arc<PqSigner>),
-    /// A leanSPHINCS or SLH-DSA-SHA2-128s root certifies the epoch trees that sign handshakes.
+    /// Any other post-quantum root certifies the epoch trees that sign handshakes.
     Epoch(RotatingEpochSigner),
 }
 
@@ -32,8 +33,20 @@ impl PqPeerIdentity {
     /// Length of a direct Falcon-512 bundle.
     pub const DIRECT_BUNDLE_LEN: usize =
         1 + PqScheme::Falcon512.public_key_len() + PqScheme::Falcon512.signature_len();
-    /// Longest bundle of any identity scheme: an epoch signature under an SLH-DSA-SHA2-128s root.
-    pub const MAX_BUNDLE_LEN: usize = 1 + EpochSignature::encoded_len(PqScheme::SlhDsaSha2128s);
+    /// Longest bundle of any identity scheme: the epoch signature under the root scheme with the
+    /// longest key and signature.
+    pub const MAX_BUNDLE_LEN: usize = {
+        let mut max = Self::DIRECT_BUNDLE_LEN;
+        let mut index = 0;
+        while index < PqScheme::ALL.len() {
+            let scheme = PqScheme::ALL[index];
+            if Self::supports(scheme) && 1 + EpochSignature::encoded_len(scheme) > max {
+                max = 1 + EpochSignature::encoded_len(scheme);
+            }
+            index += 1;
+        }
+        max
+    };
 
     /// Derives the identity of `scheme` from `seed`, or `None` for a scheme that cannot identify
     /// peers (P-521, which is not post-quantum). Hash-based identities build and certify their

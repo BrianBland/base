@@ -40,11 +40,20 @@ fn verify(c: &mut Criterion) {
         });
     }
 
+    let mut hashed_lens = Vec::new();
     for (scheme, name, len) in [
         (PqScheme::Falcon512, "falcon512_verify", 1595),
         (PqScheme::LeanSphincs, "leansphincs_verify", 7804),
         (PqScheme::SlhDsaSha2128s, "slhdsa_sha2_128s_verify", 7920),
         (PqScheme::P521, "p521_verify", 231),
+        (PqScheme::MlDsa44, "mldsa44_verify", 3764),
+        (PqScheme::MlDsa65, "mldsa65_verify", 5293),
+        (PqScheme::MlDsa87, "mldsa87_verify", 7251),
+        (PqScheme::SlhDsaSha2128f, "slhdsa_sha2_128f_verify", 17152),
+        (PqScheme::SlhDsaShake128s, "slhdsa_shake_128s_verify", 7920),
+        (PqScheme::SlhDsaShake128f, "slhdsa_shake_128f_verify", 17152),
+        (PqScheme::Faest128s, "faest128s_verify", 4570),
+        (PqScheme::Faest128f, "faest128f_verify", 5988),
     ] {
         let signer = PqSigner::from_seed(scheme, [42; 32]);
         let signature = signer.sign(&DIGEST);
@@ -58,9 +67,12 @@ fn verify(c: &mut Criterion) {
         group.bench_function(name, |b| {
             b.iter(|| precompile.execute(black_box(input.as_slice()), u64::MAX, 0).unwrap())
         });
-        group.bench_function(format!("keccak256_{len}"), |b| {
-            b.iter(|| keccak256(black_box(input.as_slice())))
-        });
+        if !hashed_lens.contains(&len) {
+            hashed_lens.push(len);
+            group.bench_function(format!("keccak256_{len}"), |b| {
+                b.iter(|| keccak256(black_box(input.as_slice())))
+            });
+        }
     }
     group.finish();
 }

@@ -269,6 +269,9 @@ mod tests {
                 PlaygroundScheme::Pq(PqScheme::LeanSphincs) => 7792,
                 PlaygroundScheme::Pq(PqScheme::SlhDsaSha2128s) => 7908,
                 PlaygroundScheme::Pq(PqScheme::P521) => 219,
+                PlaygroundScheme::Pq(scheme) => {
+                    20 + scheme.public_key_len() + scheme.signature_len()
+                }
             };
             let key = PlaygroundKey::from_seed(scheme, [9; 32]).unwrap();
             let out = transfer().sign(&key);

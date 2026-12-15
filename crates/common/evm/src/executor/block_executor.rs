@@ -888,7 +888,7 @@ mod tests {
     }
 
     /// A block with a transfer authenticated by each alternative scheme
-    /// (Falcon-512, leanSPHINCS, SLH-DSA-SHA2-128s and P-521) executes them all
+    /// (Falcon-512, leanSPHINCS, SLH-DSA, ML-DSA, FAEST and P-521) executes them all
     /// once `PqTransactionAuth` is active: each moves its
     /// value and is charged its declared `gas_limit`, set to the sender floor
     /// whose authentication term is the spec's
@@ -908,6 +908,14 @@ mod tests {
             (PqScheme::LeanSphincs, 17_000),
             (PqScheme::SlhDsaSha2128s, 175_000),
             (PqScheme::P521, 40_000),
+            (PqScheme::MlDsa44, 3_000),
+            (PqScheme::MlDsa65, 4_000),
+            (PqScheme::MlDsa87, 7_000),
+            (PqScheme::SlhDsaSha2128f, 81_000),
+            (PqScheme::SlhDsaShake128s, 106_000),
+            (PqScheme::SlhDsaShake128f, 317_000),
+            (PqScheme::Faest128s, 2_273_000),
+            (PqScheme::Faest128f, 599_000),
         ]
         .map(|(scheme, auth_exec)| {
             let signer = PqSigner::from_seed(scheme, [0x4b; 32]);
