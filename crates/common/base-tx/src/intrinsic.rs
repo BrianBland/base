@@ -534,21 +534,21 @@ mod tests {
     /// The spec's post-quantum `auth_cost`, for a named sender and a named
     /// payer: `AUTH_EXEC[scheme] + 2,100 + 16 * len(auth blob)`. Falcon-512's
     /// 1583-byte blob costs 30,428, leanSPHINCS's 7792-byte blob 143,772,
-    /// SLH-DSA-SHA2-128s's 7908-byte blob 303,628 and P-521's 219-byte blob
+    /// SLH-DSA-SHA2-128s's 7908-byte blob 158,628 and P-521's 219-byte blob
     /// 45,604; every other component is the same as for k1.
     #[test]
     fn pq_authentication_follows_the_spec_formula() {
         for (scheme, auth_exec, expected) in [
             (PqScheme::Falcon512, 3_000, 30_428),
             (PqScheme::LeanSphincs, 17_000, 143_772),
-            (PqScheme::SlhDsaSha2128s, 175_000, 303_628),
+            (PqScheme::SlhDsaSha2128s, 30_000, 158_628),
             (PqScheme::P521, 40_000, 45_604),
             (PqScheme::MlDsa44, 3_000, 65_132),
-            (PqScheme::MlDsa65, 4_000, 90_596),
-            (PqScheme::MlDsa87, 7_000, 124_924),
-            (PqScheme::SlhDsaSha2128f, 81_000, 357_340),
-            (PqScheme::SlhDsaShake128s, 106_000, 234_628),
-            (PqScheme::SlhDsaShake128f, 317_000, 593_340),
+            (PqScheme::MlDsa65, 5_000, 91_596),
+            (PqScheme::MlDsa87, 8_000, 125_924),
+            (PqScheme::SlhDsaSha2128f, 100_000, 376_340),
+            (PqScheme::SlhDsaShake128s, 131_000, 259_628),
+            (PqScheme::SlhDsaShake128f, 390_000, 666_340),
             (PqScheme::Faest128s, 2_273_000, 2_348_028),
             (PqScheme::Faest128f, 599_000, 696_716),
         ] {
