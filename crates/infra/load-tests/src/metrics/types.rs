@@ -402,6 +402,9 @@ pub struct ConfigSummary {
     /// Fixed submission interval, when the target rate is sent by time instead of per block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steady_submission_interval: Option<String>,
+    /// Whether signing finished before warmup submission.
+    #[serde(default)]
+    pub presign_run: bool,
     /// Deterministic account seed.
     pub seed: u64,
     /// Chain ID.

@@ -157,6 +157,31 @@ shows target and achieved signed transactions per second per scheme, counting a
 but never submitted and excludes time waiting for room in the queue.
 Use the regular throughput and pacing report for submitted and included load.
 
+To isolate verification and inclusion from signing, set `presign_run: true` on a
+named transfer profile with `duration` and `target_gps` (omit `measurement_blocks`).
+The [presigned SLH-DSA profile](examples/eip8430-slhdsa-sha2-128s-presigned.yaml)
+requests 2,400 transfers/s for 35 seconds on a disposable 400M-gas devnet. It
+funds 100 senders with **10 devnet ETH each** and leaves those balances in place.
+
+To limit p99 inclusion latency, set `max_total_in_flight` independently of sender
+count. Start with about three blocks of **observed successful throughput**:
+at 1,850 TPS and 200 ms per block, that's 1,110 transactions. The example uses
+1,150. A larger backlog can add seconds of queueing without filling more blocks.
+Compare `pacing.offered_gps / 360000` and successful TPS when tuning the cap:
+a cap that's too small can leave the builder idle. Report `block_latency.p99`
+alongside in-flight count at cutoff and `pacing.undrained_transactions` after
+drain. Transactions still pending have no measured inclusion latency.
+
+The tester signs the warmup and timed budgets in whole sender rounds before
+submitting either. The signing shortfall warning describes preparation speed only.
+Allow at least 670 MB for the raw transfers in this example, plus queue and RPC
+overhead. Fund senders for the full run at the devnet's fees. Use stable fees and
+exclusive senders: a terminal rejection drops that sender's remaining nonces
+without re-signing. Check the failure counts and actual offered rate before
+interpreting a throughput plateau. For a wall-clock test, use `--separate-setup`
+and count successful canonical receipts between the `started` and `finished`
+markers, excluding warmup and drain. The summary TPS uses the included block span.
+
 ## Configuration
 
 All configuration is done via YAML files. The runner uses a single adaptive open-loop submission
