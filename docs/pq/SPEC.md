@@ -150,8 +150,8 @@ auth_cost(recovery) = RECOVERY_VERIFY_GAS + 2,100 + CONFIG_STORE_COST + AUTH_BYT
 | `AUTH_EXEC[slhdsa-sha2-128f]` | 100,000 | same, scaled to the worst-case hash count |
 | `AUTH_EXEC[slhdsa-shake-128s]` | 131,000 | same, scaled to the worst-case hash count |
 | `AUTH_EXEC[slhdsa-shake-128f]` | 390,000 | same, scaled to the worst-case hash count |
-| `AUTH_EXEC[faest128s]` | 2,273,000 | same, measured for FAEST v2 (`faest` 0.3.0, no SIMD path on the Mac, the slower machine) and kept until FAEST v3 is repriced |
-| `AUTH_EXEC[faest128f]` | 599,000 | same |
+| `AUTH_EXEC[faest128s]` | 370,000 | same, FAEST v3 (Commonware); the Mac is the slower machine |
+| `AUTH_EXEC[faest128f]` | 57,000 | same |
 | `AUTH_BYTE_COST` | 16 | EIP-2028 non-zero calldata byte; PQ auth bytes are high-entropy |
 | `KEY_LOAD_COST` | 2,700 | one cold account access (2,600) plus copying the 899-byte registry entry (3 gas per word, rounded up) |
 | `CONFIG_SLOAD_COST` | 2,100 | one cold storage read of the configuration hash |
@@ -411,8 +411,8 @@ configurable accounts, and accepts only the Falcon-512 and leanSPHINCS precompil
 | `0x…0209` | SLH-DSA-SHA2-128f | `message(32) || public_key(32) || signature(17088)` = 17152 bytes | 100,000 |
 | `0x…020a` | SLH-DSA-SHAKE-128s | `message(32) || public_key(32) || signature(7856)` = 7920 bytes | 131,000 |
 | `0x…020b` | SLH-DSA-SHAKE-128f | `message(32) || public_key(32) || signature(17088)` = 17152 bytes | 390,000 |
-| `0x…020c` | FAEST-128s | `message(32) || public_key(32) || signature(4066)` = 4130 bytes | 2,273,000 |
-| `0x…020d` | FAEST-128f | `message(32) || public_key(32) || signature(5170)` = 5234 bytes | 599,000 |
+| `0x…020c` | FAEST-128s | `message(32) || public_key(32) || signature(4066)` = 4130 bytes | 370,000 |
+| `0x…020d` | FAEST-128f | `message(32) || public_key(32) || signature(5170)` = 5234 bytes | 57,000 |
 
 - Output: 32 bytes with value 1 when the signature verifies; **empty** output otherwise, including for
   any input of the wrong length. This matches `P256VERIFY` (RIP-7212).

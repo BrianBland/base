@@ -35,13 +35,13 @@ impl PqScheme {
     /// Flat gas for the SLH-DSA-SHAKE-128f verify precompile: the devbox's 1,560 µs scaled like
     /// SHA2-128f, plus 2%: `3,000 × 1,560 × 11,540 / 6,260 / 22.6 × 1.02 = 389,400`.
     pub const SLH_DSA_SHAKE_128F_VERIFY_GAS: u64 = 390_000;
-    /// Flat gas for the FAEST-128s verify precompile: the Mac is the slower platform (`faest` has no
-    /// SIMD path on Apple Silicon): `3,000 × 12.35 ms / 16.3 µs = 2,273,000` (devbox 7.73 ms,
-    /// 1,026,000). Verification does a fixed amount of work.
-    pub const FAEST_128S_VERIFY_GAS: u64 = 2_273_000;
-    /// Flat gas for the FAEST-128f verify precompile: Mac `3,000 × 3.25 ms / 16.3 µs = 599,000`
-    /// (devbox 1.29 ms, 171,000).
-    pub const FAEST_128F_VERIFY_GAS: u64 = 599_000;
+    /// Flat gas for the FAEST-128s verify precompile (FAEST v3): the Mac is the slower platform:
+    /// `3,000 × 1.97 ms / 16.0 µs = 369,400`, rounded up (devbox 1.246 ms, 164,600). Verification
+    /// does a fixed amount of work.
+    pub const FAEST_128S_VERIFY_GAS: u64 = 370_000;
+    /// Flat gas for the FAEST-128f verify precompile (FAEST v3): Mac `3,000 × 299 µs / 16.0 µs =
+    /// 56,100`, rounded up (devbox 215.8 µs, 28,500).
+    pub const FAEST_128F_VERIFY_GAS: u64 = 57_000;
 
     /// Name of the scheme's verify precompile.
     pub const fn verify_precompile_name(self) -> &'static str {

@@ -471,8 +471,8 @@ mod tests {
             (PqScheme::SlhDsaSha2128f, 100_000),
             (PqScheme::SlhDsaShake128s, 131_000),
             (PqScheme::SlhDsaShake128f, 390_000),
-            (PqScheme::Faest128s, 2_273_000),
-            (PqScheme::Faest128f, 599_000),
+            (PqScheme::Faest128s, 370_000),
+            (PqScheme::Faest128f, 57_000),
         ] {
             let address = scheme.authenticator();
             assert!(!BaseEvmTypes::precompiles(before.into()).as_map().contains(&address));
