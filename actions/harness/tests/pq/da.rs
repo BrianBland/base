@@ -252,6 +252,18 @@ async fn measure_registered_falcon_da() {
     }
 }
 
+/// FAEST-128s and FAEST-128f transfers only, to refresh their rows without leanSPHINCS signing.
+#[tokio::test]
+#[ignore = "prints a DA measurement table; run with --nocapture"]
+async fn measure_faest_da() {
+    print_table_header();
+    for kind in [Kind::Faest128s, Kind::Faest128f] {
+        for n in [1, 10, 100] {
+            kind.measure(n).await;
+        }
+    }
+}
+
 #[tokio::test]
 #[ignore = "generates 111 distinct leanSPHINCS signatures; run in release to measure DA"]
 async fn measure_pq_da() {

@@ -90,20 +90,20 @@ One on-chain EIP-4844 blob is 131,072 bytes (`alloy_eips::eip4844::BYTES_PER_BLO
 | SlhDsaShake128f | Calldata | 10 | 17220.00 | 172317 | 172365 | 17231.70 | 1.0007 | 7.55 | 132.53 |
 | SlhDsaShake128f | Blob | 100 | 17220.00 | 1722390 | 1835008 | 17223.90 | 1.0002 | 7.55 | 132.47 |
 | SlhDsaShake128f | Calldata | 100 | 17220.00 | 1722390 | 1722726 | 17223.90 | 1.0002 | 7.55 | 132.47 |
-| Faest128s | Blob | 1 | 4638.00 | 4724 | 131072 | 4724.00 | 1.0185 | 27.52 | 36.33 |
-| Faest128s | Calldata | 1 | 4638.00 | 4724 | 4748 | 4724.00 | 1.0185 | 27.52 | 36.33 |
-| Faest128s | Blob | 10 | 4638.00 | 45812 | 131072 | 4581.20 | 0.9878 | 28.38 | 35.23 |
-| Faest128s | Calldata | 10 | 4638.00 | 45812 | 45836 | 4581.20 | 0.9878 | 28.38 | 35.23 |
-| Faest128s | Blob | 100 | 4638.00 | 456791 | 524288 | 4567.91 | 0.9849 | 28.46 | 35.13 |
-| Faest128s | Calldata | 100 | 4638.00 | 456791 | 456887 | 4567.91 | 0.9849 | 28.46 | 35.13 |
-| Faest128f | Blob | 1 | 6056.00 | 6142 | 131072 | 6142.00 | 1.0142 | 21.17 | 47.24 |
-| Faest128f | Calldata | 1 | 6056.00 | 6142 | 6166 | 6142.00 | 1.0142 | 21.17 | 47.24 |
-| Faest128f | Blob | 10 | 6056.00 | 59690 | 131072 | 5969.00 | 0.9856 | 21.78 | 45.91 |
-| Faest128f | Calldata | 10 | 6056.00 | 59690 | 59714 | 5969.00 | 0.9856 | 21.78 | 45.91 |
-| Faest128f | Blob | 100 | 6056.00 | 594600 | 655360 | 5946.00 | 0.9818 | 21.87 | 45.73 |
-| Faest128f | Calldata | 100 | 6056.00 | 594600 | 594720 | 5946.00 | 0.9818 | 21.87 | 45.73 |
+| Faest128s | Blob | 1 | 4198.00 | 4284 | 131072 | 4284.00 | 1.0205 | 30.35 | 32.95 |
+| Faest128s | Calldata | 1 | 4198.00 | 4284 | 4308 | 4284.00 | 1.0205 | 30.35 | 32.95 |
+| Faest128s | Blob | 10 | 4198.00 | 41206 | 131072 | 4120.60 | 0.9816 | 31.55 | 31.69 |
+| Faest128s | Calldata | 10 | 4198.00 | 41206 | 41230 | 4120.60 | 0.9816 | 31.55 | 31.69 |
+| Faest128s | Blob | 100 | 4198.00 | 412219 | 524288 | 4122.19 | 0.9819 | 31.54 | 31.70 |
+| Faest128s | Calldata | 100 | 4198.00 | 412219 | 412315 | 4122.19 | 0.9819 | 31.54 | 31.70 |
+| Faest128f | Blob | 1 | 5302.00 | 5333 | 131072 | 5333.00 | 1.0058 | 24.38 | 41.02 |
+| Faest128f | Calldata | 1 | 5302.00 | 5333 | 5357 | 5333.00 | 1.0058 | 24.38 | 41.02 |
+| Faest128f | Blob | 10 | 5302.00 | 52337 | 131072 | 5233.70 | 0.9871 | 24.84 | 40.25 |
+| Faest128f | Calldata | 10 | 5302.00 | 52337 | 52361 | 5233.70 | 0.9871 | 24.84 | 40.25 |
+| Faest128f | Blob | 100 | 5302.00 | 518351 | 524288 | 5183.51 | 0.9777 | 25.08 | 39.87 |
+| Faest128f | Calldata | 100 | 5302.00 | 518351 | 518447 | 5183.51 | 0.9777 | 25.08 | 39.87 |
 
-At N=100, the baseline is 88.63 compressed frame bytes per transfer; bare and named Base k1 transfers are 87.71 and 109.08 B/tx. Named Falcon reaches 1,600.26 B/tx (about 18× baseline), Falcon sponsorship 1,665.44 B/tx (about 19×), and leanSPHINCS 7,875.87 B/tx (about 89×). The 100-transfer EIP-1559, Falcon, and leanSPHINCS batches physically post 1, 2, and 7 blobs, respectively; leanSPHINCS barely compresses at all, so denser batching chiefly amortizes framing and unused blob capacity. At N=100 the NIST schemes post 3,767.81 (ML-DSA-44), 5,298.97 (ML-DSA-65) and 7,255.79 (ML-DSA-87) B/tx, 4,567.91 (FAEST-128s) and 5,946.00 (FAEST-128f) B/tx, 7,991.87 B/tx for SLH-DSA-SHAKE-128s and 17,223.90 B/tx for SLH-DSA-SHA2-128f and SLH-DSA-SHAKE-128f, which share a signature size. That is about 43×, 60× and 82× baseline for ML-DSA, 52× and 67× for FAEST, 90× for SLH-DSA-128s and 194× for SLH-DSA-128f. None of them compresses: their N=100 frame data is within 2% of the raw bytes. Their 100-transfer blob batches physically post 3 (ML-DSA-44), 5 (ML-DSA-65), 6 (ML-DSA-87), 4 (FAEST-128s), 5 (FAEST-128f), 7 (SLH-DSA-SHAKE-128s) and 14 (both SLH-DSA-128f sets) blobs. Larger authorization data raises the DA component of fees at like-for-like prices and packing; these byte counts are not a fee quote and do not price L1 execution or calldata byte composition.
+At N=100, the baseline is 88.63 compressed frame bytes per transfer; bare and named Base k1 transfers are 87.71 and 109.08 B/tx. Named Falcon reaches 1,600.26 B/tx (about 18× baseline), Falcon sponsorship 1,665.44 B/tx (about 19×), and leanSPHINCS 7,875.87 B/tx (about 89×). The 100-transfer EIP-1559, Falcon, and leanSPHINCS batches physically post 1, 2, and 7 blobs, respectively; leanSPHINCS barely compresses at all, so denser batching chiefly amortizes framing and unused blob capacity. At N=100 the NIST schemes post 3,767.81 (ML-DSA-44), 5,298.97 (ML-DSA-65) and 7,255.79 (ML-DSA-87) B/tx, 4,122.19 (FAEST-128s) and 5,183.51 (FAEST-128f) B/tx, 7,991.87 B/tx for SLH-DSA-SHAKE-128s and 17,223.90 B/tx for SLH-DSA-SHA2-128f and SLH-DSA-SHAKE-128f, which share a signature size. That is about 43×, 60× and 82× baseline for ML-DSA, 47× and 58× for FAEST (v3), 90× for SLH-DSA-128s and 194× for SLH-DSA-128f. None of them compresses: their N=100 frame data is within 2% of the raw bytes. Their 100-transfer blob batches physically post 3 (ML-DSA-44), 5 (ML-DSA-65), 6 (ML-DSA-87), 4 (FAEST-128s), 4 (FAEST-128f), 7 (SLH-DSA-SHAKE-128s) and 14 (both SLH-DSA-128f sets) blobs. Larger authorization data raises the DA component of fees at like-for-like prices and packing; these byte counts are not a fee quote and do not price L1 execution or calldata byte composition.
 
 ## Computed, not posted
 

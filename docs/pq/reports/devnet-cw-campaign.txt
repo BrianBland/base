@@ -1,0 +1,148 @@
+==> lock acquired: pq-base Commonware P2P + FAEST v3 devnet campaign
+[10:35:15 load=4.43 4.09 4.31] build base-pq + load tester
+[10:35:15 load=4.43 4.09 4.31] base 50a071e37 fix(pq): reprice FAEST v3 verify precompiles (370,000 / 57,000 gas)
+[10:37:07 load=25.70 12.94 7.54] devnet 50a071e37 fix(pq): reprice FAEST v3 verify precompiles (370,000 / 57,000 gas) dirty=2
+[10:37:09 load=25.70 12.94 7.54] build images (BASE_FEATURES=mach205)
+#31 DONE 0.0s
+ Image devnet-setup:local-v2 Built 
+#52 naming to docker.io/library/base:local done
+#52 unpacking to docker.io/library/base:local
+#52 unpacking to docker.io/library/base:local 1.4s done
+#52 DONE 3.5s
+[10:43:40 load=41.41 30.06 16.54] BAKE_EXIT=0
+[10:43:40 load=41.41 30.06 16.54] UP seq=slh-dsa-sha2-128s epoch=0 p2p=slh-dsa-sha2-128s p2p_epoch=0 threads=8 pq_system=1
+ Container base-rpc Started 
+ Container base-batcher Started 
+[10:44:53 load=16.69 24.93 15.74] reached builder=132 follower=132
+status               1 (success)
+[10:45:08 load=13.94 23.92 15.55] gasLimit=400000000
+OperatorFeeVault recipient             | 0xFFfEA066936F5969ab50f19cDAB213dd86A3F1Be | 0xfffea066936f5969ab50f19cdab213dd86a3f1be | match
+OperatorFeeVault withdrawal network    | 1                                          | 1                                          | match
+Activation-registry admin              | 0x833fd46b7083714823de8BE2C200674506EBFe89 | 0x833fd46b7083714823de8be2c200674506ebfe89 | match
+2026-12-17T18:43:47.527594Z  INFO base_consensus_cli::signer: signing SLH-DSA with mach205 scheme=SlhDsaSha2128s sign_threads=8 setup=150.091018ms sign=1.780158ms
+2026-12-17T18:43:47.678841Z  INFO base_consensus_cli::signer: signing SLH-DSA with mach205 scheme=SlhDsaSha2128s sign_threads=8 setup=144.827318ms sign=1.828699ms
+LAG seq-slh-dsa-sha2-128s-t8-idle blocks 217-441: follower saw 225 of 225; follower enqueue minus block timestamp: p50=-193 ms p90=-192 ms p99=-191 ms max=-191 ms; block size bytes mean=1033 max=1033
+[10:45:55 load=8.49 20.91 14.97] e2e
+[10:46:29 load=8.70 19.77 14.77] E2E exit=0 passed=117 failed=0
+[10:46:29 load=8.70 19.77 14.77] UP seq=falcon512 epoch=0 p2p=falcon512 p2p_epoch=0 threads=8 pq_system=0
+ Container op-batcher Started 
+ Container base-batcher Started 
+[10:47:44 load=20.99 19.81 15.11] reached builder=138 follower=138
+status               1 (success)
+[10:47:58 load=17.94 19.20 14.98] gasLimit=400000000
+LAG seq-falcon512-e0-t8-idle blocks 207-432: follower saw 226 of 226; follower enqueue minus block timestamp: p50=-195 ms p90=-194 ms p99=-194 ms max=-191 ms; block size bytes mean=1033 max=1033
+LOAD seq-falcon512-e0-t8-k1 exit=0 blocks=432..632 static_before=(152688 668652) static_after=(6286484 9069314)
+Signing eip8430_transfer_named_k1: 248457.0 signed tx/s (target 1000.0; startup 21965.6 tx/s/core)
+TPS: 1000.07 | GPS: 40002667
+Pacing: target_gps=40000000  offered_gps=39995565  achieved_gps=40002667
+Depth: mean/floor=0.27x  blocks=151  under_floor=150  max_gas=16000000  max_queued_gas=0
+Shortfalls: capacity=0  presign=0  rpc=0  chain=0
+Block Fill: mean=2.0%  load_test_estimated=2.0%
+Block Latency:       min=43.7ms  p50=200.7ms  mean=174.7ms  p95=218.6ms  p99=219.3ms  max=294.8ms
+Totals: Submitted=30002 | Confirmed=30002 | Failed=0 | Reverted=0 | Success=100.0%
+Gas: total=1200080000  avg/tx=40000
+LAG seq-falcon512-e0-t8-k1000 blocks 433-632: follower saw 200 of 200; follower enqueue minus block timestamp: p50=-184 ms p90=-180 ms p99=-128 ms max=51 ms; block size bytes mean=26450 max=46893
+[10:49:23 load=13.47 17.06 14.57] UP seq=ml-dsa-44 epoch=0 p2p=ml-dsa-44 p2p_epoch=0 threads=8 pq_system=0
+ Container base-rpc Started 
+ Container base-batcher Started 
+[10:50:38 load=7.48 14.42 13.84] reached builder=138 follower=138
+status               1 (success)
+[10:50:52 load=6.72 13.91 13.68] gasLimit=400000000
+LAG seq-ml-dsa-44-e0-t8-idle blocks 207-431: follower saw 225 of 225; follower enqueue minus block timestamp: p50=-194 ms p90=-194 ms p99=-193 ms max=-193 ms; block size bytes mean=1033 max=1033
+LOAD seq-ml-dsa-44-e0-t8-k1 exit=0 blocks=432..631 static_before=(152686 668650) static_after=(6298339 9085748)
+Signing eip8430_transfer_named_k1: 257044.6 signed tx/s (target 1000.0; startup 31137.1 tx/s/core)
+TPS: 999.07 | GPS: 39962667
+Pacing: target_gps=40000000  offered_gps=39961908  achieved_gps=39962667
+Depth: mean/floor=0.28x  blocks=151  under_floor=150  max_gas=16000000  max_queued_gas=0
+Shortfalls: capacity=0  presign=0  rpc=0  chain=0
+Block Fill: mean=2.0%  load_test_estimated=2.0%
+Block Latency:       min=97.8ms  p50=201.0ms  mean=179.1ms  p95=221.5ms  p99=222.5ms  max=298.1ms
+Totals: Submitted=29972 | Confirmed=29972 | Failed=0 | Reverted=0 | Success=100.0%
+Gas: total=1198880000  avg/tx=40000
+LAG seq-ml-dsa-44-e0-t8-k1000 blocks 433-631: follower saw 199 of 199; follower enqueue minus block timestamp: p50=-183 ms p90=-179 ms p99=-174 ms max=-71 ms; block size bytes mean=26553 max=51083
+[10:52:17 load=5.90 11.82 12.96] UP seq=faest-128f epoch=1 p2p=faest-128f p2p_epoch=1 threads=8 pq_system=0
+ Container op-batcher Started 
+ Container base-rpc Started 
+[10:53:33 load=5.99 10.42 12.37] reached builder=137 follower=137
+status               1 (success)
+[10:53:47 load=6.32 10.27 12.29] gasLimit=400000000
+LAG seq-faest-128f-e1-t8-idle blocks 207-431: follower saw 225 of 225; follower enqueue minus block timestamp: p50=-195 ms p90=-194 ms p99=-194 ms max=-192 ms; block size bytes mean=1033 max=1033
+LOAD seq-faest-128f-e1-t8-k1 exit=0 blocks=432..632 static_before=(152812 668771) static_after=(6286684 9071887)
+Signing eip8430_transfer_named_k1: 261699.1 signed tx/s (target 1000.0; startup 31143.6 tx/s/core)
+TPS: 1000.07 | GPS: 40002667
+Pacing: target_gps=40000000  offered_gps=39994512  achieved_gps=40002667
+Depth: mean/floor=0.25x  blocks=151  under_floor=150  max_gas=16000000  max_queued_gas=0
+Shortfalls: capacity=0  presign=0  rpc=0  chain=0
+Block Fill: mean=2.0%  load_test_estimated=2.0%
+Block Latency:       min=82.3ms  p50=199.0ms  mean=158.3ms  p95=206.3ms  p99=206.9ms  max=282.6ms
+Totals: Submitted=30002 | Confirmed=30002 | Failed=0 | Reverted=0 | Success=100.0%
+Gas: total=1200080000  avg/tx=40000
+LAG seq-faest-128f-e1-t8-k1000 blocks 433-632: follower saw 200 of 200; follower enqueue minus block timestamp: p50=-184 ms p90=-182 ms p99=-177 ms max=-24 ms; block size bytes mean=26450 max=41548
+[10:55:12 load=6.49 9.32 11.78] UP seq=falcon512 epoch=0 p2p=none p2p_epoch=0 threads=8 pq_system=0
+ Container base-rpc Started 
+ Container op-batcher Started 
+[10:56:26 load=5.87 8.57 11.33] reached builder=131 follower=131
+status               1 (success)
+[10:56:41 load=5.23 8.30 11.19] gasLimit=400000000
+LOAD sw-faest_128s-400 exit=0 blocks=206..392 static_before=(74464 428701) static_after=(35011999 36187551)
+Signing eip8430_transfer_faest_128s: 5502.6 signed tx/s (target 400.0; startup 443.3 tx/s/core)
+TPS: 396.72 | GPS: 194393709
+Pacing: target_gps=196000000  offered_gps=195643412  achieved_gps=194393709
+Depth: mean/floor=0.34x  blocks=149  under_floor=149  max_gas=84280000  max_queued_gas=0
+Shortfalls: capacity=0  presign=0  rpc=0  chain=0
+Block Fill: mean=9.8%  load_test_estimated=9.8%
+Block Latency:       min=126.8ms  p50=247.0ms  mean=275.8ms  p95=398.1ms  p99=435.7ms  max=634.8ms
+Totals: Submitted=11981 | Confirmed=11981 | Failed=0 | Reverted=0 | Success=100.0%
+Gas: total=5870690000  avg/tx=490000
+LOAD sw-faest_128s-800 exit=0 blocks=492..708 static_before=(51763620 53386552) static_after=(100206393 102792759)
+Signing eip8430_transfer_faest_128s: 5390.8 signed tx/s (target 800.0; startup 418.7 tx/s/core)
+TPS: 436.59 | GPS: 213926829
+Pacing: target_gps=392000000  offered_gps=233882799  achieved_gps=213926829
+Depth: mean/floor=0.27x  blocks=150  under_floor=148  max_gas=1117690000  max_queued_gas=778120000
+Shortfalls: capacity=318  presign=339  rpc=60  chain=0
+Block Fill: mean=10.6%  load_test_estimated=10.6%
+Block Latency:       min=191.3ms  p50=1.2s  mean=2.4s  p95=8.3s  p99=18.2s  max=32.0s
+Totals: Submitted=14320 | Confirmed=14320 | Failed=0 | Reverted=0 | Success=100.0%
+Gas: total=7016800000  avg/tx=490000
+LOAD sw-faest_128s-1200 exit=0 blocks=808..1035 static_before=(113832888 116715986) static_after=(162744990 166598821)
+Signing eip8430_transfer_faest_128s: 5817.2 signed tx/s (target 1200.0; startup 501.5 tx/s/core)
+TPS: 442.28 | GPS: 216716456
+Pacing: target_gps=588000000  offered_gps=228265864  achieved_gps=216716456
+Depth: mean/floor=0.30x  blocks=150  under_floor=148  max_gas=1982540000  max_queued_gas=715890000
+Shortfalls: capacity=364  presign=359  rpc=91  chain=0
+Block Fill: mean=10.8%  load_test_estimated=10.8%
+Block Latency:       min=186.4ms  p50=1.4s  mean=3.8s  p95=15.9s  p99=28.1s  max=30.9s
+Totals: Submitted=13976 | Confirmed=13976 | Failed=0 | Reverted=0 | Success=100.0%
+Gas: total=6848240000  avg/tx=490000
+LOAD sw-faest_128f-600 exit=0 blocks=1135..1328 static_before=(174784900 178935875) static_after=(272222416 278094066)
+Signing eip8430_transfer_faest_128f: 33060.9 signed tx/s (target 600.0; startup 2280.6 tx/s/core)
+TPS: 599.07 | GPS: 119813333
+Pacing: target_gps=120000000  offered_gps=119807221  achieved_gps=119813333
+Depth: mean/floor=0.30x  blocks=150  under_floor=150  max_gas=36200000  max_queued_gas=0
+Shortfalls: capacity=0  presign=0  rpc=0  chain=0
+Block Fill: mean=6.0%  load_test_estimated=6.0%
+Block Latency:       min=79.0ms  p50=212.3ms  mean=191.4ms  p95=240.2ms  p99=242.4ms  max=254.9ms
+Totals: Submitted=17972 | Confirmed=17972 | Failed=0 | Reverted=0 | Success=100.0%
+Gas: total=3594400000  avg/tx=200000
+LOAD sw-faest_128f-1000 exit=0 blocks=1428..1637 static_before=(272248613 278174150) static_after=(393430321 401448581)
+Signing eip8430_transfer_faest_128f: 20157.4 signed tx/s (target 1000.0; startup 2252.2 tx/s/core)
+TPS: 1000.03 | GPS: 200006667
+Pacing: target_gps=200000000  offered_gps=199879628  achieved_gps=200006667
+Depth: mean/floor=0.26x  blocks=150  under_floor=149  max_gas=80000000  max_queued_gas=0
+Shortfalls: capacity=0  presign=0  rpc=0  chain=0
+Block Fill: mean=10.0%  load_test_estimated=10.0%
+Block Latency:       min=110.2ms  p50=202.3ms  mean=170.2ms  p95=223.9ms  p99=227.5ms  max=361.3ms
+Totals: Submitted=30001 | Confirmed=30001 | Failed=0 | Reverted=0 | Success=100.0%
+Gas: total=6000200000  avg/tx=200000
+LOAD sw-faest_128f-1500 exit=0 blocks=1737..1976 static_before=(434911308 443690933) static_after=(570526938 581203134)
+Signing eip8430_transfer_faest_128f: 30702.9 signed tx/s (target 1500.0; startup 1707.8 tx/s/core)
+TPS: 1115.53 | GPS: 223106250
+Pacing: target_gps=300000000  offered_gps=237972148  achieved_gps=223106250
+Depth: mean/floor=0.23x  blocks=150  under_floor=150  max_gas=913200000  max_queued_gas=72800000
+Shortfalls: capacity=217  presign=326  rpc=7  chain=0
+Block Fill: mean=11.2%  load_test_estimated=11.1%
+Block Latency:       min=100.4ms  p50=608.9ms  mean=1.6s  p95=4.7s  p99=10.8s  max=30.7s
+Totals: Submitted=35697 | Confirmed=35697 | Failed=0 | Reverted=0 | Success=100.0%
+Gas: total=7139400000  avg/tx=200000
+[11:02:55 load=8.23 8.87 10.65] CAMPAIGN_DONE
+[11:02:55 load=8.23 8.87 10.65] CLEANUP

@@ -90,6 +90,7 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 | P4-12 | Fast SLH-DSA block and P2P handshake signing with a pooled `mach205` signer (`--p2p.pq-sign-threads`, `--p2p.pq-identity-epoch`) | builder (Opus 5.5) | complete | `6e63b91c20`, merged in `1cfb257e36` |
 | P4-13 | Reprice every PQ precompile from devbox + Mac benchmarks | orchestrator | complete | `cd53c8d075` (SLH-DSA-SHA2-128s 175,000 → 30,000) |
 | P4-14 | Devnet campaign: e2e with an SLH-DSA sequencer and P2P (117/117), nine sequencer keys, load sweeps for every new scheme; consolidate `MEASUREMENTS.md`/`REPORT.md` into per-topic tables | orchestrator | complete | [reports/devnet-load-runs.md](reports/devnet-load-runs.md), [reports/devnet-e2e-nist-schemes.md](reports/devnet-e2e-nist-schemes.md) |
+| P4-15 | Commonware PQ crates (monorepo `4c4c75f`) for `/base/pq-transport/2` (ML-KEM-768, namespaced ML-DSA/FN-DSA/SLH-DSA identities) and FAEST v3; reprice FAEST; devnet rerun (117/117 e2e, propagation, FAEST load) | builder (Opus 5.5) + orchestrator | complete | `b3563d0131`, `50a071e371` (FAEST 2,273,000 → 370,000, 599,000 → 57,000 gas) |
 
 ## Decisions
 
@@ -113,6 +114,7 @@ Branch: `bb/implement-post-quantum-base-transaction-signature-schemes` on `githu
 | 2026-12-08 | Fast hash-based block and P2P signing uses disposable in-memory `EpochXmss` trees certified by the stateless root key (zero disk state, no leaf-counter persistence hazard) | council, orchestrator |
 | 2026-12-08 | Consensus P2P uses `/base/pq-transport/1` (`Noise_XX_25519 + ML-KEM-768` + `PqPeerIdentity`) + 33 B `"pq"` ENR commitment for the prototype, with a recommended production migration to Commonware behind `GossipTransport` (~10k net LoC reduction) and `ERC-8517`/`ERC-8519` key derivation | owner, council, orchestrator |
 | 2026-12-08 | `secp256k1` tripwire evaluates `scheduled || parent_state.latch` once per block at block start (so `activate` in `N` takes effect at `N+1`), registers `0x01` `.stateful()` under Zenith, and keeps `0x…aa04` recovery open | council, orchestrator |
+| 2026-12-17 | Adopt Commonware's unreleased PQ crates only where Base defines the signed message (P2P identities, FAEST); keep FIPS crates for transactions and precompiles because Commonware signs only `union_unique(namespace, msg)`; keep `mach205` as the SLH-DSA signer | owner |
 
 ## Closed out
 

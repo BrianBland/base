@@ -10,7 +10,7 @@ build and transactions per block are the builder's own metrics.
 Run with [`scripts/nist-campaign.sh`](scripts/nist-campaign.sh) and [`scripts/nist-rerun.sh`](scripts/nist-rerun.sh) on 2026-12-14 (load average 5 to 260; the machine also runs a Base mainnet node). Each run funds its
 senders once; at 0.2 ETH per sender the SLH-DSA-128f, SHAKE-128f and FAEST-128f runs above their ceilings ran
 senders dry ("insufficient funds" rejections, then empty blocks), so those three were rerun at 2 ETH and only the
-reruns count toward the ceilings. Rows marked superseded fell short of the offered rate only because of that. "Rejected" counts submissions the pool refused and the generator retried.
+reruns count toward the ceilings. Rows marked superseded fell short of the offered rate only because of that. The FAEST rows are FAEST v3 (Commonware), rerun at `50a071e371` with [`scripts/cw-campaign.sh`](scripts/cw-campaign.sh) on 2026-12-17 (load average 4 to 41, [log](devnet-cw-campaign.txt)); FAEST v2 (`faest` 0.3) reached 80 (128s) and 485 (128f) TPS, capped by verification. "Rejected" counts submissions the pool refused and the generator retried.
 
 | Scheme | Offered TPS | Achieved TPS | Load generator signing capacity, tx/s | Latency p50 / p99 | Transactions per block, p50 | Block build p50 / p99, ms | Confirmed / submitted | Sender funding | Shortfalls |
 |---|---:|---:|---:|---|---:|---:|---|---|---|
@@ -31,12 +31,12 @@ reruns count toward the ceilings. Rows marked superseded fell short of the offer
 | SLH-DSA-SHAKE-128f (superseded: senders ran dry) | 400 | 307 | 5,736 | 395.4ms / 7.7s | 0 | 1.6 / 145.4 | 3,802 / 4,194 (4,862 rejected) | 0.2 ETH | capacity=37, presign=33, rpc=5, chain=133 |
 | SLH-DSA-SHAKE-128f | 300 | 300 | 5,273 | 224.2ms / 376.1ms | 50 | 98.3 / 143.8 | 8,994 / 8,994 (0 rejected) | 2 ETH | capacity=0, presign=0, rpc=0, chain=0 |
 | SLH-DSA-SHAKE-128f | 500 | 335 | 4,734 | 899.7ms / 12.1s | 67 | 125.9 / 153.1 | 11,313 / 11,313 (0 rejected) | 2 ETH | capacity=259, presign=322, rpc=70, chain=0 |
-| FAEST-128s | 400 | 79 | 921 | 16.2s / 21.4s | 16 | 154.5 / 164.8 | 3,811 / 3,811 (0 rejected) | 2 ETH | capacity=332, presign=44, rpc=162, chain=6 |
-| FAEST-128s | 800 | 80 | 880 | 23.3s / 38.5s | 17 | 154.7 / 160.3 | 5,263 / 5,263 (0 rejected) | 2 ETH | capacity=404, presign=66, rpc=85, chain=14 |
-| FAEST-128f | 400 | 397 | 8,520 | 236.4ms / 385.9ms | 0 | 1.4 / 142.8 | 4,918 / 4,964 (7,020 rejected) | 0.2 ETH | capacity=0, presign=4, rpc=0, chain=0 |
-| FAEST-128f (superseded: senders ran dry) | 800 | 432 | 7,339 | 912.1ms / 17.8s | 0 | 1.9 / 155.6 | 10,617 / 11,477 (11,808 rejected) | 0.2 ETH | capacity=283, presign=340, rpc=40, chain=0 |
-| FAEST-128f | 600 | 485 | 6,291 | 734.8ms / 9.6s | 95 | 152.4 / 155.1 | 15,021 / 15,021 (0 rejected) | 2 ETH | capacity=163, presign=320, rpc=81, chain=0 |
-| FAEST-128f | 900 | 475 | 7,321 | 995.6ms / 18.8s | 94 | 152.4 / 155.9 | 14,525 / 14,525 (0 rejected) | 2 ETH | capacity=316, presign=348, rpc=53, chain=0 |
+| FAEST-128s (v3) | 400 | 397 | 5,503 | 247.0ms / 435.7ms | 65 | 113.8 / 153.8 | 11,981 / 11,981 (0 rejected) | 2 ETH | capacity=0, presign=0, rpc=0, chain=0 |
+| FAEST-128s (v3) | 800 | 437 | 5,391 | 1.2s / 18.2s | 88 | 152.4 / 155.9 | 14,320 / 14,320 (0 rejected) | 2 ETH | capacity=318, presign=339, rpc=60, chain=0 |
+| FAEST-128s (v3) | 1,200 | 442 | 5,817 | 1.4s / 28.1s | 84 | 152.2 / 155.0 | 13,976 / 13,976 (0 rejected) | 2 ETH | capacity=364, presign=359, rpc=91, chain=0 |
+| FAEST-128f (v3) | 600 | 599 | 33,061 | 212.3ms / 242.4ms | 120 | 38.5 / 44.0 | 17,972 / 17,972 (0 rejected) | 2 ETH | capacity=0, presign=0, rpc=0, chain=0 |
+| FAEST-128f (v3) | 1,000 | 1,000 | 20,157 | 202.3ms / 227.5ms | 200 | 59.8 / 67.8 | 30,001 / 30,001 (0 rejected) | 2 ETH | capacity=0, presign=0, rpc=0, chain=0 |
+| FAEST-128f (v3) | 1,500 | 1,116 | 30,703 | 608.9ms / 10.8s | 223 | 65.3 / 77.5 | 35,697 / 35,697 (0 rejected) | 2 ETH | capacity=217, presign=326, rpc=7, chain=0 |
 
 ## SLH-DSA-SHA2-128s signed with `mach205` (`651c902323`)
 
