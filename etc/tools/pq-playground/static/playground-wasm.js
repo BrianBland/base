@@ -8,8 +8,25 @@ export class PlaygroundWasm {
   }
 
   static async fromBytes(bytes) {
-    const { instance } = await WebAssembly.instantiate(bytes, {});
+    const { instance } = await WebAssembly.instantiate(bytes, PlaygroundWasm.unusedImports(bytes));
     return new PlaygroundWasm(instance);
+  }
+
+  // The Commonware crates link wasm-bindgen on wasm32 (for a `getrandom` backend the module never calls),
+  // which leaves imports from its glue modules. The module's own API never reaches them, so each resolves to
+  // a function that throws.
+  static unusedImports(bytes) {
+    const imports = {};
+    for (const { module, name, kind } of WebAssembly.Module.imports(new WebAssembly.Module(bytes))) {
+      if (kind !== 'function' || !module.startsWith('__wbindgen_')) {
+        throw new Error(`unexpected wasm import ${module}.${name}`);
+      }
+      imports[module] ??= {};
+      imports[module][name] = () => {
+        throw new Error(`unexpected call to ${module}.${name}`);
+      };
+    }
+    return imports;
   }
 
   // Runs one operation and returns its result, or throws the module's error message.

@@ -63,7 +63,7 @@ PQ_ACTIVATION_ADMIN_ADDR=0x833fd46b7083714823de8be2c200674506ebfe89
 # Post-quantum consensus p2p identities (docs/pq/SPEC.md section 7.2; etc/docker/README.md). Opt in
 # with `L2_PQ_P2P_SCHEME=falcon512 just devnet up-single` (or any other post-quantum scheme name):
 # each consensus node derives its identity from its seed below, secures consensus connections with
-# `/base/pq-transport/1` and advertises a `"pq"` ENR entry. Add `L2_PQ_P2P_REQUIRED=1` to refuse
+# `/base/pq-transport/2` and advertises a `"pq"` ENR entry. Add `L2_PQ_P2P_REQUIRED=1` to refuse
 # peers without it, and `L2_PQ_P2P_EPOCH=1` (required for `faest-*`) to sign handshakes with a
 # certified epoch tree instead of the identity key. The discovery-only cl-bootnode has no consensus
 # TCP transport and no identity.

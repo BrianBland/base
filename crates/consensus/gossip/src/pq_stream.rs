@@ -1,4 +1,4 @@
-//! The encrypted record layer of `/base/pq-transport/1`.
+//! The encrypted record layer of `/base/pq-transport/2`.
 
 use std::{
     fmt, io,
@@ -11,7 +11,7 @@ use futures::{AsyncRead, AsyncWrite};
 
 use crate::PqPeerLease;
 
-/// A stream wrapped in `/base/pq-transport/1` records (`docs/pq/SPEC.md`, section 7.2):
+/// A stream wrapped in `/base/pq-transport/2` records (`docs/pq/SPEC.md`, section 7.2):
 /// `plaintext_len(2 BE) || ciphertext || tag(16)`, where `plaintext_len` is
 /// `0..=`[`Self::MAX_PLAINTEXT_LEN`] and is authenticated as associated data.
 ///

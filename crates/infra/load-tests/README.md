@@ -135,8 +135,8 @@ profile from SLH-DSA-SHA2-128s on declares its authentication gas (verification 
 | `mldsa44` | 3,752 | 65,132 | 120,000 |
 | `mldsa65` | 5,281 | 90,596 | 150,000 |
 | `mldsa87` | 7,239 | 124,924 | 180,000 |
-| `faest-128s` | 4,558 | 2,348,028 | 2,400,000 |
-| `faest-128f` | 5,976 | 696,716 | 750,000 |
+| `faest-128s` | 4,118 | 2,340,988 | 2,400,000 |
+| `faest-128f` | 5,222 | 684,652 | 740,000 |
 
 `eip8430-falcon512-registered.yaml` (workload `eip8430_transfer_falcon512_registered`)
 uses the Falcon-512 key registry (`docs/pq/SPEC.md`, section 3, "Registered public

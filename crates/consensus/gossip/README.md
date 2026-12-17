@@ -37,7 +37,7 @@ delivery into an action-test verifier (`unsafe_gossip`), and a Docker-backed sys
 (`gossip_topic_retirement`) that checks peer-topic RPCs and unsafe sync with batching stopped.
 
 
-## Post-quantum transport (`/base/pq-transport/1`)
+## Post-quantum transport (`/base/pq-transport/2`)
 
 With [`GossipDriverBuilder::with_pq_transport`], connections are secured by [`PqSecurityUpgrade`]
 instead of plain Noise (`docs/pq/SPEC.md`, section 7.2). It first runs libp2p Noise, which authenticates
@@ -49,10 +49,13 @@ the libp2p peer ids, then a three-message handshake inside Noise:
 
 Each message is `len(2 BE) || body`, at most 11,590 bytes (a `Resp` with an SLH-DSA-rooted epoch bundle),
 and a longer length fails before its body is read; the whole upgrade, Noise included, times out after
-10 seconds. `th` is [`PqTranscript::hash`]: `SHA256("base:pq-transport:v1" || chain_id(8 BE) ||
+10 seconds. `th` is [`PqTranscript::hash`]: `SHA256("base:pq-transport:v2" || chain_id(8 BE) ||
 len(initiator)(2 BE) || initiator || len(responder)(2 BE) || responder || nonce_i || nonce_r || ek || ct ||
 pq_node_id_i || pq_node_id_r)`, with the libp2p peer ids in their multihash encoding. Bundles are
-[`base_common_pq::PqPeerBundle`]s. After `Confirm` the connection continues as a [`PqStream`] inside Noise:
+[`base_common_pq::PqPeerBundle`]s; a direct ML-DSA, Falcon-512 or SLH-DSA signature covers
+`union_unique("base:pq-transport:v2", message)` and is verified with Commonware. ML-KEM-768 is
+Commonware's aws-lc-backed implementation. Peers that offer only `/base/pq-transport/1` fail to negotiate the
+PQ transport. After `Confirm` the connection continues as a [`PqStream`] inside Noise:
 records `plaintext_len(2 BE, 0..=16384) || ciphertext || tag(16)` with the length as associated data, under
 the directional keys of [`base_common_pq::PqFrameCipher`]. Any tampered, dropped, replayed or reordered
 record fails the stream with `InvalidData`. Data records carry at least one byte; closing the stream sends
@@ -65,9 +68,9 @@ spending a leaf.
 Modes:
 
 - Without a PQ transport the swarm uses `NoiseConfig` exactly as before.
-- With `required = false` the upgrade offers `/base/pq-transport/1` then `/noise`, so classical peers fall
+- With `required = false` the upgrade offers `/base/pq-transport/2` then `/noise`, so classical peers fall
   back to plain Noise.
-- With `required = true` it offers only `/base/pq-transport/1`, so classical peers fail the upgrade before
+- With `required = true` it offers only `/base/pq-transport/2`, so classical peers fail the upgrade before
   Yamux, and [`GossipDriver::dial`] skips ENRs without a `"pq"` entry.
 - With either, [`GossipDriver::dial`] skips ENRs whose `"pq"` entry is malformed.
 

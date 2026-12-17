@@ -1,8 +1,8 @@
 # Post-quantum consensus p2p for the single-sequencer devnet (docs/pq/SPEC.md section 7.2).
 # Added by `L2_PQ_P2P_SCHEME=<falcon512|leansphincs|slh-dsa-*|ml-dsa-*|faest-*> just devnet up-single`: every
 # consensus node derives its peer identity from its seed in devnet-env, secures consensus connections
-# with `/base/pq-transport/1` and advertises the identity in its `"pq"` ENR entry.
-# `L2_PQ_P2P_REQUIRED=1` refuses peers that do not complete `/base/pq-transport/1`.
+# with `/base/pq-transport/2` and advertises the identity in its `"pq"` ENR entry.
+# `L2_PQ_P2P_REQUIRED=1` refuses peers that do not complete `/base/pq-transport/2`.
 # `L2_PQ_P2P_EPOCH=1` (required for faest-128s/f) signs each handshake with a certified epoch tree
 # instead of with the identity key itself. The
 # discovery-only base-bootnode has no consensus TCP transport, so it has no PQ identity.

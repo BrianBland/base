@@ -522,8 +522,8 @@ mod tests {
             (PqScheme::SlhDsaSha2128f, 19_701),
             (PqScheme::SlhDsaShake128s, 10_469),
             (PqScheme::SlhDsaShake128f, 19_701),
-            (PqScheme::Faest128s, 7_119),
-            (PqScheme::Faest128f, 8_537),
+            (PqScheme::Faest128s, 6_679),
+            (PqScheme::Faest128f, 7_783),
         ] {
             let root = PqSigner::from_seed(scheme, [3; 32]);
             let signature = tree().sign(&certificate(&root), 7, &MESSAGE).unwrap();

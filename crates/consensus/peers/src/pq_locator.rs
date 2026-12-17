@@ -8,7 +8,7 @@ use discv5::Enr;
 /// `"pq" = scheme_id(1) || PqNodeId(32)`.
 ///
 /// The ENR is signed with the peer's secp256k1 key, so the locator is only a hint: the
-/// `/base/pq-transport/1` handshake verifies that the peer holds the advertised identity.
+/// `/base/pq-transport/2` handshake verifies that the peer holds the advertised identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PqEnrLocator {
     /// The peer identity's root scheme.

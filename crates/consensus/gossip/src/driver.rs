@@ -50,9 +50,9 @@ pub struct GossipDriverConfig {
     pub reuse_listener_port: bool,
     /// Trusted peer addresses. Each must contain a `/p2p/<peer-id>` component.
     pub trusted_peers: Vec<Multiaddr>,
-    /// The post-quantum identities of peers, when connections use `/base/pq-transport/1`.
+    /// The post-quantum identities of peers, when connections use `/base/pq-transport/2`.
     pub pq_peers: Option<PqPeerBook>,
-    /// Whether peers must complete `/base/pq-transport/1`, so ENRs without a `"pq"` entry are not
+    /// Whether peers must complete `/base/pq-transport/2`, so ENRs without a `"pq"` entry are not
     /// dialed.
     pub pq_required: bool,
 }
@@ -91,9 +91,9 @@ pub struct GossipDriver<G: ConnectionGate> {
     /// Trusted peers: protected, exempt from connection limits, redialed while disconnected,
     /// and pinned as gossipsub explicit peers.
     pub trusted_peers: Vec<(PeerId, Multiaddr)>,
-    /// The post-quantum identities of peers, when connections use `/base/pq-transport/1`.
+    /// The post-quantum identities of peers, when connections use `/base/pq-transport/2`.
     pub pq_peers: Option<PqPeerBook>,
-    /// Whether peers must complete `/base/pq-transport/1`, so ENRs without a `"pq"` entry are not
+    /// Whether peers must complete `/base/pq-transport/2`, so ENRs without a `"pq"` entry are not
     /// dialed.
     pub pq_required: bool,
 }
@@ -371,7 +371,7 @@ where
 
     /// Dials the given [`Enr`].
     ///
-    /// With `/base/pq-transport/1`, an ENR with a malformed `"pq"` entry is never dialed, nor is
+    /// With `/base/pq-transport/2`, an ENR with a malformed `"pq"` entry is never dialed, nor is
     /// one without the entry when PQ is required. Once the dial passes its checks, the `PqNodeId`
     /// of the entry becomes the identity the peer must authenticate.
     pub fn dial(&mut self, enr: Enr) {

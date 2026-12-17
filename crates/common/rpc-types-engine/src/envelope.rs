@@ -845,8 +845,8 @@ mod tests {
             (PqScheme::SlhDsaSha2128f, 1 + 19_701),
             (PqScheme::SlhDsaShake128s, 1 + 10_469),
             (PqScheme::SlhDsaShake128f, 1 + 19_701),
-            (PqScheme::Faest128s, 1 + 7_119),
-            (PqScheme::Faest128f, 1 + 8_537),
+            (PqScheme::Faest128s, 1 + 6_679),
+            (PqScheme::Faest128f, 1 + 7_783),
         ] {
             envelope.signature = epoch_signature(root_scheme);
             let encoded = envelope.encode_v5().unwrap();

@@ -312,7 +312,7 @@ mismatch. The unsafe block signer row reads the L1 SystemConfig and expects the
 
 #### Post-quantum consensus p2p
 
-To secure consensus p2p connections with the post-quantum transport `/base/pq-transport/1` (a hybrid
+To secure consensus p2p connections with the post-quantum transport `/base/pq-transport/2` (a hybrid
 Noise and ML-KEM-768 tunnel with post-quantum peer authentication, see
 [`docs/pq/SPEC.md`](../../docs/pq/SPEC.md) section 7.2):
 
@@ -325,7 +325,7 @@ L2_PQ_P2P_SCHEME=falcon512 just devnet up-single
 `BASE_NODE_P2P_PQ_IDENTITY_SEED` on `base-builder`, `base-client`, `base-rpc` and
 `base-shadow-validator`, each with its own deterministic seed from `devnet-env`
 (`L2_*_PQ_P2P_SEED`). Each node advertises its identity in a `"pq"` ENR entry. Peers that do not
-offer `/base/pq-transport/1` still connect over plain Noise unless `L2_PQ_P2P_REQUIRED=1` is set,
+offer `/base/pq-transport/2` still connect over plain Noise unless `L2_PQ_P2P_REQUIRED=1` is set,
 which sets `BASE_NODE_P2P_PQ_REQUIRED=true` and refuses them. Each identity key signs handshakes
 itself unless `L2_PQ_P2P_EPOCH=1` (`BASE_NODE_P2P_PQ_IDENTITY_EPOCH=true`) has it certify epoch trees
 instead, which `faest-128s` and `faest-128f` require. The discovery-only `base-bootnode` has

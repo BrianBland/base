@@ -1,4 +1,4 @@
-//! The `/base/pq-transport/1` connection security upgrade.
+//! The `/base/pq-transport/2` connection security upgrade.
 
 use std::{
     collections::HashMap,
@@ -24,12 +24,12 @@ use sha2::{Digest, Sha256};
 
 use crate::{PqPeer, PqPeerBook, PqPeerLease, PqStream};
 
-/// How a node secures consensus connections with `/base/pq-transport/1`.
+/// How a node secures consensus connections with `/base/pq-transport/2`.
 #[derive(Debug, Clone)]
 pub struct PqTransportConfig {
     /// The node's post-quantum identity.
     pub identity: Arc<PqPeerIdentity>,
-    /// Whether to refuse peers that do not complete `/base/pq-transport/1`. Otherwise peers that
+    /// Whether to refuse peers that do not complete `/base/pq-transport/2`. Otherwise peers that
     /// only offer `/noise` connect over plain Noise, unless their ENR advertised a `"pq"` entry.
     pub required: bool,
     /// `PqNodeId`s that trusted peers must always authenticate, from the `"pq"` entries of their
@@ -37,7 +37,7 @@ pub struct PqTransportConfig {
     pub pins: HashMap<PeerId, B256>,
 }
 
-/// Why `/base/pq-transport/1` or its `/noise` fallback refused a connection.
+/// Why `/base/pq-transport/2` or its `/noise` fallback refused a connection.
 #[derive(Debug, thiserror::Error)]
 pub enum PqTransportError {
     /// The outer Noise handshake failed.
@@ -75,7 +75,7 @@ pub enum PqTransportError {
     RateLimited,
 }
 
-/// A side of the `/base/pq-transport/1` handshake.
+/// A side of the `/base/pq-transport/2` handshake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PqRole {
     /// The dialer.
@@ -108,8 +108,9 @@ pub struct PqTranscript<'a> {
 }
 
 impl PqTranscript<'_> {
-    /// Domain prefix of [`Self::hash`].
-    pub const DOMAIN: &'static [u8] = b"base:pq-transport:v1";
+    /// Domain prefix of [`Self::hash`], `"base:pq-transport:v2"`: also the namespace the direct
+    /// identity signatures cover ([`PqPeerIdentity::SIGNATURE_NAMESPACE`]).
+    pub const DOMAIN: &'static [u8] = PqPeerIdentity::SIGNATURE_NAMESPACE;
     /// Role suffix of the message the responder signs.
     pub const RESPONDER: &'static [u8] = b"responder";
     /// Role suffix of the message the initiator signs.
@@ -146,9 +147,9 @@ impl PqTranscript<'_> {
 /// The connection security upgrade of consensus p2p with a post-quantum identity
 /// (`docs/pq/SPEC.md`, section 7.2).
 ///
-/// Offers `/base/pq-transport/1` and, unless PQ is required, `/noise` as a fallback. Both start
+/// Offers `/base/pq-transport/2` and, unless PQ is required, `/noise` as a fallback. Both start
 /// with libp2p Noise (`Noise_XX_25519`), which authenticates the libp2p peer ids. On
-/// `/base/pq-transport/1` a three-message handshake follows inside Noise:
+/// `/base/pq-transport/2` a three-message handshake follows inside Noise:
 ///
 /// 1. `Init`: `nonce_i(32) || mlkem768_ek(1184) || pq_node_id_i(32)`.
 /// 2. `Resp`: `nonce_r(32) || mlkem768_ct(1088) || bundle_r`, where `bundle_r` signs
@@ -176,7 +177,7 @@ pub struct PqSecurityUpgrade {
 
 impl PqSecurityUpgrade {
     /// The protocol name.
-    pub const PROTOCOL: &'static str = "/base/pq-transport/1";
+    pub const PROTOCOL: &'static str = "/base/pq-transport/2";
     /// The classical fallback protocol name.
     pub const NOISE_PROTOCOL: &'static str = "/noise";
     /// Bound on the whole upgrade, so a stalled peer cannot hold a pending connection.
@@ -795,7 +796,7 @@ mod tests {
     /// Known-answer vector computed independently with Python's `hashlib`:
     ///
     /// ```python
-    /// h = hashlib.sha256(b"base:pq-transport:v1" + struct.pack(">Q", chain_id))
+    /// h = hashlib.sha256(b"base:pq-transport:v2" + struct.pack(">Q", chain_id))
     /// for p in (initiator, responder): h.update(struct.pack(">H", len(p)) + p)
     /// for x in (nonce_i, nonce_r, ek, ct, node_id_i, node_id_r): h.update(x)
     /// th = h.digest(); sha256(th + b"responder"); sha256(th + b"initiator")
@@ -807,15 +808,15 @@ mod tests {
         let hash = transcript.hash();
         assert_eq!(
             hash,
-            b256!("0x127f7fa4ac21df78427f66bd7947e3653cedfdb22b08e932aac8b26f4292985c")
+            b256!("0x44c5a897c3bc6e8ec58b0bbd98ae34c7bfacd4390e01c55bc26350348cbdae4b")
         );
         assert_eq!(
             PqTranscript::role_message(&hash, PqTranscript::RESPONDER),
-            b256!("0xb06d3a48dd0b375f6d8ae6821f60125401504de4c117be8c0f77ff434e874539")
+            b256!("0x377ed5426826715f246bb526caba388389e026c778495cf613bcf1dd5bbaeb13")
         );
         assert_eq!(
             PqTranscript::role_message(&hash, PqTranscript::INITIATOR),
-            b256!("0xc386378701e46c88884eb1a2524dca7212eb11c1a63b583cb831c536c6a9aafb")
+            b256!("0x3b737de5fc6bcbf3b2613b03f7c63700159c3f3c692049c0bea7e4c4856f980b")
         );
 
         let (initiator, responder) =

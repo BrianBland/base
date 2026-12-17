@@ -12,15 +12,15 @@ account addresses, and sign with a local key.
 | `Falcon512` | [`fn-dsa`] 0.4, `logn = 9` | `0x0000000000000000000000000000000000000201` | `0x01` | 897 bytes | 666 bytes | 32 bytes |
 | `LeanSphincs` | [`lean_sphincs`] at leanVM rev `b813e679` | `0x0000000000000000000000000000000000000202` | `0x02` | 32 bytes | 7740 bytes | 32 bytes |
 | `SlhDsaSha2128s` | `slh-dsa` 0.2 | `0x0000000000000000000000000000000000000203` | `0x03` | 32 bytes | 7856 bytes | 32 bytes |
-| `P521` | [`p521`] 0.13 (signing; verification on `no_std` and wasm), `aws-lc-rs` 1.17.3 (verification on native `std`) | `0x0000000000000000000000000000000000000205` | `0x05` | 67 bytes | 132 bytes | 32 bytes |
-| `MlDsa44` | `fips204` 0.5 (signing; verification on `no_std` and wasm), `aws-lc-rs` 1.17.3 (verification on native `std`) | `0x0000000000000000000000000000000000000206` | `0x06` | 1312 bytes | 2420 bytes | 32 bytes |
+| `P521` | [`p521`] 0.13 (signing; verification on `no_std` and wasm), `aws-lc-rs` 1.19.0 (verification on native `std`) | `0x0000000000000000000000000000000000000205` | `0x05` | 67 bytes | 132 bytes | 32 bytes |
+| `MlDsa44` | `fips204` 0.5 (signing; verification on `no_std` and wasm), `aws-lc-rs` 1.19.0 (verification on native `std`) | `0x0000000000000000000000000000000000000206` | `0x06` | 1312 bytes | 2420 bytes | 32 bytes |
 | `MlDsa65` | same | `0x0000000000000000000000000000000000000207` | `0x07` | 1952 bytes | 3309 bytes | 32 bytes |
 | `MlDsa87` | same | `0x0000000000000000000000000000000000000208` | `0x08` | 2592 bytes | 4627 bytes | 32 bytes |
 | `SlhDsaSha2128f` | `slh-dsa` 0.2 | `0x0000000000000000000000000000000000000209` | `0x09` | 32 bytes | 17088 bytes | 32 bytes |
 | `SlhDsaShake128s` | `slh-dsa` 0.2 | `0x000000000000000000000000000000000000020a` | `0x0a` | 32 bytes | 7856 bytes | 32 bytes |
 | `SlhDsaShake128f` | `slh-dsa` 0.2 | `0x000000000000000000000000000000000000020b` | `0x0b` | 32 bytes | 17088 bytes | 32 bytes |
-| `Faest128s` | `faest` 0.3.0 | `0x000000000000000000000000000000000000020c` | `0x0c` | 32 bytes | 4506 bytes | 32 bytes |
-| `Faest128f` | `faest` 0.3.0 | `0x000000000000000000000000000000000000020d` | `0x0d` | 32 bytes | 5924 bytes | 32 bytes |
+| `Faest128s` | `commonware-cryptography-faest` (FAEST v3) at monorepo rev `4c4c75f7` | `0x000000000000000000000000000000000000020c` | `0x0c` | 32 bytes | 4066 bytes | 32 bytes |
+| `Faest128f` | same | `0x000000000000000000000000000000000000020d` | `0x0d` | 32 bytes | 5170 bytes | 32 bytes |
 
 - FN-DSA signs the 32-byte message as raw data: no context string (`DOMAIN_NONE`) and the raw hash identifier
   (`HASH_ID_RAW`). Signatures use the crate's fixed-size 666-byte format.
@@ -32,7 +32,11 @@ account addresses, and sign with a local key.
   `fips205` 0.5 and `slh-dsa`.
 - ML-DSA is pure FIPS 204 ML-DSA with an empty context. Native `std` builds verify with `aws-lc-rs` and
   every other build with `fips204`; tests compare the two on NIST ACVP vectors and on mutated signatures.
-- FAEST signs the 32-byte message directly with the `faest` crate's deterministic signer.
+- FAEST is FAEST v3 under Base's FAEST profile: every FAEST signature (transactions, verify precompiles,
+  epoch-root certificates) is Commonware's deterministic signature over
+  `union_unique("", message) = 0x00 || message` ([`PqScheme::FAEST_NAMESPACE`]), Commonware's message
+  encoding with an empty namespace. FAEST has no standard message encoding and no external signers, so Base adopts
+  Commonware's. Tests check key expansion against Commonware's FAEST v3 known answers.
 - P-521 is ECDSA with SHA-512 over the 32-byte message. The public key is a 67-byte SEC1 compressed point and
   the signature is fixed-size `r || s`. A signature with `s > n / 2` is invalid (only the low-`s` form of a
   signature verifies), so a third party cannot derive a second valid signature from a valid one.
@@ -58,13 +62,20 @@ account addresses, and sign with a local key.
   - ML-DSA takes its 32-byte key generation seed `ξ` from `SHAKE256("base-pq/ml-dsa-<44|65|87>/keygen" ||
     seed)`.
   - FAEST draws its 16-byte AES key (redrawn while its first byte's two low bits are set) and then its
-    16-byte AES input from `SHAKE256("base-pq/faest-128<s|f>/keygen" || seed)`.
+    16-byte AES input from `SHAKE256("base-pq/faest-128<s|f>/keygen" || seed)`; the secret key is
+    `owf_input || owf_key`, the public key `owf_input || AES-128(owf_key, owf_input)`.
   - P-521 draws its secret scalar from `SHAKE256("base-pq/p521/keygen" || seed)`.
 - [`PqSigner::sign`] is deterministic per key and message. leanSPHINCS signing is deterministic upstream, and
   SLH-DSA, ML-DSA and FAEST use their deterministic (not hedged) variants. FN-DSA draws its signing randomness from
   `SHAKE256("base-pq/falcon512/sign" || signing_key || message)` and P-521 its nonce from
   `SHAKE256("base-pq/p521/sign" || secret_scalar || message)`, so each message gets its own nonce and repeating
   a message repeats the signature. P-521 signatures are normalized to low `s`.
+- [`PqSigner::sign_namespaced`] (native `std` only) signs `union_unique(namespace, message)`, the varint
+  length of `namespace`, `namespace`, then `message`, as a pure, empty-context signature that Commonware's
+  verifiers accept, for ML-DSA, FN-DSA and the SLH-DSA-128 sets. ML-DSA and FN-DSA sign with Commonware,
+  whose keys are the same `ξ` and the 32-byte seed FN-DSA key generation draws from its random source, so
+  they have the same public keys as above; SLH-DSA signs those bytes with `mach205` or `slh-dsa`.
+  [`PqScheme::verify_namespaced`] verifies them with Commonware.
 - [`PqSigner`] never prints its secret material: its `Debug` output shows only the scheme and address.
 
 ## Public key registry
@@ -109,7 +120,7 @@ by a one-time leaf of an in-memory SHA-256 tree, costing hashes only.
 ## Consensus p2p identity and transport primitives
 
 [`PqPeerIdentity`], [`PqPeerBundle`], [`MlKem768`] and [`PqFrameCipher`] (native `std` only) are the
-cryptography of the `/base/pq-transport/1` connection upgrade (`docs/pq/SPEC.md`, section 7.2), which
+cryptography of the `/base/pq-transport/2` connection upgrade (`docs/pq/SPEC.md`, section 7.2), which
 `base-consensus-gossip` runs over libp2p:
 
 - [`PqPeerIdentity::new`] wraps a root key that either signs each handshake directly (any scheme that
@@ -120,14 +131,18 @@ cryptography of the `/base/pq-transport/1` connection upgrade (`docs/pq/SPEC.md`
   Falcon-512, `0x01 || root_pk(897) || sig(666)`), and `0x10 || EpochSignature::encode(..)` for an epoch
   identity, whose root certifies [`RotatingEpochSigner`] epochs under [`EpochCertificate::P2P_DOMAIN`], so a
   handshake costs one leaf signature instead of a slow root signature. An epoch that expired while the node was idle is
-  rebuilt synchronously before signing.
+  rebuilt synchronously before signing. Under ML-DSA, FN-DSA and the SLH-DSA-128 sets
+  ([`PqPeerIdentity::signs_namespaced`]) a direct `sig` covers
+  `union_unique("base:pq-transport:v2", message)` ([`PqPeerIdentity::SIGNATURE_NAMESPACE`]) and is verified
+  with Commonware; a leanSPHINCS direct `sig` covers the raw message.
 - [`PqLeafRateLimit`] is a token bucket (burst 32, 8 per second) that the responder spends one token of per
   epoch-signed handshake, so a connection flood cannot claim leaves faster than the next epoch is built.
 - [`PqPeerBundle::decode`] splits a bundle at its exact lengths; [`PqPeerBundle::node_id`] is the claimed
   identity, authentic only once [`PqPeerBundle::verify`] holds (an epoch bundle also needs its certificate
   for the chain id and covering the current time).
-- [`MlKem768`] wraps `aws-lc-rs` ML-KEM-768 (encapsulation key 1,184 bytes, ciphertext 1,088 bytes, shared
-  secret 32 bytes); decapsulation keys never leave memory.
+- [`MlKem768`] wraps Commonware's aws-lc-backed ML-KEM-768 (encapsulation key 1,184 bytes, ciphertext 1,088
+  bytes, shared secret 32 bytes), with randomness from the OS; a decapsulation key never leaves memory and
+  decapsulates one ciphertext. A test checks interoperability with `aws-lc-rs` ML-KEM-768 in both directions.
 - [`PqFrameCipher::derive_pair`] derives the `i2r` and `r2i` `ChaCha20-Poly1305` keys and 4-byte IV prefixes
   with `HKDF-SHA256(salt = th, ikm = shared_secret)`. Each direction numbers its frames from zero in the
   nonce `iv_prefix || seq(8 BE)`, so a dropped, replayed, reordered or reflected frame fails to open, and it

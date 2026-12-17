@@ -490,7 +490,15 @@ p521 = { version = "0.13", default-features = false }
 fips205 = { version = "0.5", default-features = false }
 slh-dsa = { version = "0.2", default-features = false }
 fips204 = { version = "0.5", default-features = false }
-faest = { version = "0.3.0", default-features = false }
+# shortcut: unreleased Commonware PQ crates pinned to monorepo main; move to crates.io when released
+commonware-codec = { git = "https://github.com/commonwarexyz/monorepo", rev = "4c4c75f70ee38ed7ce99fe107b3752af7eabbd1f", default-features = false }
+commonware-utils = { git = "https://github.com/commonwarexyz/monorepo", rev = "4c4c75f70ee38ed7ce99fe107b3752af7eabbd1f", default-features = false }
+commonware-cryptography = { git = "https://github.com/commonwarexyz/monorepo", rev = "4c4c75f70ee38ed7ce99fe107b3752af7eabbd1f", default-features = false }
+commonware-cryptography-faest = { git = "https://github.com/commonwarexyz/monorepo", rev = "4c4c75f70ee38ed7ce99fe107b3752af7eabbd1f", default-features = false }
+commonware-cryptography-ml-kem = { git = "https://github.com/commonwarexyz/monorepo", rev = "4c4c75f70ee38ed7ce99fe107b3752af7eabbd1f", default-features = false }
+commonware-cryptography-ml-dsa = { git = "https://github.com/commonwarexyz/monorepo", rev = "4c4c75f70ee38ed7ce99fe107b3752af7eabbd1f", default-features = false }
+commonware-cryptography-fn-dsa = { git = "https://github.com/commonwarexyz/monorepo", rev = "4c4c75f70ee38ed7ce99fe107b3752af7eabbd1f", default-features = false }
+commonware-cryptography-slh-dsa = { git = "https://github.com/commonwarexyz/monorepo", rev = "4c4c75f70ee38ed7ce99fe107b3752af7eabbd1f", default-features = false }
 mach205 = { git = "https://github.com/BrianBland/mach205", rev = "b2c2cb1405bcd94a61e5edd50cfe6cf2e09225e0", default-features = false }
 blake3 = "1.8"
 getrandom = "0.4"

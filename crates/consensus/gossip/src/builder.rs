@@ -49,7 +49,7 @@ pub struct GossipDriverBuilder {
     reuse_listener_port: bool,
     /// Trusted peer addresses, each with a `/p2p/<peer-id>` component.
     trusted_peers: Vec<Multiaddr>,
-    /// `/base/pq-transport/1` settings; plain Noise when unset.
+    /// `/base/pq-transport/2` settings; plain Noise when unset.
     pq_transport: Option<PqTransportConfig>,
 }
 
@@ -82,7 +82,7 @@ impl GossipDriverBuilder {
         }
     }
 
-    /// Secures connections with `/base/pq-transport/1` (`docs/pq/SPEC.md`, section 7.2) when set,
+    /// Secures connections with `/base/pq-transport/2` (`docs/pq/SPEC.md`, section 7.2) when set,
     /// and with plain Noise otherwise.
     pub fn with_pq_transport(mut self, pq_transport: Option<PqTransportConfig>) -> Self {
         self.pq_transport = pq_transport;
@@ -294,7 +294,7 @@ impl GossipDriverBuilder {
                     scheme = ?pq_transport.identity.scheme(),
                     node_id = %pq_transport.identity.node_id(),
                     required = pq_transport.required,
-                    "Securing connections with /base/pq-transport/1"
+                    "Securing connections with /base/pq-transport/2"
                 );
                 build_swarm!(|i: &Keypair| PqSecurityUpgrade::new(
                     i,

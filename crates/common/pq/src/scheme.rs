@@ -1,10 +1,28 @@
 use alloy_primitives::{Address, B256, Keccak256, address, hex};
 #[cfg(all(feature = "std", not(target_family = "wasm")))]
-use aws_lc_rs::{
-    signature::{ECDSA_P521_SHA512_FIXED, UnparsedPublicKey},
-    unstable::signature::{ML_DSA_44, ML_DSA_65, ML_DSA_87},
+use aws_lc_rs::signature::{
+    ECDSA_P521_SHA512_FIXED, ML_DSA_44, ML_DSA_65, ML_DSA_87, UnparsedPublicKey,
 };
-use faest::{FAEST128fVerificationKey, FAEST128sVerificationKey, SignatureRef, Verifier as _};
+use commonware_codec::{Copying, DecodeExt as _};
+#[cfg(all(feature = "std", not(target_family = "wasm")))]
+use commonware_cryptography::PublicKey as CommonwarePublicKey;
+use commonware_cryptography::Verifier as CommonwareVerifier;
+use commonware_cryptography_faest::{
+    Faest128f, Faest128s, PublicKey as FaestPublicKey, Signature as FaestSignature,
+    Variant as FaestVariant,
+};
+#[cfg(all(feature = "std", not(target_family = "wasm")))]
+use commonware_cryptography_fn_dsa::{FnDsa512, PublicKey as FnDsaPublicKey};
+#[cfg(all(feature = "std", not(target_family = "wasm")))]
+use commonware_cryptography_ml_dsa::{
+    MlDsa44 as CommonwareMlDsa44, MlDsa65 as CommonwareMlDsa65, MlDsa87 as CommonwareMlDsa87,
+    PublicKey as MlDsaPublicKey,
+};
+#[cfg(all(feature = "std", not(target_family = "wasm")))]
+use commonware_cryptography_slh_dsa::{
+    PublicKey as SlhDsaPublicKey, SlhDsaSha2_128f, SlhDsaSha2_128s, SlhDsaShake128f,
+    SlhDsaShake128s,
+};
 #[cfg(any(test, not(all(feature = "std", not(target_family = "wasm")))))]
 use fips204::traits::{SerDes, Verifier as MlDsaVerifier};
 use fips204::{ml_dsa_44, ml_dsa_65, ml_dsa_87};
@@ -40,8 +58,8 @@ const _: () = assert!(
 );
 /// Both FAEST-128 sets: the 16-byte AES input and its 16-byte output.
 const FAEST_128_PUBLIC_KEY_LEN: usize = 32;
-const FAEST_128S_SIGNATURE_LEN: usize = 4506;
-const FAEST_128F_SIGNATURE_LEN: usize = 5924;
+const FAEST_128S_SIGNATURE_LEN: usize = 4066;
+const FAEST_128F_SIGNATURE_LEN: usize = 5170;
 /// SEC1 compressed point: a `0x02`/`0x03` tag and the 66-byte x coordinate.
 const P521_PUBLIC_KEY_LEN: usize = 67;
 /// Fixed-size `r || s`, 66 bytes each.
@@ -81,13 +99,20 @@ pub enum PqScheme {
     SlhDsaShake128s,
     /// SLH-DSA-SHAKE-128f (FIPS 205), pure signing with an empty context.
     SlhDsaShake128f,
-    /// FAEST-128s (NIST additional signatures round 2), signing the raw 32-byte message.
+    /// FAEST-128s v3 (NIST additional signatures round 3) under Base's FAEST profile: it signs
+    /// [`Self::FAEST_NAMESPACE`] and the message as `union_unique(namespace, message)`.
     Faest128s,
-    /// FAEST-128f (NIST additional signatures round 2), signing the raw 32-byte message.
+    /// FAEST-128f v3 (NIST additional signatures round 3) under Base's FAEST profile, like
+    /// [`Self::Faest128s`].
     Faest128f,
 }
 
 impl PqScheme {
+    /// Namespace of every FAEST signature: Base's FAEST v3 profile signs
+    /// `commonware_utils::union_unique(FAEST_NAMESPACE, message) = 0x00 || message` (a zero-length
+    /// varint prefix), Commonware's encoding with an empty namespace.
+    pub const FAEST_NAMESPACE: &'static [u8] = b"";
+
     /// Every supported scheme, in the order of their wire ids.
     pub const ALL: [Self; 12] = [
         Self::Falcon512,
@@ -264,11 +289,72 @@ impl PqScheme {
             Self::MlDsa44 | Self::MlDsa65 | Self::MlDsa87 => {
                 self.verify_ml_dsa(public_key, message, signature)
             }
-            Self::Faest128s => FAEST128sVerificationKey::try_from(public_key)
-                .is_ok_and(|key| key.verify(message, &SignatureRef::from(signature)).is_ok()),
-            Self::Faest128f => FAEST128fVerificationKey::try_from(public_key)
-                .is_ok_and(|key| key.verify(message, &SignatureRef::from(signature)).is_ok()),
+            Self::Faest128s => Self::verify_faest::<Faest128s>(public_key, message, signature),
+            Self::Faest128f => Self::verify_faest::<Faest128f>(public_key, message, signature),
         }
+    }
+
+    /// Verifies a [`crate::PqSigner::sign_namespaced`] signature with Commonware: a pure,
+    /// empty-context signature over `union_unique(namespace, message)` under ML-DSA, FN-DSA or an
+    /// SLH-DSA-128 set. False for every other scheme, a wrong length, or a bad signature. Never
+    /// panics on any input.
+    #[cfg(all(feature = "std", not(target_family = "wasm")))]
+    pub fn verify_namespaced(
+        self,
+        public_key: &[u8],
+        namespace: &[u8],
+        message: &[u8],
+        signature: &[u8],
+    ) -> bool {
+        if public_key.len() != self.public_key_len() || signature.len() != self.signature_len() {
+            return false;
+        }
+        let args = (public_key, namespace, message, signature);
+        match self {
+            Self::Falcon512 => Self::verify_commonware::<FnDsaPublicKey<FnDsa512>>(args),
+            Self::MlDsa44 => Self::verify_commonware::<MlDsaPublicKey<CommonwareMlDsa44>>(args),
+            Self::MlDsa65 => Self::verify_commonware::<MlDsaPublicKey<CommonwareMlDsa65>>(args),
+            Self::MlDsa87 => Self::verify_commonware::<MlDsaPublicKey<CommonwareMlDsa87>>(args),
+            Self::SlhDsaSha2128s => {
+                Self::verify_commonware::<SlhDsaPublicKey<SlhDsaSha2_128s>>(args)
+            }
+            Self::SlhDsaSha2128f => {
+                Self::verify_commonware::<SlhDsaPublicKey<SlhDsaSha2_128f>>(args)
+            }
+            Self::SlhDsaShake128s => {
+                Self::verify_commonware::<SlhDsaPublicKey<SlhDsaShake128s>>(args)
+            }
+            Self::SlhDsaShake128f => {
+                Self::verify_commonware::<SlhDsaPublicKey<SlhDsaShake128f>>(args)
+            }
+            _ => false,
+        }
+    }
+
+    /// Decodes a Commonware public key and signature from their raw standard encodings and
+    /// verifies `(namespace, message)`.
+    #[cfg(all(feature = "std", not(target_family = "wasm")))]
+    fn verify_commonware<K: CommonwarePublicKey>(
+        (public_key, namespace, message, signature): (&[u8], &[u8], &[u8], &[u8]),
+    ) -> bool {
+        let (Ok(public_key), Ok(signature)) = (
+            K::decode(Copying(public_key)),
+            <K as CommonwareVerifier>::Signature::decode(Copying(signature)),
+        ) else {
+            return false;
+        };
+        public_key.verify(namespace, message, &signature)
+    }
+
+    /// FAEST v3 verification under Base's profile ([`Self::FAEST_NAMESPACE`]).
+    fn verify_faest<V: FaestVariant>(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+        let (Ok(public_key), Ok(signature)) = (
+            FaestPublicKey::<V>::decode(Copying(public_key)),
+            FaestSignature::<V>::decode(Copying(signature)),
+        ) else {
+            return false;
+        };
+        public_key.verify(Self::FAEST_NAMESPACE, message, &signature)
     }
 
     /// Pure SLH-DSA verification with an empty context.
@@ -462,8 +548,8 @@ mod tests {
             (PqScheme::SlhDsaSha2128f, 32, 17088),
             (PqScheme::SlhDsaShake128s, 32, 7856),
             (PqScheme::SlhDsaShake128f, 32, 17088),
-            (PqScheme::Faest128s, 32, 4506),
-            (PqScheme::Faest128f, 32, 5924),
+            (PqScheme::Faest128s, 32, 4066),
+            (PqScheme::Faest128f, 32, 5170),
         ] {
             assert_eq!(scheme.public_key_len(), public_key_len, "{scheme:?}");
             assert_eq!(scheme.signature_len(), signature_len, "{scheme:?}");

@@ -41,7 +41,7 @@ In short, the types are as follows:
 
 [`PqEnrLocator`] is the optional `"pq"` ENR entry, `scheme_id(1) || PqNodeId(32)`, with which a node
 advertises its post-quantum consensus p2p identity (`docs/pq/SPEC.md`, section 7.2). It is a hint signed
-only by the ENR's secp256k1 key; `/base/pq-transport/1` verifies it. [`PqEnrLocator::from_enr`] returns
+only by the ENR's secp256k1 key; `/base/pq-transport/2` verifies it. [`PqEnrLocator::from_enr`] returns
 `Ok(None)` without the entry and rejects other lengths and schemes that cannot identify peers (P-521).
 A node with a post-quantum identity never dials an ENR whose entry is malformed.
 

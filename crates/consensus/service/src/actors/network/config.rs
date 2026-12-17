@@ -57,7 +57,7 @@ pub struct NetworkConfig {
     pub rollup_config: RollupConfig,
     /// A signer for gossip payloads.
     pub gossip_signer: Option<BlockSigner>,
-    /// `/base/pq-transport/1` settings (`docs/pq/SPEC.md`, section 7.2); plain Noise when unset.
+    /// `/base/pq-transport/2` settings (`docs/pq/SPEC.md`, section 7.2); plain Noise when unset.
     /// The matching `"pq"` ENR entry is [`LocalNode::pq_locator`] of `discovery_address`.
     pub pq_transport: Option<PqTransportConfig>,
 }

@@ -1,10 +1,22 @@
 use std::fmt;
+#[cfg(not(target_family = "wasm"))]
+use std::sync::OnceLock;
 
 use alloy_primitives::{Address, B256};
-use faest::{
-    ByteEncoding, FAEST128fSignature, FAEST128fSigningKey, FAEST128sSignature, FAEST128sSigningKey,
-    Keypair as _, Signer as _,
+use commonware_codec::{Copying, DecodeExt as _};
+use commonware_cryptography::Signer as _;
+use commonware_cryptography_faest::{
+    Faest128f, Faest128s, PrivateKey as FaestPrivateKey, Variant as FaestVariant,
 };
+#[cfg(not(target_family = "wasm"))]
+use commonware_cryptography_fn_dsa::{FnDsa512, PrivateKey as FnDsaPrivateKey};
+#[cfg(not(target_family = "wasm"))]
+use commonware_cryptography_ml_dsa::{
+    MlDsa44 as CommonwareMlDsa44, MlDsa65 as CommonwareMlDsa65, MlDsa87 as CommonwareMlDsa87,
+    PrivateKey as MlDsaPrivateKey,
+};
+#[cfg(not(target_family = "wasm"))]
+use commonware_utils::union_unique;
 use fips204::{
     ml_dsa_44, ml_dsa_65, ml_dsa_87,
     traits::{KeyGen, SerDes, Signer as MlDsaSigner},
@@ -16,6 +28,8 @@ use fn_dsa::{
 use p521::ecdsa::{
     SigningKey as P521SigningKey, VerifyingKey as P521VerifyingKey, signature::RandomizedSigner,
 };
+#[cfg(not(feature = "mach205"))]
+use slh_dsa::signature::Keypair as _;
 use slh_dsa::{
     ParameterSet, Sha2_128f, Sha2_128s, Shake128f, Shake128s, SigningKey as SlhDsaSigningKey,
 };
@@ -51,6 +65,10 @@ const SLH_DSA_128F_CACHE_DEPTH: usize = 5;
 #[cfg(feature = "mach205")]
 type Mach205Sign = Box<dyn Fn(&[u8]) -> Vec<u8> + Send + Sync>;
 
+/// Commonware signing of `(namespace, message)` with a key it expanded from its 32-byte seed.
+#[cfg(not(target_family = "wasm"))]
+type CommonwareSign = Box<dyn Fn(&[u8], &[u8]) -> Vec<u8> + Send + Sync>;
+
 /// A local signing key (behind the `std` feature).
 ///
 /// The secret material is never printed: `Debug` shows only the scheme and public key.
@@ -66,6 +84,14 @@ pub struct PqSigner {
     /// persistent thread pool with a cached hypertree from [`Self::from_seed_with_threads`].
     #[cfg(feature = "mach205")]
     mach205: Option<Mach205Sign>,
+    /// ML-DSA and FN-DSA only: the Commonware private key encoding behind
+    /// [`Self::sign_namespaced`], the FIPS 204 seed `ξ` or the 32-byte FN-DSA key generation
+    /// seed. Both derive the same public key as [`Self::public_key`].
+    #[cfg(not(target_family = "wasm"))]
+    commonware_seed: Option<[u8; 32]>,
+    /// The Commonware key expanded from `commonware_seed` on first use.
+    #[cfg(not(target_family = "wasm"))]
+    commonware: OnceLock<CommonwareSign>,
 }
 
 impl PqSigner {
@@ -91,8 +117,14 @@ impl PqSigner {
     }
 
     fn from_seed_inner(scheme: PqScheme, seed: [u8; 32], sign_threads: Option<usize>) -> Self {
+        let mut commonware_seed = None;
         let (secret, public_key) = match scheme {
             PqScheme::Falcon512 => {
+                // fn-dsa key generation draws one 32-byte seed from its random source and expands
+                // it deterministically; Commonware's FN-DSA key is that seed.
+                let mut keygen_seed = [0; 32];
+                ShakeRng::new(&[FALCON512_KEYGEN_TAG, &seed]).fill_bytes(&mut keygen_seed);
+                commonware_seed = Some(keygen_seed);
                 let mut secret = vec![0; sign_key_size(FN_DSA_LOGN_512)];
                 let mut public_key = vec![0; scheme.public_key_len()];
                 KeyPairGenerator512::default().keygen(
@@ -119,28 +151,40 @@ impl PqSigner {
                     P521VerifyingKey::from(&key).to_encoded_point(true).as_bytes().to_vec(),
                 )
             }
-            PqScheme::MlDsa44 => Self::ml_dsa_keygen::<ml_dsa_44::KG>(ML_DSA_44_KEYGEN_TAG, &seed),
-            PqScheme::MlDsa65 => Self::ml_dsa_keygen::<ml_dsa_65::KG>(ML_DSA_65_KEYGEN_TAG, &seed),
-            PqScheme::MlDsa87 => Self::ml_dsa_keygen::<ml_dsa_87::KG>(ML_DSA_87_KEYGEN_TAG, &seed),
+            PqScheme::MlDsa44 | PqScheme::MlDsa65 | PqScheme::MlDsa87 => {
+                let tag = match scheme {
+                    PqScheme::MlDsa44 => ML_DSA_44_KEYGEN_TAG,
+                    PqScheme::MlDsa65 => ML_DSA_65_KEYGEN_TAG,
+                    _ => ML_DSA_87_KEYGEN_TAG,
+                };
+                let mut xi = [0; 32];
+                ShakeRng::new(&[tag, &seed]).fill_bytes(&mut xi);
+                commonware_seed = Some(xi);
+                match scheme {
+                    PqScheme::MlDsa44 => Self::ml_dsa_keygen::<ml_dsa_44::KG>(&xi),
+                    PqScheme::MlDsa65 => Self::ml_dsa_keygen::<ml_dsa_65::KG>(&xi),
+                    _ => Self::ml_dsa_keygen::<ml_dsa_87::KG>(&xi),
+                }
+            }
             PqScheme::Faest128s => {
-                let secret = Self::faest_secret(FAEST_128S_KEYGEN_TAG, &seed);
-                let key = FAEST128sSigningKey::try_from(secret.as_slice())
-                    .expect("key generation draws a valid FAEST key");
-                (secret.to_vec(), key.verifying_key().to_vec())
+                Self::faest_keygen::<Faest128s>(&Self::faest_secret(FAEST_128S_KEYGEN_TAG, &seed))
             }
             PqScheme::Faest128f => {
-                let secret = Self::faest_secret(FAEST_128F_KEYGEN_TAG, &seed);
-                let key = FAEST128fSigningKey::try_from(secret.as_slice())
-                    .expect("key generation draws a valid FAEST key");
-                (secret.to_vec(), key.verifying_key().to_vec())
+                Self::faest_keygen::<Faest128f>(&Self::faest_secret(FAEST_128F_KEYGEN_TAG, &seed))
             }
         };
+        #[cfg(target_family = "wasm")]
+        let _ = commonware_seed;
         Self {
             scheme,
             secret,
             public_key,
             #[cfg(feature = "mach205")]
             mach205: None,
+            #[cfg(not(target_family = "wasm"))]
+            commonware_seed,
+            #[cfg(not(target_family = "wasm"))]
+            commonware: OnceLock::new(),
         }
     }
 
@@ -162,7 +206,14 @@ impl PqSigner {
         {
             let (secret, public_key, sign) =
                 Self::mach205_keygen(scheme, sk_seed, sk_prf, pk_seed, sign_threads);
-            Self { scheme, secret, public_key, mach205: Some(sign) }
+            Self {
+                scheme,
+                secret,
+                public_key,
+                mach205: Some(sign),
+                commonware_seed: None,
+                commonware: OnceLock::new(),
+            }
         }
         #[cfg(not(feature = "mach205"))]
         {
@@ -180,7 +231,15 @@ impl PqSigner {
                 }
                 _ => Self::slh_dsa_keygen::<Shake128f>(&sk_seed, &sk_prf, &pk_seed),
             };
-            Self { scheme, secret, public_key }
+            Self {
+                scheme,
+                secret,
+                public_key,
+                #[cfg(not(target_family = "wasm"))]
+                commonware_seed: None,
+                #[cfg(not(target_family = "wasm"))]
+                commonware: OnceLock::new(),
+            }
         }
     }
 
@@ -296,8 +355,8 @@ impl PqSigner {
     }
 
     /// ML-DSA key generation from the 32-byte seed `ξ` (FIPS 204 Algorithm 6), drawn from the
-    /// scheme's tagged SHAKE256 stream of `seed`.
-    fn ml_dsa_keygen<K>(tag: &[u8], seed: &[u8; 32]) -> (Vec<u8>, Vec<u8>)
+    /// scheme's tagged SHAKE256 stream of the signer's seed.
+    fn ml_dsa_keygen<K>(xi: &[u8; 32]) -> (Vec<u8>, Vec<u8>)
     where
         K: KeyGen,
         K::PublicKey: SerDes,
@@ -305,14 +364,21 @@ impl PqSigner {
         <K::PublicKey as SerDes>::ByteArray: AsRef<[u8]>,
         <K::PrivateKey as SerDes>::ByteArray: AsRef<[u8]>,
     {
-        let mut xi = [0; 32];
-        ShakeRng::new(&[tag, seed]).fill_bytes(&mut xi);
-        let (public_key, secret) = K::keygen_from_seed(&xi);
+        let (public_key, secret) = K::keygen_from_seed(xi);
         (secret.into_bytes().as_ref().to_vec(), public_key.into_bytes().as_ref().to_vec())
     }
 
-    /// FAEST key generation, drawing like the `faest` crate's own: the 16-byte AES key until its
-    /// first byte's two low bits are not both set (FAEST requires it), then the 16-byte AES input.
+    /// The FAEST private key `secret` and the public key `owf_input || AES(owf_key, owf_input)` it
+    /// derives.
+    fn faest_keygen<V: FaestVariant>(secret: &[u8; 32]) -> (Vec<u8>, Vec<u8>) {
+        let key = FaestPrivateKey::<V>::decode(Copying(secret))
+            .expect("key generation draws a valid FAEST key");
+        (secret.to_vec(), key.public_key().as_ref().to_vec())
+    }
+
+    /// FAEST key generation: the 16-byte AES key until its first byte's two low bits are not both
+    /// set (FAEST requires it), then the 16-byte AES input. The secret key is
+    /// `owf_input || owf_key`.
     fn faest_secret(tag: &[u8], seed: &[u8; 32]) -> [u8; 32] {
         let mut rng = ShakeRng::new(&[tag, seed]);
         let mut owf_key = [0; 16];
@@ -366,10 +432,10 @@ impl PqSigner {
                     self.secret.as_slice().try_into().expect("a leanSPHINCS secret is 32 bytes");
                 lean_sphincs::sign(secret, &message.0).to_bytes().to_vec()
             }
-            PqScheme::SlhDsaSha2128s => self.sign_slh_dsa::<Sha2_128s>(message),
-            PqScheme::SlhDsaSha2128f => self.sign_slh_dsa::<Sha2_128f>(message),
-            PqScheme::SlhDsaShake128s => self.sign_slh_dsa::<Shake128s>(message),
-            PqScheme::SlhDsaShake128f => self.sign_slh_dsa::<Shake128f>(message),
+            PqScheme::SlhDsaSha2128s
+            | PqScheme::SlhDsaSha2128f
+            | PqScheme::SlhDsaShake128s
+            | PqScheme::SlhDsaShake128f => self.sign_slh_dsa(message.as_slice()),
             PqScheme::P521 => {
                 let signature = P521SigningKey::from_slice(&self.secret)
                     .expect("the secret scalar was produced by key generation")
@@ -382,35 +448,83 @@ impl PqSigner {
             PqScheme::MlDsa44 => self.sign_ml_dsa::<ml_dsa_44::PrivateKey>(message.as_slice()),
             PqScheme::MlDsa65 => self.sign_ml_dsa::<ml_dsa_65::PrivateKey>(message.as_slice()),
             PqScheme::MlDsa87 => self.sign_ml_dsa::<ml_dsa_87::PrivateKey>(message.as_slice()),
-            PqScheme::Faest128s => {
-                let signature: FAEST128sSignature =
-                    FAEST128sSigningKey::try_from(self.secret.as_slice())
-                        .expect("the secret key was produced by key generation")
-                        .sign(message.as_slice());
-                signature.as_ref().to_vec()
+            PqScheme::Faest128s => self.sign_faest::<Faest128s>(message.as_slice()),
+            PqScheme::Faest128f => self.sign_faest::<Faest128f>(message.as_slice()),
+        }
+    }
+
+    /// Signs `message` under `namespace` the way Commonware's verifiers expect: a pure, empty-context
+    /// FIPS 204/205 or FN-DSA signature over `union_unique(namespace, message)`, the varint length
+    /// of `namespace`, `namespace`, then `message`. Commonware signs ML-DSA and FN-DSA; the SLH-DSA
+    /// sets sign those bytes with `mach205` or `slh-dsa`, which Commonware's SLH-DSA verifier
+    /// accepts. `None` for every other scheme. Deterministic per key, namespace and message.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn sign_namespaced(&self, namespace: &[u8], message: &[u8]) -> Option<Vec<u8>> {
+        match self.scheme {
+            PqScheme::Falcon512 | PqScheme::MlDsa44 | PqScheme::MlDsa65 | PqScheme::MlDsa87 => {
+                let sign = self.commonware.get_or_init(|| self.commonware_signer());
+                Some(sign(namespace, message))
             }
-            PqScheme::Faest128f => {
-                let signature: FAEST128fSignature =
-                    FAEST128fSigningKey::try_from(self.secret.as_slice())
-                        .expect("the secret key was produced by key generation")
-                        .sign(message.as_slice());
-                signature.as_ref().to_vec()
+            PqScheme::SlhDsaSha2128s
+            | PqScheme::SlhDsaSha2128f
+            | PqScheme::SlhDsaShake128s
+            | PqScheme::SlhDsaShake128f => {
+                Some(self.sign_slh_dsa(&union_unique(namespace, message)))
             }
+            _ => None,
+        }
+    }
+
+    /// Expands the Commonware ML-DSA or FN-DSA key from `commonware_seed`.
+    #[cfg(not(target_family = "wasm"))]
+    fn commonware_signer(&self) -> CommonwareSign {
+        fn signer<K>(seed: &[u8; 32]) -> CommonwareSign
+        where
+            K: commonware_cryptography::Signer + commonware_codec::DecodeExt<()> + 'static,
+        {
+            let key = K::decode(Copying(seed)).expect("any 32-byte seed is a valid private key");
+            Box::new(move |namespace, message| key.sign(namespace, message).as_ref().to_vec())
+        }
+
+        let seed = self.commonware_seed.as_ref().expect("ML-DSA and FN-DSA keys keep their seed");
+        match self.scheme {
+            PqScheme::Falcon512 => signer::<FnDsaPrivateKey<FnDsa512>>(seed),
+            PqScheme::MlDsa44 => signer::<MlDsaPrivateKey<CommonwareMlDsa44>>(seed),
+            PqScheme::MlDsa65 => signer::<MlDsaPrivateKey<CommonwareMlDsa65>>(seed),
+            _ => signer::<MlDsaPrivateKey<CommonwareMlDsa87>>(seed),
         }
     }
 
     /// Pure, deterministic (`opt_rand = PK.seed`) SLH-DSA signing with an empty context.
-    fn sign_slh_dsa<P: ParameterSet>(&self, message: &B256) -> Vec<u8> {
+    fn sign_slh_dsa(&self, message: &[u8]) -> Vec<u8> {
         #[cfg(feature = "mach205")]
         if let Some(sign) = &self.mach205 {
-            return sign(message.as_slice());
+            return sign(message);
         }
-        SlhDsaSigningKey::<P>::try_from(self.secret.as_slice())
+        match self.scheme {
+            PqScheme::SlhDsaSha2128s => Self::slh_dsa_sign::<Sha2_128s>(&self.secret, message),
+            PqScheme::SlhDsaSha2128f => Self::slh_dsa_sign::<Sha2_128f>(&self.secret, message),
+            PqScheme::SlhDsaShake128s => Self::slh_dsa_sign::<Shake128s>(&self.secret, message),
+            _ => Self::slh_dsa_sign::<Shake128f>(&self.secret, message),
+        }
+    }
+
+    fn slh_dsa_sign<P: ParameterSet>(secret: &[u8], message: &[u8]) -> Vec<u8> {
+        SlhDsaSigningKey::<P>::try_from(secret)
             .expect("the private key was produced by key generation")
             // `None` selects deterministic (not hedged) signing.
-            .try_sign_with_context(message.as_slice(), &[], None)
+            .try_sign_with_context(message, &[], None)
             .expect("an empty context is valid")
             .to_bytes()
+            .to_vec()
+    }
+
+    /// Deterministic FAEST v3 signing under Base's profile ([`PqScheme::FAEST_NAMESPACE`]).
+    fn sign_faest<V: FaestVariant>(&self, message: &[u8]) -> Vec<u8> {
+        FaestPrivateKey::<V>::decode(Copying(&self.secret))
+            .expect("the secret key was produced by key generation")
+            .sign(PqScheme::FAEST_NAMESPACE, message)
+            .as_ref()
             .to_vec()
     }
 
@@ -494,6 +608,8 @@ impl RngCore for ShakeRng {
 #[cfg(test)]
 mod tests {
     use alloy_primitives::{hex, keccak256};
+    #[cfg(feature = "mach205")]
+    use slh_dsa::signature::Keypair as _;
 
     use super::*;
 
@@ -663,28 +779,59 @@ mod tests {
         }
     }
 
-    /// Regression vector: the `faest` crate's own tests check the NIST submission known answers,
-    /// and this pins the key derivation from a seed and the deterministic signature, so a change
-    /// in either (or in the crate's output) fails here.
+    /// FAEST v3 key expansion matches the reference: the secret key of Commonware's FAEST-128s/f
+    /// known answers (`cryptography/faest/src/test_vectors/faest_128{s,f}.txt` at monorepo rev
+    /// `4c4c75f70ee38ed7ce99fe107b3752af7eabbd1f`; secret key, then public key, per set) derives
+    /// its public key. Commonware's own tests check the reference signatures.
     #[test]
-    fn faest_signatures_are_deterministic_and_pinned() {
+    fn faest_keys_match_the_v3_known_answers() {
+        let vectors: Vec<_> = include_str!("../testdata/faest_128_v3_known_answer.hex")
+            .lines()
+            .map(|line| <[u8; 32]>::try_from(hex::decode(line).unwrap()).unwrap())
+            .collect();
+        let (secret, public_key) = PqSigner::faest_keygen::<Faest128s>(&vectors[0]);
+        assert_eq!((secret.as_slice(), public_key.as_slice()), (&vectors[0][..], &vectors[1][..]));
+        let (secret, public_key) = PqSigner::faest_keygen::<Faest128f>(&vectors[2]);
+        assert_eq!((secret.as_slice(), public_key.as_slice()), (&vectors[2][..], &vectors[3][..]));
+    }
+
+    /// Base's FAEST signatures are Commonware's under the empty namespace: Commonware's signer
+    /// gives the same bytes and its verifier accepts them; the key derivation from a seed (the
+    /// same keys as FAEST v2) and the deterministic signature are pinned.
+    #[test]
+    fn faest_signatures_follow_the_base_profile_and_are_pinned() {
+        use commonware_cryptography::Verifier as _;
+
+        fn check<V: FaestVariant>(signer: &PqSigner, message: &B256, signature: &[u8]) {
+            let key = FaestPrivateKey::<V>::decode(Copying(&signer.secret)).unwrap();
+            let expected = key.sign(b"", message.as_slice());
+            assert_eq!(expected.as_ref(), signature);
+            assert!(key.public_key().verify(b"", message.as_slice(), &expected));
+            assert!(!key.public_key().verify(b"base", message.as_slice(), &expected));
+        }
+
         let message = B256::repeat_byte(0xcd);
         for (scheme, public_key, signature_hash) in [
             (
                 PqScheme::Faest128s,
                 hex!("a3f6976e276b5c91be1248c4721a5ebc3cce2ece626479c6b1186b7e33ca4588"),
-                hex!("4182655445510d9e5294de44ab2b821f89a525d47f853d5465d684a377a19e61"),
+                hex!("bc8ff512a22e3f01e0553d3135d55bf8080f4ec09266fbd238566660b9ba1327"),
             ),
             (
                 PqScheme::Faest128f,
                 hex!("9ec24e2608ff268320bff31b1a1f2143b5ee803b398709650911669e494691bb"),
-                hex!("3efbf5ae6dbeb8b0b1072042a596c925d6135448e4ffd14ddb88c75b9e141c15"),
+                hex!("b4c3e4656fa14c4fe94e79c2c9801b21016e1b59a0a01d56e219393e821898c4"),
             ),
         ] {
             let signer = PqSigner::from_seed(scheme, SEED);
             assert_eq!(signer.public_key(), public_key, "{scheme:?}");
             let signature = signer.sign(&message);
             assert_eq!(signature, signer.sign(&message), "{scheme:?}");
+            if scheme == PqScheme::Faest128s {
+                check::<Faest128s>(&signer, &message, &signature);
+            } else {
+                check::<Faest128f>(&signer, &message, &signature);
+            }
             assert_eq!(keccak256(&signature), signature_hash, "{scheme:?}");
         }
     }

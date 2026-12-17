@@ -4,16 +4,21 @@ use alloy_primitives::B256;
 use aws_lc_rs::{
     aead::{Aad, CHACHA20_POLY1305, LessSafeKey, NONCE_LEN, Nonce, UnboundKey},
     hkdf::{HKDF_SHA256, KeyType, Salt},
-    kem::{Ciphertext, DecapsulationKey, EncapsulationKey, ML_KEM_768},
 };
+use commonware_codec::{Copying, DecodeExt as _};
+use commonware_cryptography::Kem as _;
+use commonware_cryptography_ml_kem::{
+    Ciphertext, DecapsulationKey, EncapsulationKey, MlKem768 as CommonwareMlKem768,
+};
+use commonware_utils::sys_rng;
 
-/// ML-KEM-768 (FIPS 203) through `aws-lc-rs`: the post-quantum half of the hybrid key exchange of
-/// `/base/pq-transport/1` (`docs/pq/SPEC.md`, section 7.2).
+/// ML-KEM-768 (FIPS 203) through Commonware's aws-lc-backed implementation: the post-quantum half
+/// of the hybrid key exchange of `/base/pq-transport/2` (`docs/pq/SPEC.md`, section 7.2).
 #[derive(Debug, Clone, Copy)]
 pub struct MlKem768;
 
-/// An ephemeral ML-KEM-768 decapsulation key. Never leaves memory.
-pub struct MlKem768DecapsulationKey(DecapsulationKey);
+/// An ephemeral ML-KEM-768 decapsulation key. Never leaves memory, and decapsulates once.
+pub struct MlKem768DecapsulationKey(DecapsulationKey<CommonwareMlKem768>);
 
 /// Why a [`PqFrameCipher`] refused a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,7 +29,7 @@ pub enum PqFrameError {
     Authentication,
 }
 
-/// One direction of a `/base/pq-transport/1` session: `ChaCha20-Poly1305` with nonce
+/// One direction of a `/base/pq-transport/2` session: `ChaCha20-Poly1305` with nonce
 /// `iv_prefix(4) || seq(8 BE)`, where `seq` counts this direction's frames from zero.
 ///
 /// The sender and receiver each count frames, so a dropped, replayed, or reordered frame fails to
@@ -52,40 +57,38 @@ impl MlKem768 {
     ///
     /// # Panics
     ///
-    /// If `aws-lc-rs` fails to generate a key, which only happens when its random source fails.
+    /// If the OS random source fails.
     pub fn generate() -> (MlKem768DecapsulationKey, Vec<u8>) {
-        let key = DecapsulationKey::generate(&ML_KEM_768).expect("ML-KEM-768 key generation");
-        let encapsulation_key = key
-            .encapsulation_key()
-            .and_then(|key| key.key_bytes())
-            .expect("an ML-KEM-768 encapsulation key encodes")
-            .as_ref()
-            .to_vec();
-        (MlKem768DecapsulationKey(key), encapsulation_key)
+        let (key, encapsulation_key) = CommonwareMlKem768::generate(sys_rng());
+        (MlKem768DecapsulationKey(key), encapsulation_key.as_ref().to_vec())
     }
 
     /// Encapsulates a fresh shared secret to `encapsulation_key`, returning the ciphertext and the
-    /// secret, or `None` if the key is malformed.
+    /// secret, or `None` if the key is malformed (wrong length or failing the FIPS 203 modulus
+    /// check).
+    ///
+    /// # Panics
+    ///
+    /// If the OS random source fails.
     pub fn encapsulate(
         encapsulation_key: &[u8],
     ) -> Option<(Vec<u8>, [u8; Self::SHARED_SECRET_LEN])> {
-        let key = EncapsulationKey::new(&ML_KEM_768, encapsulation_key).ok()?;
-        let (ciphertext, secret) = key.encapsulate().ok()?;
-        Some((ciphertext.as_ref().to_vec(), secret.as_ref().try_into().ok()?))
+        let key =
+            EncapsulationKey::<CommonwareMlKem768>::decode(Copying(encapsulation_key)).ok()?;
+        let (ciphertext, secret) = CommonwareMlKem768::encapsulate(sys_rng(), &key)?;
+        Some((ciphertext.as_ref().to_vec(), secret.expose(|secret| *secret)))
     }
 }
 
 impl MlKem768DecapsulationKey {
-    /// Decapsulates `ciphertext`, or `None` if it has the wrong length.
+    /// Decapsulates `ciphertext`, consuming the key, or `None` if it has the wrong length.
     ///
     /// ML-KEM rejects implicitly: a well-formed but tampered ciphertext yields an unrelated secret,
     /// which then fails every frame's authentication.
-    pub fn decapsulate(&self, ciphertext: &[u8]) -> Option<[u8; MlKem768::SHARED_SECRET_LEN]> {
-        if ciphertext.len() != MlKem768::CIPHERTEXT_LEN {
-            return None;
-        }
-        let secret = self.0.decapsulate(Ciphertext::from(ciphertext)).ok()?;
-        secret.as_ref().try_into().ok()
+    pub fn decapsulate(self, ciphertext: &[u8]) -> Option<[u8; MlKem768::SHARED_SECRET_LEN]> {
+        let ciphertext = Ciphertext::<CommonwareMlKem768>::decode(Copying(ciphertext)).ok()?;
+        let secret = CommonwareMlKem768::decapsulate(self.0, &ciphertext)?;
+        Some(secret.expose(|secret| *secret))
     }
 }
 
@@ -198,13 +201,45 @@ mod tests {
         assert_eq!(encapsulation_key.len(), MlKem768::ENCAPSULATION_KEY_LEN);
         let (ciphertext, secret) = MlKem768::encapsulate(&encapsulation_key).unwrap();
         assert_eq!(ciphertext.len(), MlKem768::CIPHERTEXT_LEN);
+        assert_eq!(secret.len(), MlKem768::SHARED_SECRET_LEN);
         assert_eq!(decapsulation_key.decapsulate(&ciphertext), Some(secret));
 
+        // Each key decapsulates once, so every further check takes a fresh one.
+        let (decapsulation_key, encapsulation_key) = MlKem768::generate();
+        let (ciphertext, secret) = MlKem768::encapsulate(&encapsulation_key).unwrap();
         let mut tampered = ciphertext.clone();
         tampered[0] ^= 1;
         assert_ne!(decapsulation_key.decapsulate(&tampered), Some(secret));
+        let (decapsulation_key, _) = MlKem768::generate();
         assert_eq!(decapsulation_key.decapsulate(&ciphertext[1..]), None);
         assert!(MlKem768::encapsulate(&encapsulation_key[1..]).is_none());
+    }
+
+    /// The Commonware backend interoperates with the `aws-lc-rs` ML-KEM-768 the transport used
+    /// before: either side's ciphertext decapsulates to the same secret under the other.
+    #[test]
+    fn ml_kem_interoperates_with_aws_lc_rs() {
+        use aws_lc_rs::kem::{
+            Ciphertext as AwsCiphertext, DecapsulationKey as AwsDecapsulationKey,
+            EncapsulationKey as AwsEncapsulationKey, ML_KEM_768,
+        };
+
+        let aws_key = AwsDecapsulationKey::generate(&ML_KEM_768).unwrap();
+        let aws_encapsulation_key = aws_key.encapsulation_key().unwrap().key_bytes().unwrap();
+        let (ciphertext, secret) = MlKem768::encapsulate(aws_encapsulation_key.as_ref()).unwrap();
+        let aws_secret = aws_key.decapsulate(AwsCiphertext::from(ciphertext.as_slice())).unwrap();
+        assert_eq!(aws_secret.as_ref(), secret);
+
+        let (decapsulation_key, encapsulation_key) = MlKem768::generate();
+        let (aws_ciphertext, aws_secret) =
+            AwsEncapsulationKey::new(&ML_KEM_768, &encapsulation_key)
+                .unwrap()
+                .encapsulate()
+                .unwrap();
+        assert_eq!(
+            decapsulation_key.decapsulate(aws_ciphertext.as_ref()),
+            Some(<[u8; 32]>::try_from(aws_secret.as_ref()).unwrap())
+        );
     }
 
     #[test]

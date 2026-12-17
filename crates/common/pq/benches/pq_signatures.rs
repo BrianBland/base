@@ -8,7 +8,7 @@ use std::hint::black_box;
 use alloy_consensus::crypto::secp256k1::{recover_signer, sign_message};
 use alloy_primitives::B256;
 use base_common_pq::{EpochCertificate, EpochXmss, MlKem768, PqScheme, PqSigner};
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 
 const SEED: [u8; 32] = [42; 32];
 const MESSAGE: B256 = B256::repeat_byte(0xab);
@@ -152,18 +152,28 @@ fn block_signing(c: &mut Criterion) {
     group.finish();
 }
 
-/// ML-KEM-768 (section 7.2): the post-quantum key exchange run once per `/base/pq-transport/1`
+/// ML-KEM-768 (section 7.2): the post-quantum key exchange run once per `/base/pq-transport/2`
 /// connection.
 fn ml_kem_768(c: &mut Criterion) {
-    let (decapsulation_key, encapsulation_key) = MlKem768::generate();
-    let (ciphertext, _) = MlKem768::encapsulate(&encapsulation_key).unwrap();
+    let (_, encapsulation_key) = MlKem768::generate();
     let mut group = c.benchmark_group("ml_kem_768");
     group.bench_function("keygen", |b| b.iter(MlKem768::generate));
     group.bench_function("encapsulate", |b| {
         b.iter(|| MlKem768::encapsulate(black_box(&encapsulation_key)).unwrap())
     });
+    // A decapsulation key decapsulates once, so each iteration sets up a fresh exchange.
     group.bench_function("decapsulate", |b| {
-        b.iter(|| decapsulation_key.decapsulate(black_box(&ciphertext)).unwrap())
+        b.iter_batched(
+            || {
+                let (decapsulation_key, encapsulation_key) = MlKem768::generate();
+                let (ciphertext, _) = MlKem768::encapsulate(&encapsulation_key).unwrap();
+                (decapsulation_key, ciphertext)
+            },
+            |(decapsulation_key, ciphertext)| {
+                decapsulation_key.decapsulate(black_box(&ciphertext)).unwrap()
+            },
+            BatchSize::SmallInput,
+        )
     });
     group.finish();
 }

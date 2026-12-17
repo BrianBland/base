@@ -34,19 +34,23 @@ Before `Zenith`, every rule in this document is inactive and existing behavior i
 | Falcon FN-DSA-512 | `0x01` | `0x…0201` | 897 bytes | 666 bytes | `fn-dsa` 0.4, `logn = 9`, raw message, no context. *Provisional format*: FIPS 206 is unpublished and `fn-dsa` 0.4 encodes keys and hashes messages differently from Falcon round 3; the final standard may need a new `id` |
 | leanSPHINCS | `0x02` | `0x…0202` | 32 bytes | 7740 bytes | `lean_sphincs` from leanVM at `b813e679` |
 | SLH-DSA-SHA2-128s | `0x03` | `0x…0203` | 32 bytes | 7856 bytes | `slh-dsa` 0.2 (FIPS 205), pure signing, empty context |
-| P-521 ECDSA (classical) | `0x05` | `0x…0205` | 67 bytes, SEC1 compressed | 132 bytes, `r || s` | SHA-512, low-`s` only. Verified with `aws-lc-rs` 1.17.3 on native `std` builds and RustCrypto `p521` 0.13 on `no_std` and WebAssembly builds |
-| ML-DSA-44 | `0x06` | `0x…0206` | 1312 bytes | 2420 bytes | FIPS 204, pure signing, empty context. Verified with `aws-lc-rs` 1.17.3 on native `std` builds and `fips204` 0.5 on `no_std` and WebAssembly builds; signed with `fips204` |
+| P-521 ECDSA (classical) | `0x05` | `0x…0205` | 67 bytes, SEC1 compressed | 132 bytes, `r || s` | SHA-512, low-`s` only. Verified with `aws-lc-rs` 1.19.0 on native `std` builds and RustCrypto `p521` 0.13 on `no_std` and WebAssembly builds |
+| ML-DSA-44 | `0x06` | `0x…0206` | 1312 bytes | 2420 bytes | FIPS 204, pure signing, empty context. Verified with `aws-lc-rs` 1.19.0 on native `std` builds and `fips204` 0.5 on `no_std` and WebAssembly builds; signed with `fips204` |
 | ML-DSA-65 | `0x07` | `0x…0207` | 1952 bytes | 3309 bytes | same |
 | ML-DSA-87 | `0x08` | `0x…0208` | 2592 bytes | 4627 bytes | same |
 | SLH-DSA-SHA2-128f | `0x09` | `0x…0209` | 32 bytes | 17088 bytes | `slh-dsa` 0.2 (FIPS 205), pure signing, empty context |
 | SLH-DSA-SHAKE-128s | `0x0a` | `0x…020a` | 32 bytes | 7856 bytes | same |
 | SLH-DSA-SHAKE-128f | `0x0b` | `0x…020b` | 32 bytes | 17088 bytes | same |
-| FAEST-128s | `0x0c` | `0x…020c` | 32 bytes | 4506 bytes | `faest` 0.3.0 (NIST additional signatures, round 2), raw message |
-| FAEST-128f | `0x0d` | `0x…020d` | 32 bytes | 5924 bytes | same |
+| FAEST-128s | `0x0c` | `0x…020c` | 32 bytes | 4066 bytes | FAEST v3 (NIST additional signatures, round 3) from `commonware-cryptography-faest` at Commonware monorepo rev `4c4c75f7`, Base FAEST profile |
+| FAEST-128f | `0x0d` | `0x…020d` | 32 bytes | 5170 bytes | same |
 
 The signed message is always a 32-byte hash. ML-DSA and SLH-DSA sign it as the message of pure
 (non-prehash) ML-DSA or SLH-DSA with an empty context; ML-DSA signing is the deterministic variant
-(`rnd` all zeros). FAEST signs the 32 bytes directly. P-521 signs it as the ECDSA message, hashed with SHA-512; a signature
+(`rnd` all zeros). FAEST signs under Base's FAEST v3 profile: every FAEST signature (transactions,
+verify precompiles, epoch-root certificates) is the deterministic FAEST v3 signature over
+`union_unique("", message) = 0x00 || message`, Commonware's message encoding
+(`varint(len(namespace)) || namespace || message`) with an empty namespace. FAEST has no standard
+message encoding and no external signers, so Base adopts Commonware's. P-521 signs it as the ECDSA message, hashed with SHA-512; a signature
 whose `s` is above `n / 2` is invalid, so a third party cannot turn a valid signature into a second
 one. P-521 is not post-quantum (section 9). Identifier and address `0x04` / `0x…0204` are reserved
 for SHRINCS, which is not supported (section 9).
@@ -146,7 +150,7 @@ auth_cost(recovery) = RECOVERY_VERIFY_GAS + 2,100 + CONFIG_STORE_COST + AUTH_BYT
 | `AUTH_EXEC[slhdsa-sha2-128f]` | 100,000 | same, scaled to the worst-case hash count |
 | `AUTH_EXEC[slhdsa-shake-128s]` | 131,000 | same, scaled to the worst-case hash count |
 | `AUTH_EXEC[slhdsa-shake-128f]` | 390,000 | same, scaled to the worst-case hash count |
-| `AUTH_EXEC[faest128s]` | 2,273,000 | same (the Mac, where `faest` has no SIMD path, is the slower machine) |
+| `AUTH_EXEC[faest128s]` | 2,273,000 | same, measured for FAEST v2 (`faest` 0.3.0, no SIMD path on the Mac, the slower machine) and kept until FAEST v3 is repriced |
 | `AUTH_EXEC[faest128f]` | 599,000 | same |
 | `AUTH_BYTE_COST` | 16 | EIP-2028 non-zero calldata byte; PQ auth bytes are high-entropy |
 | `KEY_LOAD_COST` | 2,700 | one cold account access (2,600) plus copying the 899-byte registry entry (3 gas per word, rounded up) |
@@ -407,8 +411,8 @@ configurable accounts, and accepts only the Falcon-512 and leanSPHINCS precompil
 | `0x…0209` | SLH-DSA-SHA2-128f | `message(32) || public_key(32) || signature(17088)` = 17152 bytes | 100,000 |
 | `0x…020a` | SLH-DSA-SHAKE-128s | `message(32) || public_key(32) || signature(7856)` = 7920 bytes | 131,000 |
 | `0x…020b` | SLH-DSA-SHAKE-128f | `message(32) || public_key(32) || signature(17088)` = 17152 bytes | 390,000 |
-| `0x…020c` | FAEST-128s | `message(32) || public_key(32) || signature(4506)` = 4570 bytes | 2,273,000 |
-| `0x…020d` | FAEST-128f | `message(32) || public_key(32) || signature(5924)` = 5988 bytes | 599,000 |
+| `0x…020c` | FAEST-128s | `message(32) || public_key(32) || signature(4066)` = 4130 bytes | 2,273,000 |
+| `0x…020d` | FAEST-128f | `message(32) || public_key(32) || signature(5170)` = 5234 bytes | 599,000 |
 
 - Output: 32 bytes with value 1 when the signature verifies; **empty** output otherwise, including for
   any input of the wrong length. This matches `P256VERIFY` (RIP-7212).
@@ -644,7 +648,7 @@ Followed by `parent_beacon_block_root(32) || ssz(payload)` as in `v5`. Enabled o
 `--p2p.sequencer.pq-scheme <name>` (any post-quantum scheme) and `--p2p.sequencer.pq-seed`.
 (`faest-128s` and `faest-128f` are accepted for `--p2p.sequencer.pq-scheme` **only** when
 `--p2p.sequencer.pq-epoch` is enabled.) An epoch signature is `2,581 + len(root_pk) + len(cert_sig)`
-bytes: 4,144 for Falcon-512, 6,313 to 9,800 for ML-DSA, 7,119 and 8,537 for FAEST-128s/f, 10,469 for
+bytes: 4,144 for Falcon-512, 6,313 to 9,800 for ML-DSA, 6,679 and 7,783 for FAEST-128s/f, 10,469 for
 the SLH-DSA-128s sets and 19,701 for the 128f sets.
 
 **Receiver validation (cheapest first):**
@@ -655,17 +659,17 @@ the SLH-DSA-128s sets and 19,701 for the 128f sets.
 4. Recompute the 67 WOTS+ chain tops from `(r, pub_seed, epoch_root, leaf_idx, signature_message)` and
    walk the 10-sibling `auth_path`; accept iff the root equals `epoch_root`.
 
-### 7.2 Post-quantum consensus P2P (`/base/pq-transport/1` and ENR locator)
+### 7.2 Post-quantum consensus P2P (`/base/pq-transport/2` and ENR locator)
 
 Consensus `gossipsub` runs with `MessageAuthenticity::Anonymous` and `ValidationMode::None`: peer identity
 keys authenticate transport connections, never gossip frames. Without forking `libp2p-identity` or
 `discv5`, consensus TCP connections layer a post-quantum identity and hybrid key-exchange upgrade
-(`/base/pq-transport/1`) immediately after `Noise_XX_25519` and before `Yamux`.
+(`/base/pq-transport/2`) immediately after `Noise_XX_25519` and before `Yamux`.
 
 **Pluggable PQ peer identity (`PqPeerIdentity`).** Configured via
 `--p2p.pq-identity-scheme <name>` (any post-quantum scheme name of section 7) and `--p2p.pq-identity-seed <32-byte hex>`
 (or generated ephemerally when `--p2p.pq-identity-scheme` is set without a seed), plus `--p2p.pq-required`
-to reject peers that do not complete `/base/pq-transport/1`, and `--p2p.pq-identity-epoch`
+to reject peers that do not complete `/base/pq-transport/2`, and `--p2p.pq-identity-epoch`
 (environment `BASE_NODE_P2P_PQ_IDENTITY_EPOCH`) to sign handshakes through epoch trees.
 
 - Canonical node identifier: `PqNodeId = keccak256("base:p2p-node-id:v1" || scheme_id(1) || root_pk)` (32 bytes).
@@ -681,25 +685,38 @@ to reject peers that do not complete `/base/pq-transport/1`, and `--p2p.pq-ident
   handshake path; inbound handshakes to an epoch identity are rate-limited to protect its leaves.
   Direct identities are not rate-limited, so each inbound handshake costs the responder one root
   signature: choose epoch signing for the slow schemes (leanSPHINCS, SLH-DSA without `mach205`).
+- **Signed message.** A handshake signs a 32-byte role message (below). A direct signature under
+  ML-DSA, Falcon-512 or an SLH-DSA-128 set covers
+  `union_unique("base:pq-transport:v2", message) = varint(20) || "base:pq-transport:v2" || message`,
+  as a pure, empty-context FIPS 204/205 or FN-DSA signature in Commonware's format, and is verified
+  with Commonware's verifiers (`commonware-cryptography-ml-dsa`, `-fn-dsa`, `-slh-dsa`); ML-DSA and
+  Falcon-512 sign with Commonware from the same key material as section 7 (the FIPS 204 seed `ξ`,
+  and the 32-byte seed FN-DSA key generation draws), so a seed keeps its root key and `PqNodeId`.
+  SLH-DSA signs those bytes with `mach205` or `slh-dsa`. A leanSPHINCS direct signature covers the
+  raw message, and epoch signatures (`0x10`) are unchanged. These signatures differ from the
+  `v5` block signatures and transaction signatures of the same schemes, which keep their formats.
 
-**Encryption model (hybrid `X25519 + ML-KEM-768`).** Noise's symmetric `ChaCha20-Poly1305` cipher (256-bit
+**Encryption model (hybrid `X25519 + ML-KEM-768`, ML-KEM from Commonware's aws-lc-backed
+`commonware-cryptography-ml-kem`).** Noise's symmetric `ChaCha20-Poly1305` cipher (256-bit
 key, ~128-bit Grover security) remains post-quantum sound, whereas Noise's `X25519` Diffie-Hellman key
 exchange does not resist harvest-now-decrypt-later quantum adversaries. Inside the established Noise
 stream:
 
 1. Initiator sends `Init { nonce_i(32), mlkem768_ek(1184), pq_node_id_i(32) }`.
 2. Responder encapsulates `(mlkem768_ct(1088), shared_secret(32))`, computes the transcript hash
-   `th = SHA256("base:pq-transport:v1" || chain_id(8 BE) || len_u16_be(initiator_peer_id_bytes) || initiator_peer_id_bytes || len_u16_be(responder_peer_id_bytes) || responder_peer_id_bytes || nonce_i(32) || nonce_r(32) || mlkem768_ek(1184) || mlkem768_ct(1088) || pq_node_id_i(32) || pq_node_id_r(32))`,
+   `th = SHA256("base:pq-transport:v2" || chain_id(8 BE) || len_u16_be(initiator_peer_id_bytes) || initiator_peer_id_bytes || len_u16_be(responder_peer_id_bytes) || responder_peer_id_bytes || nonce_i(32) || nonce_r(32) || mlkem768_ek(1184) || mlkem768_ct(1088) || pq_node_id_i(32) || pq_node_id_r(32))`,
    signs `SHA256(th || "responder")`, and sends `Resp { nonce_r(32), mlkem768_ct(1088), identity_bundle_r }` (`identity_bundle` embeds both key and signature: `scheme_id(1) || root_pk || sig` for a direct signature, at the scheme's exact section 7 lengths, for example `0x01 || falcon_pk(897) || falcon_sig(666)` for Falcon-512 and `0x09 || pk(32) || sig(17088)` for SLH-DSA-SHA2-128f; or `0x10 || EpochSignature` under `"base:p2p-epoch-cert:v1"` for an epoch signature. The tag `0x10` is no direct scheme's id; a decoder rejects any other tag, including the ids of P-521 and FAEST, and any length other than the scheme's exact one. The longest bundle, an epoch signature under an SLH-DSA-128f root, is 19,702 bytes; the longest direct bundle, SLH-DSA-128f, is 17,121 bytes).
 3. Initiator decapsulates `shared_secret`, verifies `identity_bundle_r` (matching `pq_node_id_r` and `SHA256(th || "responder")`), signs `SHA256(th || "initiator")`, and sends `Confirm { identity_bundle_i }`.
 4. Both sides derive directional `ChaCha20-Poly1305` 32-byte keys and 4-byte IV prefixes via `HKDF-SHA256` from `shared_secret` salted with `th` (`info = "i2r"` / `"r2i"`), wrapping all subsequent `Yamux` traffic in length-prefixed AEAD records (2-byte BE plaintext length `1..=16384`, authenticated header + sequence number, monotonic 64-bit counter nonces refusing wraparound, plus an authenticated zero-length close record on clean shutdown). Confidentiality holds if *either* `X25519` (outer Noise) or `ML-KEM-768` (inner tunnel) remains unbroken.
 
-When `--p2p.pq-required` is false, a node negotiates `/base/pq-transport/1` when both peers support it and falls back to plain Noise passthrough *only* when the remote peer did not advertise a `"pq"` locator in its ENR or static/trusted pin (a peer that advertised `"pq"` cannot downgrade to plain Noise); when `--p2p.pq-required` is true, fallback is disabled and unauthenticated peers fail the upgrade.
+The `/base/pq-transport/1` protocol (transcript domain `"base:pq-transport:v1"`, direct signatures
+over the raw message) is not offered: a peer that supports only it fails to negotiate the PQ transport.
+When `--p2p.pq-required` is false, a node negotiates `/base/pq-transport/2` when both peers support it and falls back to plain Noise passthrough *only* when the remote peer did not advertise a `"pq"` locator in its ENR or static/trusted pin (a peer that advertised `"pq"` cannot downgrade to plain Noise); when `--p2p.pq-required` is true, fallback is disabled and unauthenticated peers fail the upgrade.
 
 **Discovery (`discv5` ENR locator).** When a PQ peer identity is configured, `LocalNode` writes a 33-byte
 custom ENR entry `"pq" = scheme_id(1) || PqNodeId(32)` (194 bytes total for an IPv4 Base ENR and 209 bytes for IPv6, within the
 300-byte ENR v4 cap). When `--p2p.pq-required` is set, discovery filters out ENRs lacking a well-formed
-`"pq"` entry, and the `/base/pq-transport/1` upgrade verifies that the peer's authenticated `PqNodeId`
+`"pq"` entry, and the `/base/pq-transport/2` upgrade verifies that the peer's authenticated `PqNodeId`
 matches any expected `"pq"` hint associated with that `PeerId`. **Residual classical surface:** `discv5`
 ENR signatures and UDP session handshakes remain `secp256k1` (`enr` v4); `"pq"` is an untrusted discovery
 locator verified over TCP before `Yamux` streams open. Out of scope: the remote block signer and
@@ -1011,8 +1028,9 @@ stateDiagram-v2
   signature in a release build) and the highest verification price of the schemes here.
 - ML-DSA (FIPS 204) is the standardized lattice choice: small keys and signatures next to SLH-DSA, fast
   verification, and deterministic signing here (`rnd` all zeros). FAEST (an AES-based VOLE-in-the-head
-  scheme, a NIST additional-signatures round-2 candidate, not standardized) has the smallest keys and
-  relies only on AES and SHAKE, but verifies slowest by far (section 5).
+  scheme; Base uses FAEST v3, a NIST additional-signatures round-3 candidate, not standardized) has the
+  smallest keys and relies only on AES and SHAKE, but verifies far slower than the lattice schemes
+  (section 5).
 - P-521 ECDSA is **classical**: a quantum computer breaks it as it breaks secp256k1. It is offered as
   a larger-curve option than secp256k1 against classical attacks only, and gives no post-quantum
   protection. Its signing nonce is derived from the secret key and the message, as for Falcon-512.

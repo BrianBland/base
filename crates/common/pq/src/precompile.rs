@@ -43,6 +43,7 @@ impl PqScheme {
     /// (devbox 1.29 ms, 171,000).
     pub const FAEST_128F_VERIFY_GAS: u64 = 599_000;
 
+    /// Name of the scheme's verify precompile.
     pub const fn verify_precompile_name(self) -> &'static str {
         match self {
             Self::Falcon512 => "FALCON512VERIFY",

@@ -14,7 +14,7 @@ use base_common_pq::PqScheme;
 use libp2p::PeerId;
 use lru::LruCache;
 
-/// A peer's post-quantum identity, authenticated by `/base/pq-transport/1`.
+/// A peer's post-quantum identity, authenticated by `/base/pq-transport/2`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PqPeer {
     /// The peer identity's root scheme.

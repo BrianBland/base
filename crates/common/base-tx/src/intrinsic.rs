@@ -549,8 +549,8 @@ mod tests {
             (PqScheme::SlhDsaSha2128f, 100_000, 376_340),
             (PqScheme::SlhDsaShake128s, 131_000, 259_628),
             (PqScheme::SlhDsaShake128f, 390_000, 666_340),
-            (PqScheme::Faest128s, 2_273_000, 2_348_028),
-            (PqScheme::Faest128f, 599_000, 696_716),
+            (PqScheme::Faest128s, 2_273_000, 2_340_988),
+            (PqScheme::Faest128f, 599_000, 684_652),
         ] {
             let auth = pq_auth(scheme);
             assert_eq!(expected, auth_exec + 2_100 + 16 * auth.len() as u64);

@@ -26,6 +26,10 @@ pub enum PqPeerIdentity {
 impl PqPeerIdentity {
     /// Domain prefix of [`Self::node_id_of`].
     pub const NODE_ID_DOMAIN: &'static [u8] = b"base:p2p-node-id:v1";
+    /// Namespace of a direct handshake signature under a scheme that
+    /// [`Self::signs_namespaced`]: the signature covers `union_unique(SIGNATURE_NAMESPACE, message)`
+    /// ([`PqSigner::sign_namespaced`]). Also the `/base/pq-transport/2` transcript domain.
+    pub const SIGNATURE_NAMESPACE: &'static [u8] = b"base:pq-transport:v2";
     /// Bundle tag of an epoch signature: `0x10 || EpochSignature::encode(..)`. A direct bundle's tag
     /// is its root scheme's id instead, `scheme_id(1) || root_pk || sig`; no scheme that signs
     /// directly has id `0x10`.
@@ -89,6 +93,13 @@ impl PqPeerIdentity {
         scheme.signs_blocks()
     }
 
+    /// Whether a direct signature under `scheme` covers [`Self::SIGNATURE_NAMESPACE`] and is
+    /// verified with Commonware: ML-DSA, FN-DSA and the SLH-DSA-128 sets. leanSPHINCS, the other
+    /// direct scheme, signs the raw message.
+    pub const fn signs_namespaced(scheme: PqScheme) -> bool {
+        Self::signs_directly(scheme) && !matches!(scheme, PqScheme::LeanSphincs)
+    }
+
     /// Length of a direct bundle under `scheme`: `scheme_id(1) || root_pk || sig`.
     pub const fn direct_bundle_len(scheme: PqScheme) -> usize {
         1 + scheme.public_key_len() + scheme.signature_len()
@@ -131,7 +142,10 @@ impl PqPeerIdentity {
                 let mut bundle = Vec::with_capacity(Self::direct_bundle_len(root.scheme()));
                 bundle.push(root.scheme().id());
                 bundle.extend_from_slice(root.public_key());
-                bundle.extend_from_slice(&root.sign(message));
+                let signature = root
+                    .sign_namespaced(Self::SIGNATURE_NAMESPACE, message.as_slice())
+                    .unwrap_or_else(|| root.sign(message));
+                bundle.extend_from_slice(&signature);
                 Ok(bundle)
             }
             Self::Epoch(signer) => {
@@ -147,7 +161,7 @@ impl PqPeerIdentity {
 
 /// A token bucket bounding how fast unauthenticated peers can spend one-time epoch leaves.
 ///
-/// Each inbound `/base/pq-transport/1` handshake costs a hash-based identity one of the
+/// Each inbound `/base/pq-transport/2` handshake costs a hash-based identity one of the
 /// [`crate::EpochXmss::LEAVES`] leaves of its current epoch. Without a bound, a connection flood
 /// would claim them faster than [`RotatingEpochSigner`] builds the next epoch, and every
 /// handshake, including legitimate ones, would fail until it caught up.
@@ -248,6 +262,16 @@ impl PqPeerBundle {
     /// seconds).
     pub fn verify(&self, chain_id: u64, now: u64, message: &B256) -> bool {
         match self {
+            Self::Direct { scheme, public_key, signature }
+                if PqPeerIdentity::signs_namespaced(*scheme) =>
+            {
+                scheme.verify_namespaced(
+                    public_key,
+                    PqPeerIdentity::SIGNATURE_NAMESPACE,
+                    message.as_slice(),
+                    signature,
+                )
+            }
             Self::Direct { scheme, public_key, signature } => {
                 scheme.verify(public_key, message, signature)
             }
@@ -367,6 +391,103 @@ mod tests {
             extended.push(0);
             for malformed in [&bundle[..bundle.len() - 1], &tampered, &extended] {
                 assert!(verified(malformed, CHAIN_ID, now(), &MESSAGE).is_none(), "{scheme:?}");
+            }
+        }
+    }
+
+    /// Existing seeds keep their root keys, so their `PqNodeId`s, across the move to
+    /// `/base/pq-transport/2`: the ids of `[1; 32]` as `/base/pq-transport/1` derived them, for every
+    /// post-quantum root scheme (FAEST through epoch identities).
+    #[test]
+    fn existing_seeds_keep_their_node_ids() {
+        use alloy_primitives::b256;
+
+        for (scheme, node_id) in [
+            (
+                PqScheme::Falcon512,
+                b256!("0x70f01639bff92afb2c931b6dcca627b74da21abbabfef4f20ee4620bfa2e9e6c"),
+            ),
+            (
+                PqScheme::LeanSphincs,
+                b256!("0x3964711c30dc34f9541bed0241b74e199437869804f153d5d30b5f148e6db5f8"),
+            ),
+            (
+                PqScheme::SlhDsaSha2128s,
+                b256!("0x0e6c81c63c170854bc48cb85a449743d61e2422418be17f5ee9447030430ae77"),
+            ),
+            (
+                PqScheme::MlDsa44,
+                b256!("0xf981d5ff4a135088c83950501123eea10700d5c2ff580517edc345adb12d7fda"),
+            ),
+            (
+                PqScheme::MlDsa65,
+                b256!("0xe213ccc031f1ec9f0c50c06902c8bd854658e2f21f74d69fbd51fb8ee5d2d19c"),
+            ),
+            (
+                PqScheme::MlDsa87,
+                b256!("0xb40dacc9451695a1ae2dc522dee002516f2ebea96dede654e1df684ea377a7ec"),
+            ),
+            (
+                PqScheme::SlhDsaSha2128f,
+                b256!("0x070c6e0631cdea9dc12f38b78f339f34be8837630b8a1453eb1f1ca54d3960c4"),
+            ),
+            (
+                PqScheme::SlhDsaShake128s,
+                b256!("0xd5ae3218b039ffbbd3e8c5e10ce5aa149f664e12d65acfa3d3c6a0f57fad6245"),
+            ),
+            (
+                PqScheme::SlhDsaShake128f,
+                b256!("0x45691aa1df73121c2759f8bc1c593d630e5f9d60df38685344d5fa0808c44653"),
+            ),
+        ] {
+            let identity = PqPeerIdentity::from_seed(scheme, [1; 32], CHAIN_ID, false).unwrap();
+            assert_eq!(identity.node_id(), node_id, "{scheme:?}");
+        }
+        for (scheme, public_key_hash) in [
+            (
+                PqScheme::Faest128s,
+                b256!("0xd8c6596b85d6040c99828547e921c0ebd6e29cf44b02715d65033fb6f064bbab"),
+            ),
+            (
+                PqScheme::Faest128f,
+                b256!("0x5ea60ab18906e8d2e2f609431c4a89d00e7dbdc00c7e6e72ab13c09bad920a8a"),
+            ),
+        ] {
+            let root = PqSigner::from_seed(scheme, [1; 32]);
+            assert_eq!(
+                alloy_primitives::keccak256(root.public_key()),
+                public_key_hash,
+                "{scheme:?}"
+            );
+        }
+    }
+
+    /// A namespaced direct signature covers `base:pq-transport:v2`: it does not verify as a
+    /// signature of the raw message (what `/base/pq-transport/1` signed) or under another
+    /// namespace. leanSPHINCS still signs the raw message.
+    #[test]
+    fn namespaced_direct_signatures_cover_the_transport_namespace() {
+        for scheme in direct_schemes() {
+            let root = PqSigner::from_seed(scheme, [1; 32]);
+            let bundle = PqPeerIdentity::Direct(Arc::new(PqSigner::from_seed(scheme, [1; 32])))
+                .sign_bundle(&MESSAGE)
+                .unwrap();
+            let signature = &bundle[1 + scheme.public_key_len()..];
+            let raw = scheme.verify(root.public_key(), &MESSAGE, signature);
+            assert_eq!(raw, !PqPeerIdentity::signs_namespaced(scheme), "{scheme:?}");
+            if PqPeerIdentity::signs_namespaced(scheme) {
+                assert!(scheme.verify_namespaced(
+                    root.public_key(),
+                    PqPeerIdentity::SIGNATURE_NAMESPACE,
+                    MESSAGE.as_slice(),
+                    signature
+                ));
+                assert!(!scheme.verify_namespaced(
+                    root.public_key(),
+                    b"base:pq-transport:v1",
+                    MESSAGE.as_slice(),
+                    signature
+                ));
             }
         }
     }

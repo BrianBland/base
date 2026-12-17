@@ -14,7 +14,6 @@ exclude.workspace = true
 workspace = true
 
 [dependencies]
-faest.workspace = true
 slh-dsa.workspace = true
 p521 = { workspace = true, features = ["ecdsa"] }
 fn-dsa.workspace = true
@@ -22,10 +21,18 @@ sha2.workspace = true
 fips204 = { workspace = true, features = ["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"] }
 lean_sphincs.workspace = true
 alloy-primitives.workspace = true
+commonware-codec.workspace = true
+commonware-cryptography.workspace = true
+commonware-cryptography-faest.workspace = true
 mach205 = { workspace = true, optional = true, features = ["simd"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-aws-lc-rs = { version = "=1.17.3", optional = true, default-features = false, features = ["non-fips", "unstable"] }
+commonware-utils = { workspace = true, optional = true }
+commonware-cryptography-fn-dsa = { workspace = true, optional = true }
+commonware-cryptography-ml-kem = { workspace = true, optional = true }
+commonware-cryptography-ml-dsa = { workspace = true, optional = true }
+commonware-cryptography-slh-dsa = { workspace = true, optional = true }
+aws-lc-rs = { version = "=1.19.0", optional = true, default-features = false, features = ["non-fips", "unstable"] }
 
 [dev-dependencies]
 fips205 = { workspace = true, features = ["slh-dsa-sha2-128s", "slh-dsa-sha2-128f", "slh-dsa-shake-128s", "slh-dsa-shake-128f"] }
@@ -41,8 +48,18 @@ default = [ "std" ]
 std = [
     "alloy-primitives/std",
     "dep:aws-lc-rs",
-    "faest/opt-simd",
-    "faest/std",
+    "dep:commonware-cryptography-fn-dsa",
+    "dep:commonware-cryptography-ml-dsa",
+    "dep:commonware-cryptography-ml-kem",
+    "dep:commonware-cryptography-slh-dsa",
+    "dep:commonware-utils",
+    "commonware-cryptography-fn-dsa?/std",
+    "commonware-cryptography-ml-dsa?/std",
+    "commonware-cryptography-ml-kem?/std",
+    "commonware-cryptography-slh-dsa?/std",
+    "commonware-utils?/std",
+    # No `std` for `commonware-cryptography`, `-codec` or `-faest`: on native targets the crates above
+    # enable it (including FAEST's runtime SIMD dispatch), and wasm builds need none of its runtime.
     "lean_sphincs/std",
     "p521/std",
     "sha2/std",

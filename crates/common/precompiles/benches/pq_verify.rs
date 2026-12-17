@@ -52,8 +52,8 @@ fn verify(c: &mut Criterion) {
         (PqScheme::SlhDsaSha2128f, "slhdsa_sha2_128f_verify", 17152),
         (PqScheme::SlhDsaShake128s, "slhdsa_shake_128s_verify", 7920),
         (PqScheme::SlhDsaShake128f, "slhdsa_shake_128f_verify", 17152),
-        (PqScheme::Faest128s, "faest128s_verify", 4570),
-        (PqScheme::Faest128f, "faest128f_verify", 5988),
+        (PqScheme::Faest128s, "faest128s_verify", 4130),
+        (PqScheme::Faest128f, "faest128f_verify", 5234),
     ] {
         let signer = PqSigner::from_seed(scheme, [42; 32]);
         let signature = signer.sign(&DIGEST);

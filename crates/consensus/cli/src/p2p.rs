@@ -62,7 +62,7 @@ pub struct P2PNetworkArgs {
     #[arg(long = "p2p.priv.raw", env = "BASE_NODE_P2P_PRIV_RAW")]
     pub private_key: Option<B256>,
     /// The post-quantum scheme of this node's consensus p2p identity. Secures connections with
-    /// `/base/pq-transport/1` (hybrid Noise and ML-KEM-768) and advertises the identity in the
+    /// `/base/pq-transport/2` (hybrid Noise and ML-KEM-768) and advertises the identity in the
     /// `"pq"` ENR entry (`docs/pq/SPEC.md` section 7.2). Without `p2p.pq-identity-seed`, the
     /// identity is generated at startup and lasts until restart.
     #[arg(
@@ -91,7 +91,7 @@ pub struct P2PNetworkArgs {
         requires = "pq_identity_scheme"
     )]
     pub pq_identity_epoch: bool,
-    /// Refuse peers that do not complete `/base/pq-transport/1`, and do not dial ENRs without a
+    /// Refuse peers that do not complete `/base/pq-transport/2`, and do not dial ENRs without a
     /// `"pq"` entry. Requires `p2p.pq-identity-scheme`.
     #[arg(
         long = "p2p.pq-required",
@@ -770,7 +770,7 @@ impl P2PArgs {
         })
     }
 
-    /// The `/base/pq-transport/1` settings, if `p2p.pq-identity-scheme` is set, pinning the
+    /// The `/base/pq-transport/2` settings, if `p2p.pq-identity-scheme` is set, pinning the
     /// [`Self::trusted_pq_pins`]. With `p2p.pq-identity-epoch`, the identity builds and certifies
     /// its first epoch tree for `l2_chain_id` here; without it, the identity key signs each
     /// handshake and fails for a scheme that cannot sign directly.
